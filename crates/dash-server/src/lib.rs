@@ -109,10 +109,25 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     } else {
         eprintln!("dash: log in with the UI token: the `ui = ...` line in {}", tokens_path.display());
     }
+    let base = server.public_url.clone().unwrap_or_else(|| urls[0].0.clone());
+    let token = server.new_agent_token.clone().unwrap_or_else(|| "<agent token>".to_owned());
+    eprintln!("dash: for agents (MCP): {}", mcp_add_command(&base, &token));
+    if server.new_agent_token.is_none() {
+        eprintln!("  (the agent token is the `[[agent]] token = ...` line in {})", tokens_path.display());
+    }
     shutdown_signal().await;
     eprintln!("dash: shutting down");
     server.stop().await;
     Ok(())
+}
+
+/// The command that adds dash to Claude Code as an MCP server.
+pub fn mcp_add_command(base_url: &str, token: &str) -> String {
+    format!(
+        "claude mcp add --transport http dash {}{} --header \"Authorization: Bearer {token}\"",
+        base_url.trim_end_matches('/'),
+        dash_mcp::PATH
+    )
 }
 
 /// The machine's main LAN address: the local end of a UDP socket "connected"
@@ -180,6 +195,9 @@ pub struct Server {
     pub health: Health,
     /// The tokens in effect (from `tokens.toml` and the config).
     pub tokens: auth::TokensFile,
+    /// The agent token, if it was created by this start.
+    pub new_agent_token: Option<String>,
+    pub public_url: Option<String>,
     store: Arc<SqliteStore>,
     stop: oneshot::Sender<()>,
     http: JoinHandle<()>,
@@ -300,11 +318,24 @@ impl Server {
             // Windows' canonical paths start with `\\?\`, which nobody wants to read.
             data_dir: data_dir.display().to_string().trim_start_matches(r"\\?\").to_owned(),
         };
-        let state = Arc::new(http::AppState { engine: engine.clone(), auth: Arc::new(loaded.auth), health: health.clone() });
+        if let Some(t) = &loaded.new_agent
+            && loaded.created.is_none()
+        {
+            eprintln!("dash: added an agent token (for MCP) to {}", loaded.path.display());
+            eprintln!("  agent token:                {t}");
+        } else if let Some(t) = &loaded.new_agent {
+            eprintln!("  agent token (MCP):          {t}");
+        }
+        let state = Arc::new(http::AppState {
+            engine: engine.clone(),
+            auth: Arc::new(loaded.auth),
+            health: health.clone(),
+            public_url: cfg.public_url.clone(),
+        });
         let (stop, stopped) = oneshot::channel::<()>();
         let app = http::router(state);
         let http = tokio::spawn(async move {
-            let r = axum::serve(listener, app)
+            let r = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
                 .with_graceful_shutdown(async move {
                     let _ = stopped.await;
                 })
@@ -315,7 +346,20 @@ impl Server {
         });
         let background =
             vec![watch_rules(engine.clone(), cfg.rules_file()), retention(store.clone(), clock, cfg.retention.clone())];
-        Ok(Server { addr, engine, health, tokens: loaded.tokens, store, stop, http, background, _lock: lock })
+        let new_agent_token = loaded.new_agent.clone();
+        Ok(Server {
+            addr,
+            engine,
+            health,
+            tokens: loaded.tokens,
+            new_agent_token,
+            public_url: cfg.public_url.clone(),
+            store,
+            stop,
+            http,
+            background,
+            _lock: lock,
+        })
     }
 
     /// Stop serving and release the data dir.

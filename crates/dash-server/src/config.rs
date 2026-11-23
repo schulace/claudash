@@ -55,6 +55,14 @@ pub struct AuthConfig {
     pub ui_token: Option<Secret>,
     /// Extra ingest tokens, in addition to those in `tokens.toml`.
     pub ingest_tokens: Vec<IngestTokenConfig>,
+    /// Extra agent tokens (`/mcp`), in addition to those in `tokens.toml`.
+    pub agent_tokens: Vec<AgentTokenConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTokenConfig {
+    pub token: Secret,
 }
 
 #[derive(Debug, Clone, Deserialize)]

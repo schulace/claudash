@@ -537,7 +537,7 @@ async fn rules_views_indexes_and_delete() {
     assert_eq!(serde_json::to_value(scope).unwrap(), json!({"scope": "source", "source": "train-seg"}));
 
     let since = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
-    assert_eq!(c.runs(json!({"last_seen_after": since})).await.len(), 1);
+    assert_eq!(c.runs(json!({"last_seen_after": since, "source": "train-seg"})).await.len(), 1);
     assert!(c.runs(json!({"last_seen_after": jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60)})).await.is_empty());
 
     c.rpc(json!({"command": {"cmd": "create_attr_index", "path": ["opt", "lr"]}})).await;
@@ -550,7 +550,7 @@ async fn rules_views_indexes_and_delete() {
     assert_eq!(st, 404);
 
     c.rpc(json!({"command": {"cmd": "delete_run", "run": "train-seg/b"}})).await;
-    assert!(c.runs(json!({})).await.is_empty());
+    assert!(c.runs(json!({"source": "train-seg"})).await.is_empty());
     let (st, _) = c.rpc_raw(json!({"query": {"q": "series", "run": "train-seg/b", "names": ["loss.val"]}})).await;
     assert_eq!(st, 404);
 
@@ -975,4 +975,174 @@ async fn colliding_points_are_kept() {
     assert_eq!(n, &[1, 1, 1]);
     assert_eq!(value.iter().map(|v| v.as_f64()).collect::<Vec<_>>(), [10.0, 11.0, 12.0]);
     s.stop().await;
+}
+
+/// Raw JSON-RPC over Streamable HTTP, as Claude Code sends it.
+async fn mcp_post(s: &Server, token: Option<&str>, body: J) -> reqwest::Response {
+    let mut r = reqwest::Client::new()
+        .post(format!("http://{}/mcp", s.addr))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2025-06-18")
+        .json(&body);
+    if let Some(t) = token {
+        r = r.bearer_auth(t);
+    }
+    r.send().await.unwrap()
+}
+
+async fn mcp_rpc(s: &Server, token: &str, id: u64, method: &str, params: J) -> J {
+    let resp = mcp_post(s, Some(token), json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await;
+    assert_eq!(resp.status(), 200, "{method}");
+    let sse = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").contains("event-stream");
+    let body = resp.text().await.unwrap();
+    let msg = if sse {
+        body.lines().filter_map(|l| l.strip_prefix("data:")).map(str::trim).rfind(|d| !d.is_empty()).unwrap().to_owned()
+    } else {
+        body
+    };
+    let v: J = serde_json::from_str(&msg).unwrap();
+    assert!(v.get("error").is_none(), "{method}: {v}");
+    v["result"].clone()
+}
+
+async fn audits(c: &Client, run: &str) -> Vec<dash_proto::api::EventView> {
+    events(c, json!({"run": run, "name": "audit", "archived": "include"})).await
+}
+
+#[tokio::test]
+async fn mcp_is_mounted_behind_the_agent_token() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let agent = s.tokens.agent[0].token.clone();
+    let init = json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}});
+
+    // No token, an ingest token, or a wrong one: 401 with WWW-Authenticate.
+    for token in [None, Some(s.tokens.ingest[0].token.as_str()), Some("nope")] {
+        let r = mcp_post(&s, token, json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": init})).await;
+        assert_eq!(r.status(), 401, "{token:?}");
+        assert_eq!(r.headers()["www-authenticate"], "Bearer");
+    }
+    // The agent token doesn't open the rest of the API.
+    let r = reqwest::Client::new()
+        .post(format!("http://{}/api/v1/rpc", s.addr))
+        .bearer_auth(&agent)
+        .json(&json!({"query": {"q": "server"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+    let r = reqwest::Client::new().post(format!("http://{}/api/v1/ingest", s.addr)).bearer_auth(&agent).body("").send().await.unwrap();
+    assert_eq!(r.status(), 401);
+
+    // With the agent token: initialize, list tools, answer a question.
+    let r = mcp_rpc(&s, &agent, 1, "initialize", init.clone()).await;
+    assert_eq!(r["serverInfo"]["name"], "dash");
+    let n = mcp_post(&s, Some(&agent), json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+    assert!(n.status().is_success());
+    let tools = mcp_rpc(&s, &agent, 2, "tools/list", json!({})).await;
+    assert!(tools["tools"].as_array().unwrap().iter().any(|t| t["name"] == "needs_attention"));
+
+    let c = Client::new(&s);
+    c.ingest(&(line(json!({"kind": "run", "run": "claude-code/s1", "level": "info",
+        "attrs": {"project": "github.com/me/dash", "project_name": "dash", "project_root": "/home/me/dash"}}))
+        + &line(json!({"kind": "state", "run": "claude-code/s1", "level": "warn", "state": "needs_input", "reason": "Bash(rm)"}))))
+    .await;
+    let r = mcp_rpc(&s, &agent, 3, "tools/call", json!({"name": "needs_attention", "arguments": {"cwd": "/home/me/dash/src"}})).await;
+    assert_ne!(r["isError"], true, "{r}");
+    assert!(r["content"][0]["text"].as_str().unwrap().contains("claude-code/s1"), "{r}");
+    // The UI token works on /mcp too.
+    mcp_rpc(&s, &s.tokens.ui, 4, "tools/list", json!({})).await;
+
+    // A safe action through MCP is audited on its run.
+    let r = mcp_rpc(&s, &agent, 5, "tools/call", json!({"name": "archive_run", "arguments": {"run": "claude-code/s1", "archived": true}})).await;
+    assert_ne!(r["isError"], true, "{r}");
+    let a = audits(&c, "claude-code/s1").await;
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].event.attrs["cmd"], "archive_run");
+    assert_eq!(a[0].event.attrs["via"], "agent-token");
+    assert_eq!(a[0].event.attrs["mcp"], true);
+
+    // Anything else is refused at the handle, before the dispatcher.
+    let api = dash_server::http::McpApi { engine: s.engine.clone(), public_url: None };
+    let r = dash_mcp::ApiHandle::call(
+        &api,
+        dash_proto::api::Request::Command(dash_proto::api::Command::DeleteRun { run: "claude-code/s1".parse().unwrap() }),
+    )
+    .await;
+    let Response::Error(e) = r else { panic!("{r:?}") };
+    assert_eq!(e.code, dash_proto::api::ErrorCode::Unauthorized);
+    assert_eq!(c.runs(json!({"archived": "include"})).await.len(), 1, "not deleted");
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn commands_are_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    // PutProject with the UI token: on the system run dash/server.
+    let r = reqwest::Client::new()
+        .post(format!("http://{}/api/v1/rpc", s.addr))
+        .bearer_auth(&s.tokens.ui)
+        .header("User-Agent", "dash-test/1")
+        .json(&json!({"command": {"cmd": "put_project", "id": "github.com/me/dash", "priority": "high"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let a = audits(&c, "dash/server").await;
+    assert_eq!(a.len(), 1);
+    let at = &a[0].event.attrs;
+    assert_eq!(at["cmd"], "put_project");
+    assert_eq!(at["id"], "github.com/me/dash");
+    assert_eq!(at["priority"], "high");
+    assert_eq!(at["via"], "ui-token");
+    assert_eq!(at["ok"], true);
+    assert_eq!(at["user_agent"], "dash-test/1");
+    assert!(at["remote"].as_str().unwrap().starts_with("127.0.0.1:"), "{at:?}");
+    assert!(a[0].event.msg.as_deref().unwrap().starts_with("put_project via ui-token"));
+
+    // Over the WebSocket with the session cookie; on the target run; failures too.
+    c.ingest(&line(json!({"kind": "state", "run": "t/a", "level": "info", "state": "running"}))).await;
+    let r = reqwest::Client::new()
+        .post(format!("http://{}/api/v1/login", s.addr))
+        .json(&json!({"token": s.tokens.ui}))
+        .send()
+        .await
+        .unwrap();
+    let pair = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let mut ws = ws_connect(&s, ("Cookie", pair)).await;
+    send(&mut ws, json!({"op": "call", "id": 1, "request": {"command": {"cmd": "archive_run", "run": "t/a", "archived": true}}})).await;
+    let ServerFrame::Reply { id: 1, response: Response::Ok(_) } = next_frame(&mut ws).await else { panic!() };
+    send(&mut ws, json!({"op": "call", "id": 2, "request": {"command": {"cmd": "ack_alert", "alert": 999}}})).await;
+    let ServerFrame::Reply { id: 2, response: Response::Error(_) } = next_frame(&mut ws).await else { panic!() };
+    let a = audits(&c, "t/a").await;
+    assert_eq!((a[0].event.attrs["cmd"].as_str(), a[0].event.attrs["via"].as_str()), (Some("archive_run"), Some("ui-cookie")));
+    let a = audits(&c, "dash/server").await;
+    assert_eq!(a[0].event.attrs["cmd"], "ack_alert");
+    assert_eq!(a[0].event.attrs["ok"], false);
+    assert!(a[0].event.attrs["error"].as_str().unwrap().contains("999"));
+
+    // Ingest isn't audited; an ingest token's lease commands are, on the holder.
+    c.ingest(&line(json!({"kind": "metric", "run": "t/a", "level": "info", "values": {"x": 1}}))).await;
+    let ing = Client::with_token(&s, &s.tokens.ingest[0].token);
+    let Reply::Lease(l) = ing.rpc(json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": "t/b"}})).await else {
+        panic!()
+    };
+    ing.rpc(json!({"command": {"cmd": "release", "lease": l.id}})).await;
+    let a = audits(&c, "t/b").await;
+    let cmds: Vec<&str> = a.iter().map(|e| e.event.attrs["cmd"].as_str().unwrap()).collect();
+    assert_eq!(cmds, ["release", "acquire"]);
+    assert!(a.iter().all(|e| e.event.attrs["via"] == "ingest-token"));
+    assert_eq!(audits(&c, "t/a").await.len(), 1, "ingest wasn't audited");
+    s.stop().await;
+}
+
+#[test]
+fn mcp_add_line() {
+    assert_eq!(
+        dash_server::mcp_add_command("http://127.0.0.1:7700/", "dash_ag_x"),
+        "claude mcp add --transport http dash http://127.0.0.1:7700/mcp --header \"Authorization: Bearer dash_ag_x\""
+    );
 }

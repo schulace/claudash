@@ -548,6 +548,7 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
+ "dash-mcp",
  "dash-proto",
  "figment",
  "fs4",

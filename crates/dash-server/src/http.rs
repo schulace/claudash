@@ -10,21 +10,24 @@
 //! | `POST /api/v1/login` | `{"token": ui token}` → 204 + session cookie, or 401 |
 //! | `POST /api/v1/logout` | clears the cookie |
 //! | `GET /api/v1/session` | `{"authenticated", "auth_disabled"}`, no auth |
+//! | `/mcp` | MCP for agents (dash-mcp), agent or UI bearer token |
 //! | anything else | the UI |
 
-use crate::api::{self, Access, Transport};
-use crate::auth::{self, Auth};
+use crate::api::{self, Access, Caller, Transport};
+use crate::auth::{self, Auth, Via};
 use crate::engine::{Engine, api_error};
 use crate::instance::Health;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::Extension;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use dash_proto::api::{Command, ErrorCode, Rejected, Reply, Request, Response as ApiResponse};
 use dash_proto::ingest::{Batch, Message, Origin};
 use serde::Deserialize;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 pub const BODY_LIMIT: usize = 16 * 1024 * 1024;
@@ -32,6 +35,8 @@ pub const BODY_LIMIT: usize = 16 * 1024 * 1024;
 pub struct AppState {
     pub engine: Arc<Engine>,
     pub auth: Arc<Auth>,
+    /// `public_url` from config, for MCP links.
+    pub public_url: Option<String>,
     pub health: Health,
 }
 
@@ -68,9 +73,19 @@ fn header_str(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     h.get(name).and_then(|v| v.to_str().ok())
 }
 
-fn authenticate(st: &AppState, h: &HeaderMap) -> Result<(Access, bool), Box<Response>> {
+type Remote = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+/// The caller of `/rpc`, `/ws` or `/ingest`, or a 401.
+fn authenticate(st: &AppState, h: &HeaderMap, remote: &Remote) -> Result<Caller, Box<Response>> {
     st.auth
         .check(header_str(h, header::AUTHORIZATION), header_str(h, header::COOKIE))
+        .map(|(access, via)| Caller {
+            access,
+            via,
+            mcp: false,
+            remote: remote.as_ref().map(|Extension(ConnectInfo(a))| a.to_string()),
+            user_agent: header_str(h, header::USER_AGENT).map(str::to_owned),
+        })
         .ok_or_else(|| Box::new(error(ErrorCode::Unauthorized, "missing or wrong token; send Authorization: Bearer <token>")))
 }
 
@@ -78,8 +93,8 @@ async fn health(State(st): St) -> Response {
     axum::Json(st.health.clone()).into_response()
 }
 
-async fn rpc(State(st): St, h: HeaderMap, body: Bytes) -> Response {
-    let (access, _) = match authenticate(&st, &h) {
+async fn rpc(State(st): St, remote: Remote, h: HeaderMap, body: Bytes) -> Response {
+    let caller = match authenticate(&st, &h, &remote) {
         Ok(a) => a,
         Err(r) => return *r,
     };
@@ -87,7 +102,7 @@ async fn rpc(State(st): St, h: HeaderMap, body: Bytes) -> Response {
         Ok(r) => r,
         Err(e) => return error(ErrorCode::BadRequest, format!("bad request: {e}")),
     };
-    respond(api::request(&st.engine, req, &access, Transport::Http).await)
+    respond(api::request(&st.engine, req, &caller, Transport::Http).await)
 }
 
 #[derive(Deserialize)]
@@ -129,14 +144,14 @@ pub fn decode_ndjson(body: &str) -> (Batch, Vec<u32>, Vec<Rejected>) {
     (batch, lines, rejected)
 }
 
-async fn ingest(State(st): St, h: HeaderMap, body: Bytes) -> Response {
-    let (access, _) = match authenticate(&st, &h) {
+async fn ingest(State(st): St, remote: Remote, h: HeaderMap, body: Bytes) -> Response {
+    let caller = match authenticate(&st, &h, &remote) {
         Ok(a) => a,
         Err(r) => return *r,
     };
     let Ok(text) = std::str::from_utf8(&body) else { return error(ErrorCode::BadRequest, "body is not UTF-8") };
     let (batch, lines, mut bad) = decode_ndjson(text);
-    let r = api::request(&st.engine, Request::Command(Command::Ingest(batch)), &access, Transport::Http).await;
+    let r = api::request(&st.engine, Request::Command(Command::Ingest(batch)), &caller, Transport::Http).await;
     match r {
         ApiResponse::Ok(Reply::Ingested { accepted, duplicates, rejected }) => {
             for mut r in rejected {
@@ -184,16 +199,16 @@ pub fn same_origin(h: &HeaderMap) -> bool {
     o == host || (is_loopback_host(&o) && is_loopback_host(&host))
 }
 
-async fn ws(State(st): St, h: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
-    let (access, cookie) = match authenticate(&st, &h) {
+async fn ws(State(st): St, remote: Remote, h: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    let caller = match authenticate(&st, &h, &remote) {
         Ok(a) => a,
         Err(r) => return *r,
     };
-    if cookie && !same_origin(&h) {
+    if caller.via == Via::UiCookie && !same_origin(&h) {
         return error(ErrorCode::Unauthorized, "cross-origin WebSocket with a session cookie");
     }
     let engine = st.engine.clone();
-    upgrade.on_upgrade(move |socket| crate::ws::serve(socket, engine, access)).into_response()
+    upgrade.on_upgrade(move |socket| crate::ws::serve(socket, engine, caller)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -221,7 +236,46 @@ async fn session(State(st): St, h: HeaderMap) -> Response {
     axum::Json(serde_json::json!({"authenticated": ok, "auth_disabled": st.auth.disabled()})).into_response()
 }
 
+/// The dispatcher as the MCP tools see it: queries, and only the commands
+/// `dash_mcp::allowed` lets an agent run.
+pub struct McpApi {
+    pub engine: Arc<Engine>,
+    pub public_url: Option<String>,
+}
+
+#[async_trait::async_trait]
+impl dash_mcp::ApiHandle for McpApi {
+    async fn call(&self, req: Request) -> ApiResponse {
+        if let Request::Command(c) = &req
+            && !dash_mcp::allowed(c)
+        {
+            return ApiResponse::Error(api_error(ErrorCode::Unauthorized, "agents may not run this command; ask the user"));
+        }
+        // rmcp runs each tool call in its own task and dash-mcp passes no
+        // request context, so the audit can't tell the agent token from the
+        // UI token here, nor see the address.
+        let caller = Caller { mcp: true, ..Caller::new(Access::Full, Via::AgentToken) };
+        api::request(&self.engine, req, &caller, Transport::Http).await
+    }
+
+    fn public_url(&self) -> Option<String> {
+        self.public_url.clone()
+    }
+}
+
+/// `/mcp`: the agent token or the UI token, else 401 with `WWW-Authenticate`.
+async fn require_agent_token(State(st): St, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if st.auth.check_mcp(header_str(req.headers(), header::AUTHORIZATION)).is_some() {
+        return next.run(req).await;
+    }
+    let mut r = error(ErrorCode::Unauthorized, "send Authorization: Bearer <agent token> (from tokens.toml)");
+    r.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    r
+}
+
 pub fn router(state: Arc<AppState>) -> Router {
+    let mcp = dash_mcp::router(Arc::new(McpApi { engine: state.engine.clone(), public_url: state.public_url.clone() }))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), require_agent_token));
     Router::new()
         .route("/api/health", get(health))
         .route("/api/v1/rpc", post(rpc))
@@ -233,6 +287,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .fallback(get(crate::ui::serve))
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .with_state(state)
+        .merge(mcp)
 }
 
 #[cfg(test)]

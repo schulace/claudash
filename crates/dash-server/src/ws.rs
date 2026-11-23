@@ -3,7 +3,7 @@
 //! watch whose update doesn't fit gets `update: resync` and ends, and the
 //! client watches again. The server pings every 20 s.
 
-use crate::api::{self, Access, Transport};
+use crate::api::{self, Caller, Transport};
 use crate::engine::{Engine, api_error};
 use axum::extract::ws::{Message, WebSocket};
 use dash_proto::PROTOCOL_VERSION;
@@ -54,7 +54,8 @@ async fn run_watch(engine: Arc<Engine>, id: CallId, query: dash_proto::api::Quer
     }
 }
 
-pub async fn serve(socket: WebSocket, engine: Arc<Engine>, access: Access) {
+pub async fn serve(socket: WebSocket, engine: Arc<Engine>, caller: Caller) {
+    let access = caller.access.clone();
     let (mut sink, mut stream) = socket.split();
     let (out, mut out_rx) = mpsc::channel::<ServerFrame>(QUEUE);
     let writer = tokio::spawn(async move {
@@ -96,9 +97,9 @@ pub async fn serve(socket: WebSocket, engine: Arc<Engine>, access: Access) {
                 let _ = out.send(ServerFrame::Pong).await;
             }
             ClientFrame::Call { id, request } => {
-                let (engine, out, access) = (engine.clone(), out.clone(), access.clone());
+                let (engine, out, caller) = (engine.clone(), out.clone(), caller.clone());
                 tokio::spawn(async move {
-                    let response = api::request(&engine, request, &access, Transport::Ws).await;
+                    let response = api::request(&engine, request, &caller, Transport::Ws).await;
                     let _ = out.send(ServerFrame::Reply { id, response }).await;
                 });
             }

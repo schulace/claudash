@@ -1096,6 +1096,21 @@ impl Core {
                 let all: Vec<RunId> = self.runs.keys().copied().collect();
                 tx.alert_runs.extend(all);
             }
+            Msg::Audit { target, msg, attrs, done } => {
+                let now = self.clock.now();
+                let run = match target {
+                    crate::api::AuditTarget::Run(r) => self.by_ref.get(&r).copied(),
+                    crate::api::AuditTarget::Alert(a) => self.alerts.run_of(a).filter(|r| self.runs.contains_key(r)),
+                    crate::api::AuditTarget::Lease(l) => self.locks.lease(l).and_then(|l| self.by_ref.get(&l.holder).copied()),
+                    crate::api::AuditTarget::Server => None,
+                };
+                let run = run.unwrap_or_else(|| {
+                    let server: dash_proto::RunRef = "dash/server".parse().expect("valid run ref");
+                    self.ensure_run(tx, &server, now, now, true)
+                });
+                self.event(tx, run, now, Level::Info, Event { name: Some(crate::api::AUDIT.into()), msg: Some(msg), attrs });
+                tx.done.push(done);
+            }
             Msg::RecordEvent { run, level, name, msg } => {
                 let now = self.clock.now();
                 self.sys_event(tx, run, now, level, &name, msg, json!({}));

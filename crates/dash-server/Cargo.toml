@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 dash-proto.workspace = true
+dash-mcp.workspace = true
 tokio.workspace = true
 clap.workspace = true
 anyhow.workspace = true

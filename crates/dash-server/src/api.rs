@@ -29,6 +29,56 @@ pub enum Access {
     Ingest { sources: Vec<Glob> },
 }
 
+/// Who is calling, for access checks and the audit log.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Caller {
+    pub access: Access,
+    pub via: crate::auth::Via,
+    /// Came through `/mcp`.
+    pub mcp: bool,
+    pub remote: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+impl Caller {
+    pub fn new(access: Access, via: crate::auth::Via) -> Self {
+        Self { access, via, mcp: false, remote: None, user_agent: None }
+    }
+}
+
+/// Event name of audit records. (Local until dash-proto's `api::events` has it.)
+pub const AUDIT: &str = "audit";
+
+/// Where an audited command's event goes: its run if it has one.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AuditTarget {
+    Run(RunRef),
+    Alert(dash_proto::api::AlertId),
+    Lease(dash_proto::api::LeaseId),
+    /// The system run `dash/server`.
+    Server,
+}
+
+/// What an audit record says about a command: its name, target, and its
+/// arguments (the command's own JSON, which names the target too).
+/// `None` for commands that aren't audited (ingest).
+pub fn audit_of(cmd: &Command) -> Option<(String, AuditTarget, serde_json::Map<String, serde_json::Value>)> {
+    let target = match cmd {
+        Command::Ingest(_) => return None,
+        Command::ArchiveRun { run, .. } | Command::DeleteRun { run } => AuditTarget::Run(run.clone()),
+        Command::Acquire(a) => AuditTarget::Run(a.holder.clone()),
+        Command::Renew { lease } | Command::Release { lease } => AuditTarget::Lease(*lease),
+        Command::AckAlert { alert } => AuditTarget::Alert(*alert),
+        _ => AuditTarget::Server,
+    };
+    let args = match serde_json::to_value(cmd) {
+        Ok(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    let name = args.get("cmd").and_then(|c| c.as_str()).unwrap_or("command").to_owned();
+    Some((name, target, args))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     Http,
@@ -50,7 +100,7 @@ fn scope_allows(sources: &[Glob], run: &RunRef) -> bool {
     sources.iter().any(|g| g.matches(run.source.as_str()))
 }
 
-fn check_access(access: &Access, req: &Request) -> Result<(), ApiError> {
+pub fn check_access(access: &Access, req: &Request) -> Result<(), ApiError> {
     let Access::Ingest { sources } = access else { return Ok(()) };
     let ok = match req {
         Request::Command(Command::Ingest(_)) => true,
@@ -342,14 +392,44 @@ async fn command(engine: &Engine, cmd: Command, access: &Access, transport: Tran
     }
 }
 
-/// Answer one request.
-pub async fn request(engine: &Engine, req: Request, access: &Access, transport: Transport) -> Response {
+/// Answer one request. State-changing commands (all but ingest) are
+/// recorded as `audit` events, with how the caller authenticated.
+pub async fn request(engine: &Engine, req: Request, caller: &Caller, transport: Transport) -> Response {
+    let access = &caller.access;
     if let Err(e) = check_access(access, &req) {
         return Response::Error(e);
     }
     let r = match req {
         Request::Query(q) => run(engine, &q).await.map(|(_, r)| r),
-        Request::Command(c) => command(engine, c, access, transport).await,
+        Request::Command(c) => {
+            let audit = audit_of(&c);
+            let r = command(engine, c, access, transport).await;
+            if let Some((cmd, target, mut attrs)) = audit {
+                attrs.insert("via".into(), caller.via.as_str().into());
+                if caller.mcp {
+                    attrs.insert("mcp".into(), true.into());
+                }
+                if let Some(a) = &caller.remote {
+                    attrs.insert("remote".into(), a.clone().into());
+                }
+                if let Some(u) = &caller.user_agent {
+                    attrs.insert("user_agent".into(), u.clone().into());
+                }
+                attrs.insert("ok".into(), r.is_ok().into());
+                if let Err(e) = &r {
+                    attrs.insert("error".into(), e.message.clone().into());
+                }
+                let mut msg = format!("{cmd} via {}", caller.via.as_str());
+                if caller.mcp {
+                    msg.push_str(" (mcp)");
+                }
+                if r.is_err() {
+                    msg.push_str(" (failed)");
+                }
+                engine.audit(target, msg, attrs).await;
+            }
+            r
+        }
     };
     match r {
         Ok(r) => Response::Ok(r),

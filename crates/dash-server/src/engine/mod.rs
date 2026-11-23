@@ -74,6 +74,12 @@ enum Msg {
     SetRules { rules: Vec<Rule>, done: oneshot::Sender<()> },
     /// Recorded on a run: a notification failed, and so on.
     RecordEvent { run: RunId, level: dash_proto::ingest::Level, name: String, msg: String },
+    Audit {
+        target: crate::api::AuditTarget,
+        msg: String,
+        attrs: serde_json::Map<String, serde_json::Value>,
+        done: oneshot::Sender<()>,
+    },
 }
 
 /// What the engine needs from the config.
@@ -218,6 +224,14 @@ impl Engine {
     pub async fn tick(&self) {
         let (done, rx) = oneshot::channel();
         if self.tx.send(Msg::Tick { done: Some(done) }).await.is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    /// Record an `audit` event and wait until it's stored.
+    pub async fn audit(&self, target: crate::api::AuditTarget, msg: String, attrs: serde_json::Map<String, serde_json::Value>) {
+        let (done, rx) = oneshot::channel();
+        if self.tx.send(Msg::Audit { target, msg, attrs, done }).await.is_ok() {
             let _ = rx.await;
         }
     }

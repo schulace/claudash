@@ -1,6 +1,7 @@
-//! Auth (§12): an ingest token (limited to source globs) and a UI token
-//! that the login endpoint swaps for an HttpOnly session cookie. Tokens are
-//! generated into `<data_dir>/tokens.toml` on first start and printed.
+//! Auth (§12, §14a): an ingest token (limited to source globs), an agent
+//! token (for `/mcp` only), and a UI token that the login endpoint swaps
+//! for an HttpOnly session cookie. Tokens are generated into
+//! `<data_dir>/tokens.toml` on first start and printed.
 
 use crate::api::Access;
 use crate::config::Config;
@@ -22,12 +23,42 @@ pub struct IngestToken {
     pub sources: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentToken {
+    pub token: String,
+}
+
 /// `tokens.toml`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TokensFile {
     pub ui: String,
     #[serde(default)]
     pub ingest: Vec<IngestToken>,
+    /// For agents over MCP (`/mcp`); added to older files on start.
+    #[serde(default)]
+    pub agent: Vec<AgentToken>,
+}
+
+/// How a caller authenticated, for the audit log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    UiCookie,
+    UiToken,
+    AgentToken,
+    IngestToken,
+    AuthDisabled,
+}
+
+impl Via {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Via::UiCookie => "ui-cookie",
+            Via::UiToken => "ui-token",
+            Via::AgentToken => "agent-token",
+            Via::IngestToken => "ingest-token",
+            Via::AuthDisabled => "auth-disabled",
+        }
+    }
 }
 
 fn random_token(prefix: &str) -> String {
@@ -58,10 +89,15 @@ fn write_private(path: &Path, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn bearer(authorization: Option<&str>) -> Option<&str> {
+    authorization.and_then(|h| h.strip_prefix("Bearer ")).map(str::trim)
+}
+
 pub struct Auth {
     disabled: bool,
     ui: String,
     ingest: Vec<(String, Vec<Glob>)>,
+    agent: Vec<String>,
     sessions: Mutex<HashSet<String>>,
     sessions_path: PathBuf,
 }
@@ -70,29 +106,45 @@ pub struct Auth {
 pub struct LoadedAuth {
     pub auth: Auth,
     pub tokens: TokensFile,
+    pub path: PathBuf,
     /// Set when the tokens file was just created.
     pub created: Option<PathBuf>,
+    /// Set when an agent token was just added (new file or older file).
+    pub new_agent: Option<String>,
 }
 
 impl Auth {
     pub fn load_or_create(cfg: &Config) -> anyhow::Result<LoadedAuth> {
         let path = cfg.data_dir.join("tokens.toml");
-        let (mut tokens, created) = if path.exists() {
+        let (mut file, created) = if path.exists() {
             let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
             (toml::from_str::<TokensFile>(&text).with_context(|| format!("parsing {}", path.display()))?, None)
         } else {
             let t = TokensFile {
                 ui: random_token("dash_ui_"),
                 ingest: vec![IngestToken { token: random_token("dash_in_"), sources: crate::config::all_sources() }],
+                agent: vec![],
             };
-            write_private(&path, &toml::to_string(&t)?)?;
             (t, Some(path.clone()))
         };
+        let mut new_agent = None;
+        if file.agent.is_empty() {
+            let t = random_token("dash_ag_");
+            file.agent.push(AgentToken { token: t.clone() });
+            new_agent = Some(t);
+        }
+        if created.is_some() || new_agent.is_some() {
+            write_private(&path, &toml::to_string(&file)?)?;
+        }
+        let mut tokens = file;
         if let Some(ui) = &cfg.auth.ui_token {
             tokens.ui = ui.expose().to_owned();
         }
         for t in &cfg.auth.ingest_tokens {
             tokens.ingest.push(IngestToken { token: t.token.expose().to_owned(), sources: t.sources.clone() });
+        }
+        for t in &cfg.auth.agent_tokens {
+            tokens.agent.push(AgentToken { token: t.token.expose().to_owned() });
         }
         let sessions_path = cfg.data_dir.join("sessions.json");
         let sessions: HashSet<String> = std::fs::read_to_string(&sessions_path)
@@ -103,35 +155,48 @@ impl Auth {
             disabled: cfg.auth.disabled,
             ui: tokens.ui.clone(),
             ingest: tokens.ingest.iter().map(|t| (t.token.clone(), t.sources.iter().map(|s| Glob::new(s.clone())).collect())).collect(),
+            agent: tokens.agent.iter().map(|t| t.token.clone()).collect(),
             sessions: Mutex::new(sessions),
             sessions_path,
         };
-        Ok(LoadedAuth { auth, tokens, created })
+        Ok(LoadedAuth { auth, tokens, path, created, new_agent })
     }
 
     pub fn disabled(&self) -> bool {
         self.disabled
     }
 
-    /// The caller's access from a bearer token or the session cookie.
-    /// Returns the access and whether it came from the cookie.
-    pub fn check(&self, authorization: Option<&str>, cookie: Option<&str>) -> Option<(Access, bool)> {
+    /// The caller's access on `/rpc`, `/ws` and `/ingest`: the UI token,
+    /// an ingest token, or the session cookie. Agent tokens are refused here.
+    pub fn check(&self, authorization: Option<&str>, cookie: Option<&str>) -> Option<(Access, Via)> {
         if self.disabled {
-            return Some((Access::Full, false));
+            return Some((Access::Full, Via::AuthDisabled));
         }
-        if let Some(t) = authorization.and_then(|h| h.strip_prefix("Bearer ")).map(str::trim) {
+        if let Some(t) = bearer(authorization) {
             if ct_eq(t, &self.ui) {
-                return Some((Access::Full, false));
+                return Some((Access::Full, Via::UiToken));
             }
             for (tok, sources) in &self.ingest {
                 if ct_eq(t, tok) {
-                    return Some((Access::Ingest { sources: sources.clone() }, false));
+                    return Some((Access::Ingest { sources: sources.clone() }, Via::IngestToken));
                 }
             }
             return None;
         }
         let session = cookie.and_then(session_from_cookie_header)?;
-        self.sessions.lock().unwrap().contains(session).then_some((Access::Full, true))
+        self.sessions.lock().unwrap().contains(session).then_some((Access::Full, Via::UiCookie))
+    }
+
+    /// `/mcp`: the agent token or the UI token, as a bearer token only.
+    pub fn check_mcp(&self, authorization: Option<&str>) -> Option<Via> {
+        if self.disabled {
+            return Some(Via::AuthDisabled);
+        }
+        let t = bearer(authorization)?;
+        if self.agent.iter().any(|a| ct_eq(t, a)) {
+            return Some(Via::AgentToken);
+        }
+        ct_eq(t, &self.ui).then_some(Via::UiToken)
     }
 
     /// Swap the UI token for a new session id.
@@ -188,26 +253,46 @@ mod tests {
     fn tokens_created_once_and_checked() {
         let dir = tempfile::tempdir().unwrap();
         let l = Auth::load_or_create(&cfg(dir.path())).unwrap();
-        assert!(l.created.is_some());
+        assert!(l.created.is_some() && l.new_agent.is_some());
         let ui = l.tokens.ui.clone();
         let ing = l.tokens.ingest[0].token.clone();
+        let agent = l.tokens.agent[0].token.clone();
         let again = Auth::load_or_create(&cfg(dir.path())).unwrap();
-        assert!(again.created.is_none());
+        assert!(again.created.is_none() && again.new_agent.is_none());
         assert_eq!(again.tokens.ui, ui);
+        assert_eq!(again.tokens.agent[0].token, agent);
         let a = again.auth;
-        assert_eq!(a.check(Some(&format!("Bearer {ui}")), None), Some((Access::Full, false)));
-        assert!(matches!(a.check(Some(&format!("Bearer {ing}")), None), Some((Access::Ingest { .. }, false))));
+        assert_eq!(a.check(Some(&format!("Bearer {ui}")), None), Some((Access::Full, Via::UiToken)));
+        assert!(matches!(a.check(Some(&format!("Bearer {ing}")), None), Some((Access::Ingest { .. }, Via::IngestToken))));
+        assert_eq!(a.check(Some(&format!("Bearer {agent}")), None), None, "agent tokens only work on /mcp");
+        assert_eq!(a.check_mcp(Some(&format!("Bearer {agent}"))), Some(Via::AgentToken));
+        assert_eq!(a.check_mcp(Some(&format!("Bearer {ui}"))), Some(Via::UiToken));
+        assert_eq!(a.check_mcp(Some(&format!("Bearer {ing}"))), None, "ingest tokens don't work on /mcp");
+        assert_eq!(a.check_mcp(None), None);
         assert_eq!(a.check(Some("Bearer nope"), None), None);
         assert_eq!(a.check(None, None), None);
         assert!(a.login("nope").is_none());
         let s = a.login(&ui).unwrap();
         let header = format!("theme=dark; {COOKIE}={s}");
-        assert_eq!(a.check(None, Some(&header)), Some((Access::Full, true)));
+        assert_eq!(a.check(None, Some(&header)), Some((Access::Full, Via::UiCookie)));
         // Sessions survive a restart.
         let b = Auth::load_or_create(&cfg(dir.path())).unwrap().auth;
-        assert_eq!(b.check(None, Some(&header)), Some((Access::Full, true)));
+        assert_eq!(b.check(None, Some(&header)), Some((Access::Full, Via::UiCookie)));
         b.logout(Some(&header));
         assert_eq!(b.check(None, Some(&header)), None);
+    }
+
+    #[test]
+    fn older_files_get_an_agent_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tokens.toml");
+        std::fs::write(&path, "ui = \"u1\"\n\n[[ingest]]\ntoken = \"i1\"\nsources = [\"*\"]\n").unwrap();
+        let l = Auth::load_or_create(&cfg(dir.path())).unwrap();
+        let agent = l.new_agent.expect("added");
+        assert_eq!(l.tokens.ui, "u1");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[[agent]]") && text.contains(&agent) && text.contains("i1"), "{text}");
+        assert!(Auth::load_or_create(&cfg(dir.path())).unwrap().new_agent.is_none());
     }
 
     #[test]
@@ -217,15 +302,18 @@ mod tests {
         c.auth.ui_token = Some(crate::config::Secret("my-ui".into()));
         c.auth.ingest_tokens =
             vec![crate::config::IngestTokenConfig { token: crate::config::Secret("my-in".into()), sources: vec!["train-*".into()] }];
+        c.auth.agent_tokens = vec![crate::config::AgentTokenConfig { token: crate::config::Secret("my-ag".into()) }];
         let a = Auth::load_or_create(&c).unwrap().auth;
-        assert_eq!(a.check(Some("Bearer my-ui"), None), Some((Access::Full, false)));
+        assert_eq!(a.check(Some("Bearer my-ui"), None), Some((Access::Full, Via::UiToken)));
         assert_eq!(
             a.check(Some("Bearer my-in"), None),
-            Some((Access::Ingest { sources: vec![Glob::new("train-*")] }, false))
+            Some((Access::Ingest { sources: vec![Glob::new("train-*")] }, Via::IngestToken))
         );
+        assert_eq!(a.check_mcp(Some("Bearer my-ag")), Some(Via::AgentToken));
         c.auth.disabled = true;
         let a = Auth::load_or_create(&c).unwrap().auth;
-        assert_eq!(a.check(None, None), Some((Access::Full, false)));
+        assert_eq!(a.check(None, None), Some((Access::Full, Via::AuthDisabled)));
+        assert_eq!(a.check_mcp(None), Some(Via::AuthDisabled));
         assert!(ct_eq("abc", "abc") && !ct_eq("abc", "abd") && !ct_eq("abc", "ab"));
     }
 }

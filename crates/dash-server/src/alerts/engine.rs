@@ -221,6 +221,11 @@ impl AlertEngine {
         a
     }
 
+    /// The run of an open or recently resolved alert.
+    pub fn run_of(&self, id: AlertId) -> Option<RunId> {
+        self.open.values().chain(self.resolved.iter()).find(|a| a.id == id).map(|a| a.run_id)
+    }
+
     pub fn ack(&mut self, id: AlertId) -> Option<AlertDoc> {
         let a = self
             .open
