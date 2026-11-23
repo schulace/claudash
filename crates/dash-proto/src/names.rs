@@ -113,6 +113,27 @@ string_newtype!(MetricName, |s: &str| {
     Ok(())
 });
 
+/// A raw field name in a [`crate::ingest::Record`], exactly as the producer
+/// wrote it (after the relay flattens nesting with `.`). Any text, 1..=128
+/// bytes, no control characters. Ingest rules and views refer to fields by
+/// this name; the default rule turns it into a [`MetricName`] by cleaning it up.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct FieldName(String);
+string_newtype!(FieldName, |s: &str| {
+    check_len(s, 128)?;
+    match s.chars().find(|c| c.is_control()) {
+        Some(c) => Err(NameError::BadChar(c)),
+        None => Ok(()),
+    }
+});
+
+/// A lockable resource: `gpu0`, `bench`, `disk-heavy`. Same rules as [`Source`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ResourceName(String);
+string_newtype!(ResourceName, |s: &str| Source::new(s).map(|_| ()));
+
 /// Globally identifies a run. On the wire: `"source/run"`, split at the first
 /// `/` (sources can't contain `/`, run names can).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

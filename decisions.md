@@ -42,3 +42,32 @@ High-level decisions for dash, newest last. Details in `docs/design.md`.
   same atomic batch (`runs_by_owner`, `runs_by_source`).
 - **2026-11-23: Alert rules in TOML for v1; idle alerts on by default; no
   Python client.**
+
+Revisions (design v0.3):
+- **2026-11-23: SQLite with JSONB documents and expression indexes
+  replaces fjall** (fjall needed every index hand-written). Only features
+  with a Postgres equivalent are used, so a Postgres backend can come later
+  (see design §11.1). Document changes happen in Rust, never in SQL JSON
+  functions.
+- **2026-11-23: Field meaning is decided at the dashboard, in two layers.**
+  Ingest rules: server-side, forward-only. Views: client-side, retroactive,
+  display only. Raw lines are not stored, and stored data isn't
+  reinterpreted in v1 (a migrate feature may come later). The relay only
+  parses structure.
+- **2026-11-23: No progress message kind.** Progress bars are views over
+  ordinary series, computed in the browser (fraction, rate, ETA).
+- **2026-11-23: One API, two transports.** Our own `Request` =
+  `Query | Command` enums. Each query is implemented once
+  (`run` + `watch`); HTTP `/rpc`, WebSocket `/ws` and NDJSON `/ingest` are
+  thin adapters. GraphQL rejected as a poor fit; jsonrpsee was the
+  runner-up. TS types generated with ts-rs.
+- **2026-11-23: `level` is required on every message**, set by the relay
+  (plain stdout → trace, plain stderr → warn, structured → info, explicit
+  wins).
+- **2026-11-23: logfmt is the hand-written format**; raw unix timestamps are
+  allowed in record fields and interpreted by rules or views.
+- **2026-11-23: Locks/leases on named resources** (shared or exclusive,
+  ttl plus renewal, released when the holder run ends or is lost, fencing
+  tokens, durable). Replaces ad hoc `gpu.lock` files.
+- **2026-11-23: The message counter `n` is per run**, shared by all points of
+  a message, so any series can be the x-axis for another.

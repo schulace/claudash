@@ -1,23 +1,29 @@
 //! Wire types for dash. **This crate is the source of truth for the protocol**;
 //! `docs/design.md` describes it in prose and must follow this code.
 //!
-//! - [`ingest`]: what producers (usually the relay) send to `POST /api/v1/ingest`.
-//! - [`live`]: the WebSocket API at `GET /api/v1/ws` (subscriptions and pushed updates).
-//! - [`names`]: validated identifiers (`Source`, `RunName`, `RunRef`, `MetricName`).
-//! - [`time`]: `Timestamp` (RFC 3339 strings only) and `Duration` (`"30s"`, `"1h 30m"`).
+//! - [`ingest`]: messages producers (usually the relay) send.
+//! - [`api`]: the one request/reply API. Every [`api::Query`] and
+//!   [`api::Command`] is served by the same code over both transports.
+//! - [`ws`]: WebSocket framing (call, watch, cancel) around [`api`].
+//! - [`rules`]: ingest rules (server-side, forward-only) and views
+//!   (client-side, retroactive display rules), both edited on the dashboard.
+//! - [`names`], [`time`]: validated identifiers and unambiguous time types.
 //!
-//! Encoding is JSON. Times are never bare numbers: a timestamp is always an
-//! RFC 3339 string with an offset, a duration is always a string with units.
+//! Encoding is JSON. On the ingest path a timestamp is always an RFC 3339
+//! string with an offset and a duration is always a string with units. Bulk
+//! chart data uses integer microseconds, in fields named `*_us`.
 
+pub mod api;
 pub mod ingest;
-pub mod live;
 pub mod names;
+pub mod rules;
 pub mod time;
+pub mod ws;
 
-/// Protocol version carried in [`ingest::Batch::v`] and [`live::ServerMsg::Hello`].
+/// Protocol version, carried in [`ingest::Batch::v`] and [`ws::ServerFrame::Hello`].
 pub const PROTOCOL_VERSION: u16 = 1;
 
-pub use names::{MetricName, NameError, RunName, RunRef, Source};
+pub use names::{FieldName, MetricName, NameError, ResourceName, RunName, RunRef, Source};
 pub use time::{Duration, Timestamp};
 
 /// Schemaless JSON object, used for run attrs and event attrs.
