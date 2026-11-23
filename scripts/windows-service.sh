@@ -52,13 +52,22 @@ build() {
     (cd "$REPO" && cargo.exe build --release --locked -p claudash)
 }
 
-# A running .exe can't be overwritten on Windows, but it can be renamed.
+# A running .exe can't be overwritten or deleted on Windows, but it can be
+# renamed. Each swap gets its own name (a long job may still run an older
+# one); old copies are removed once nothing runs them. Done with Windows'
+# own Rename-Item: WSL's file layer refuses to rename a running exe.
 install_binary() {
     mkdir -p "$(dirname "$BIN")"
-    rm -f "$BIN.old" 2>/dev/null || true
-    if [ -e "$BIN" ]; then mv -f "$BIN" "$BIN.old"; fi
-    cp "$REPO/target/release/claudash.exe" "$BIN"
+    ps "
+\$b = '$W_BIN'
+Get-ChildItem \"\$b.old*\" -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item \$_.FullName -Force -ErrorAction SilentlyContinue }
+if (Test-Path \$b) { Rename-Item \$b (\"claudash.exe.old-\" + (Get-Date -Format 'yyyyMMddHHmmss')) }
+Copy-Item '$(win "$REPO/target/release/claudash.exe")' \$b
+"
     say "installed $W_BIN ($("$BIN" --version))"
+    local left
+    left=$(ps "(Get-ChildItem '$W_BIN.old*' -ErrorAction SilentlyContinue).Count")
+    [ "${left:-0}" = 0 ] || say "($left older copies still in use by running jobs; removed on a later update)"
 }
 
 lan_ip() {
