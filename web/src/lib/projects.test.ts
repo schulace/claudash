@@ -9,6 +9,7 @@ import {
   matchesState,
   needsYouSorted,
   overviewHref,
+  overviewPrefs,
   overviewSearch,
   parseOverviewState,
   priorityLookup,
@@ -157,12 +158,24 @@ describe("URL state", () => {
     ];
     for (const s of states) {
       const q = overviewSearch(s, new URLSearchParams("other=1"));
-      const back = parseOverviewState(new URLSearchParams(q));
+      const back = parseOverviewState(new URLSearchParams(q), overviewPrefs(s));
       expect(back).toEqual(s);
+      expect(q).not.toMatch(/group|archived/);
       expect(new URLSearchParams(q).get("other")).toBe("1");
     }
   });
   test("defaults give a clean URL", () => {
+    // view options never go in the URL; old links that have them: ignored
+    const options: OverviewState = {
+      project: null,
+      under: null,
+      group: true,
+      archived: true,
+    };
+    expect(overviewSearch(options)).toBe("");
+    expect(
+      parseOverviewState(new URLSearchParams("group=project&archived=1")),
+    ).toMatchObject({ group: false, archived: false });
     expect(overviewHref({})).toBe("/");
     expect(overviewHref({ project: A })).toBe("/?project=github.com%2Fyou%2Fa");
     expect(parseOverviewState(new URLSearchParams("project=&under="))).toEqual({

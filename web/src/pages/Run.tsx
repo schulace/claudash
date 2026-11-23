@@ -12,6 +12,7 @@ import type { LeaseView } from "../gen/LeaseView";
 import { describeEvent } from "../lib/events";
 import { overviewHref, projectName } from "../lib/projects";
 import { logsHref } from "../lib/logs";
+import { useViewPrefs, withLogsChildren } from "../lib/viewprefs";
 import { claudeLink } from "../lib/claude";
 import { runGoal } from "../lib/attrs";
 import { ClaudeActions, SurfaceBadge } from "../components/ClaudeLink";
@@ -112,6 +113,7 @@ function Header({ d }: { d: RunDetail }) {
   const chain = [...d.ancestors].reverse();
   const cmd = useCommand();
   const nav = useNavigate();
+  const [, setPrefs] = useViewPrefs();
   const claude = claudeLink(r.run, r.attrs);
   const goal = runGoal(r.attrs);
   return (
@@ -148,7 +150,12 @@ function Header({ d }: { d: RunDetail }) {
         </span>
         <span>n = {r.n.toLocaleString()}</span>
         <ProjectLink id={r.project} />
-        <Link to={logsHref({ run: r.run, children: d.children.length > 0 })}>
+        <Link
+          to={logsHref({ run: r.run })}
+          onClick={() =>
+            setPrefs((p) => withLogsChildren(p, d.children.length > 0))
+          }
+        >
           logs{d.children.length > 0 ? " (with children)" : ""}
         </Link>
         <ArchiveRunButton r={r} className="text-xs" />

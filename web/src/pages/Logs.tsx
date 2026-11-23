@@ -10,6 +10,8 @@ import {
   PAGE,
   eventKey,
   logsQuery,
+  LOGS_PREF_KEYS,
+  logsPrefs,
   logsSearch,
   mergeEvents,
   newerThan,
@@ -19,6 +21,7 @@ import {
 import { describeEvent } from "../lib/events";
 import { formatClock, parseTs } from "../lib/time";
 import { useNow } from "../lib/hooks";
+import { touches, useViewPrefs } from "../lib/viewprefs";
 import {
   ErrorNote,
   LevelBadge,
@@ -238,11 +241,16 @@ function tailState(stale: boolean, frozen: boolean): TailState {
 
 export function LogsPage() {
   const [params, setParams] = useSearchParams();
-  const st = parseLogsState(params);
-  const set = (s: Partial<LogsState>, replace = false) =>
-    setParams(new URLSearchParams(logsSearch({ ...st, ...s }, params)), {
-      replace,
-    });
+  const [prefs, setPrefs] = useViewPrefs();
+  const st = parseLogsState(params, prefs.logs);
+  // Filters go to React state; only what you look at goes in the URL.
+  const set = (s: Partial<LogsState>, replace = false) => {
+    const next = { ...st, ...s };
+    if (touches(s, LOGS_PREF_KEYS))
+      setPrefs((p) => ({ ...p, logs: logsPrefs(next) }));
+    if (touches(s, ["project", "run"]))
+      setParams(new URLSearchParams(logsSearch(next, params)), { replace });
+  };
   const projectsW = useWatch({ q: "projects" });
   const runProjects = useRunProjects();
   const query = logsQuery(st);

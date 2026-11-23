@@ -4,6 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "./index.css";
 import { App } from "./App";
+import { ViewPrefsProvider } from "./lib/viewprefs";
 import { ClientContext } from "./api/hooks";
 import { WsClient, defaultWsUrl } from "./api/ws";
 import { probeAuth } from "./api/http";
@@ -33,7 +34,9 @@ createRoot(document.getElementById("root")!).render(
     <QueryClientProvider client={queryClient}>
       <ClientContext.Provider value={client}>
         <BrowserRouter>
-          <App />
+          <ViewPrefsProvider>
+            <App />
+          </ViewPrefsProvider>
         </BrowserRouter>
       </ClientContext.Provider>
     </QueryClientProvider>

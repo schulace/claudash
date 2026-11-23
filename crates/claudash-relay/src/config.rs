@@ -181,7 +181,10 @@ fn parse_owner(what: &str, s: &str) -> anyhow::Result<RunRef> {
 }
 
 /// The owner stamped on everything this relay sends (§3.4): `--owner` >
-/// `CLAUDASH_OWNER` > the path's config > the relay config > none.
+/// `CLAUDASH_OWNER` > the Claude Code session whose shell this runs in
+/// (`CLAUDE_CODE_SESSION_ID`, for sessions whose SessionStart hook never set
+/// `CLAUDASH_OWNER`, e.g. started before the hooks were installed) > the
+/// path's config > the relay config > none.
 pub fn resolve_owner(
     flag: Option<&str>,
     env: &dyn Env,
@@ -193,6 +196,9 @@ pub fn resolve_owner(
     }
     if let Some(e) = env.var("CLAUDASH_OWNER") {
         return parse_owner("CLAUDASH_OWNER", &e).map(Some);
+    }
+    if let Some(id) = env.var("CLAUDE_CODE_SESSION_ID") {
+        return Ok(Some(crate::ident::run_ref(crate::hook::SOURCE, &id)));
     }
     if let Some(p) = path_cfg {
         return parse_owner("watch owner", p).map(Some);
@@ -249,6 +255,11 @@ pub mod tests {
         assert!(resolve_owner(None, &MapEnv::new(&[("CLAUDASH_OWNER", "bad source/x")]), None, None).is_err());
         // empty env var counts as unset
         assert_eq!(r(None, &MapEnv::new(&[("CLAUDASH_OWNER", "")]), None, Some("c/x")).as_deref(), Some("c/x"));
+        // inside a Claude Code session without CLAUDASH_OWNER: the session
+        let session = MapEnv::new(&[("CLAUDE_CODE_SESSION_ID", "1ff3e384")]);
+        assert_eq!(r(None, &session, Some("p/x"), None).as_deref(), Some("claude-code/1ff3e384"));
+        let both = MapEnv::new(&[("CLAUDE_CODE_SESSION_ID", "1ff3e384"), ("CLAUDASH_OWNER", "train/outer")]);
+        assert_eq!(r(None, &both, None, None).as_deref(), Some("train/outer"), "a relay run above us is closer");
     }
 
     #[test]

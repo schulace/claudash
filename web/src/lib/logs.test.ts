@@ -4,6 +4,7 @@ import {
   DEFAULT_LOGS,
   eventKey,
   logsHref,
+  logsPrefs,
   logsQuery,
   logsSearch,
   mergeEvents,
@@ -12,33 +13,32 @@ import {
   type LogsState,
 } from "./logs";
 
-describe("logs URL state", () => {
-  test("round trip, keeping unrelated params", () => {
-    const states: LogsState[] = [
-      DEFAULT_LOGS,
-      {
-        level: "warn",
-        project: "github.com/you/a",
-        source: "train-*",
-        run: "claude-code/8c1e",
-        children: true,
-        name: "exit",
-        text: "cuda error",
-      },
-      { ...DEFAULT_LOGS, run: "train/a/b?c", text: "a&b=c" },
-    ];
-    for (const s of states) {
-      const q = logsSearch(s, new URLSearchParams("x=1"));
-      expect(parseLogsState(new URLSearchParams(q))).toEqual(s);
-      expect(new URLSearchParams(q).get("x")).toBe("1");
-    }
+describe("logs state", () => {
+  const filters = {
+    level: "warn",
+    source: "train-*",
+    children: true,
+    name: "exit",
+    text: "cuda error",
+  } as const;
+  test("the URL holds what you look at; filters come from React state", () => {
+    const s: LogsState = {
+      ...filters,
+      project: "github.com/you/a",
+      run: "train/a/b?c",
+    };
+    const q = logsSearch(s, new URLSearchParams("x=1"));
+    expect(new URLSearchParams(q).get("x")).toBe("1");
+    expect(parseLogsState(new URLSearchParams(q), logsPrefs(s))).toEqual(s);
   });
-  test("children only with a run; bad levels ignored; clean defaults", () => {
-    expect(logsSearch({ ...DEFAULT_LOGS, children: true })).toBe("");
-    expect(parseLogsState(new URLSearchParams("level=loud")).level).toBeNull();
+  test("filters never go in the URL", () => {
+    const s: LogsState = { ...DEFAULT_LOGS, ...filters, run: "s/r" };
+    expect(logsSearch(s)).toBe("run=s%2Fr");
     expect(logsHref({})).toBe("/logs");
-    expect(logsHref({ run: "s/r", children: true })).toBe(
-      "/logs?run=s%2Fr&children=1",
+    expect(logsHref({ run: "s/r" })).toBe("/logs?run=s%2Fr");
+    // old links with filter params: ignored
+    expect(parseLogsState(new URLSearchParams("level=warn&q=x"))).toEqual(
+      DEFAULT_LOGS,
     );
   });
 });

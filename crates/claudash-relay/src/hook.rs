@@ -21,7 +21,7 @@ use claudash_proto::ingest::{
 use claudash_proto::{Attrs, FieldName, PROTOCOL_VERSION, RunRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -90,6 +90,123 @@ pub struct SessionState {
     /// `relay describe`), so later prompts don't replace it.
     #[serde(default)]
     pub titled: bool,
+    /// Subagent → the agent that spawned it (from its meta file).
+    #[serde(default)]
+    pub agent_parents: BTreeMap<String, String>,
+    /// Subagents seen and not known to be finished. Claude Code doesn't send
+    /// SubagentStop for every agent (not for one spawned by another agent),
+    /// so these are checked against their meta files ([`agent_updates`]).
+    #[serde(default)]
+    pub open_agents: BTreeSet<String>,
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    let one_line: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= n {
+        return one_line;
+    }
+    let mut t: String = one_line.chars().take(n).collect();
+    t.push('…');
+    t
+}
+
+fn state(st: ReportedState, reason: Option<String>) -> Body {
+    Body::State(StateChange { state: st, reason })
+}
+
+/// The fields used from Claude Code's `<session>/subagents/agent-<id>.meta.json`
+/// (undocumented). Serde reads only these.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AgentMeta {
+    #[serde(rename = "agentType", default)]
+    pub agent_type: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(rename = "parentAgentId", default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub finished: bool,
+}
+
+/// Agent ids are letters and digits (`a5e6a3c7…`); anything else isn't used
+/// in a path or a run name.
+fn is_agent_id(a: &str) -> bool {
+    !a.is_empty() && a.len() <= 64 && a.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// `<dir>/<session>.jsonl` → `<dir>/<session>/subagents/agent-<id>.meta.json`.
+pub fn agent_meta_path(transcript: &Path, agent: &str) -> Option<PathBuf> {
+    if !is_agent_id(agent) {
+        return None;
+    }
+    let stem = transcript.file_stem()?;
+    Some(transcript.with_file_name(stem).join("subagents").join(format!("agent-{agent}.meta.json")))
+}
+
+pub fn read_agent_meta(transcript: &Path, agent: &str) -> Option<AgentMeta> {
+    serde_json::from_slice(&fs::read(agent_meta_path(transcript, agent)?).ok()?).ok()
+}
+
+/// The run that owns subagent `agent`: the agent that spawned it, else the session.
+fn agent_owner_of(st: &SessionState, session_id: &str, agent: &str) -> RunRef {
+    match st.agent_parents.get(agent) {
+        Some(parent) => ident::run_ref(SOURCE, &format!("{session_id}/{parent}")),
+        None => ident::run_ref(SOURCE, session_id),
+    }
+}
+
+/// Longest subagent title taken from its description.
+const AGENT_TITLE_LEN: usize = 80;
+
+/// Subagent bookkeeping around [`map_hook`]: run it first (it records
+/// parents, so [`map_hook`] files the agent under the right run), send its
+/// messages after. A new agent gets its description as title and its parent
+/// as owner. At SubagentStop, Stop and SessionEnd, agents still open whose
+/// meta file says `finished` are marked done.
+pub fn agent_updates(
+    event: &str,
+    p: &Value,
+    st: &mut SessionState,
+    read: &mut dyn FnMut(&str) -> Option<AgentMeta>,
+) -> Vec<Message> {
+    let Some(session_id) = s(p, "session_id") else { return vec![] };
+    let run_of = |a: &str| ident::run_ref(SOURCE, &format!("{session_id}/{a}"));
+    let mut out = Vec::new();
+    if let Some(a) = s(p, "agent_id").filter(|a| is_agent_id(a)) {
+        if event != "SubagentStop"
+            && st.open_agents.insert(a.to_owned())
+            && let Some(m) = read(a)
+        {
+            if let Some(parent) = m.parent.filter(|x| is_agent_id(x) && x != a) {
+                st.agent_parents.insert(a.to_owned(), parent);
+            }
+            let mut attrs = Attrs::new();
+            if let Some(t) = &m.agent_type {
+                attrs.insert("agent_type".into(), t.clone().into());
+            }
+            let title = m.description.as_deref().map(|d| truncate(d, AGENT_TITLE_LEN)).filter(|t| !t.is_empty());
+            let meta = RunMeta { title, attrs, expect: None, silent_after: None };
+            out.push(ident::message(run_of(a), Some(agent_owner_of(st, session_id, a)), Level::Info, Body::Run(meta)));
+        }
+        if event == "SubagentStop" {
+            st.open_agents.remove(a);
+        }
+    }
+    if matches!(event, "SubagentStop" | "Stop" | "SessionEnd") {
+        let open: Vec<String> = st.open_agents.iter().cloned().collect();
+        for a in open {
+            if read(&a).is_some_and(|m| m.finished) {
+                st.open_agents.remove(&a);
+                let done = state(ReportedState::Done, Some("finished".into()));
+                out.push(ident::message(run_of(&a), Some(agent_owner_of(st, session_id, &a)), Level::Info, done));
+            }
+        }
+    }
+    out
 }
 
 /// Longest title taken from a prompt.
@@ -121,31 +238,12 @@ pub fn session_start_output(exe: &str) -> String {
     .to_string()
 }
 
-/// `relay describe` gave the session a title: prompts no longer set it.
-pub fn mark_titled(state_dir: &Path, session: &str) -> anyhow::Result<()> {
-    with_session_state(state_dir, session, |st| st.titled = true)
-}
-
 /// What a hook call produces.
 #[derive(Debug, Default)]
 pub struct HookOutput {
     pub messages: Vec<Message>,
     /// A line to append to `$CLAUDE_ENV_FILE`.
     pub env_line: Option<String>,
-}
-
-fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
-}
-
-fn truncate(s: &str, n: usize) -> String {
-    let one_line: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() <= n {
-        return one_line;
-    }
-    let mut t: String = one_line.chars().take(n).collect();
-    t.push('…');
-    t
 }
 
 /// A short, human-readable summary of a tool's input.
@@ -304,10 +402,6 @@ impl SessionState {
     }
 }
 
-fn state(st: ReportedState, reason: Option<String>) -> Body {
-    Body::State(StateChange { state: st, reason })
-}
-
 /// `export CLAUDASH_OWNER=…` in a form both bash and Claude Code's PowerShell
 /// import accept (a plain assignment when the value is simple).
 pub fn env_export(name: &str, value: &str) -> String {
@@ -329,10 +423,12 @@ pub fn map_hook(
     let owner = env_owner.filter(|o| *o != session && !o.to_string().starts_with(&format!("{session}/")));
     let agent = s(p, "agent_id");
     let agent_run = agent.map(|a| ident::run_ref(SOURCE, &format!("{session_id}/{a}")));
+    // A subagent's owner: the agent that spawned it, else the session.
+    let agent_owner = agent.map(|a| agent_owner_of(st, session_id, a)).unwrap_or_else(|| session.clone());
     // Messages about the session itself, and about the (sub)agent this hook ran in.
     let to_session = |lvl: Level, body: Body| ident::message(session.clone(), owner.clone(), lvl, body);
     let here = |lvl: Level, body: Body| match &agent_run {
-        Some(r) => ident::message(r.clone(), Some(session.clone()), lvl, body),
+        Some(r) => ident::message(r.clone(), Some(agent_owner.clone()), lvl, body),
         None => ident::message(session.clone(), owner.clone(), lvl, body),
     };
     // The project follows the cwd: sent on SessionStart and whenever it changes.
@@ -493,7 +589,7 @@ pub fn map_hook(
                     attrs.insert("agent_type".into(), t.into());
                 }
                 let title = s(p, "agent_type").map(|t| format!("subagent {t}"));
-                let m = |lvl, body| ident::message(r.clone(), Some(session.clone()), lvl, body);
+                let m = |lvl, body| ident::message(r.clone(), Some(agent_owner.clone()), lvl, body);
                 msgs.push(m(Level::Info, Body::Run(RunMeta { title, attrs, expect: None, silent_after: None })));
                 msgs.push(m(Level::Info, state(ReportedState::Running, None)));
             }
@@ -505,12 +601,12 @@ pub fn map_hook(
                     attrs.insert("agent_transcript_path".into(), t.into());
                     msgs.push(ident::message(
                         r.clone(),
-                        Some(session.clone()),
+                        Some(agent_owner.clone()),
                         Level::Info,
                         Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None }),
                     ));
                 }
-                msgs.push(ident::message(r.clone(), Some(session.clone()), Level::Info, state(ReportedState::Done, None)));
+                msgs.push(ident::message(r.clone(), Some(agent_owner.clone()), Level::Info, state(ReportedState::Done, None)));
             }
         }
         "SessionEnd" => msgs.push(to_session(Level::Info, state(ReportedState::Done, s(p, "reason").map(str::to_owned)))),
@@ -522,13 +618,62 @@ pub fn map_hook(
 /// The only environment variables a hook reads for session links. The
 /// environment also holds the user's email, account ids and tokens:
 /// nothing outside this list is ever read for sending.
-pub const LINK_ENV_VARS: [&str; 5] = [
+pub const LINK_ENV_VARS: [&str; 7] = [
     "CLAUDE_CODE_REMOTE",
     "CLAUDE_CODE_REMOTE_SESSION_ID",
     "CLAUDE_CODE_BRIDGE_SESSION_ID",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_HOST_SESSION_ID",
+    // Where the CLI's session registry is (paths only; never sent).
+    "CLAUDE_PID",
+    "CLAUDE_CONFIG_DIR",
 ];
+
+/// The two fields used from the CLI's live session registry entry,
+/// `<claude dir>/sessions/<pid>.json` (undocumented). Serde reads only
+/// these; the file's other fields aren't kept.
+#[derive(Deserialize)]
+struct SessionRegistry {
+    #[serde(rename = "sessionId")]
+    session_id: String,
+    /// The Remote Control id, `session_…` (or `cse_…`); `null` while disconnected.
+    #[serde(rename = "bridgeSessionId", default)]
+    bridge: Option<String>,
+}
+
+/// Longest id suffix the Claude app accepts in a `claude.ai/code/` link.
+const MAX_BRIDGE_ID: usize = 64;
+
+/// A Remote Control id in URL form, `session_<id>`, from `session_…` or
+/// `cse_…`, if it's well formed (`[A-Za-z0-9_]{1,64}` after the prefix).
+pub fn bridge_url_id(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix("session_").or_else(|| raw.strip_prefix("cse_"))?;
+    let ok = (1..=MAX_BRIDGE_ID).contains(&rest.len()) && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    ok.then(|| format!("session_{rest}"))
+}
+
+/// This session's Remote Control id from the CLI's registry in
+/// `sessions_dir`: the `$CLAUDE_PID` entry if it's this session's, else any
+/// `*.json` entry that is. `None` if disconnected or not found.
+pub fn registry_bridge(sessions_dir: &Path, pid: Option<&str>, session_id: &str) -> Option<String> {
+    let read = |p: &Path| -> Option<SessionRegistry> { serde_json::from_slice(&fs::read(p).ok()?).ok() };
+    let mine = |r: &SessionRegistry| r.session_id == session_id;
+    let by_pid = pid
+        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|p| read(&sessions_dir.join(format!("{p}.json"))))
+        .filter(mine);
+    let entry = match by_pid {
+        Some(e) => e,
+        None => fs::read_dir(sessions_dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .filter_map(|p| read(&p))
+            .find(mine)?,
+    };
+    entry.bridge.as_deref().and_then(bridge_url_id)
+}
 
 /// What the allowlisted variables say about where the session runs.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -544,18 +689,45 @@ pub struct LinkEnv {
     /// `CLAUDE_CODE_HOST_SESSION_ID` (undocumented): the desktop app's own
     /// id for the session, `local_…`.
     pub host_session: Option<String>,
+    /// `CLAUDE_PID`: names this session's registry entry.
+    pub claude_pid: Option<String>,
+    /// `CLAUDE_CONFIG_DIR`, if Claude Code's directory isn't `~/.claude`.
+    pub config_dir: Option<String>,
+    /// The Remote Control id from the CLI's registry ([`registry_bridge`]),
+    /// for desktop sessions, where `CLAUDE_CODE_BRIDGE_SESSION_ID` isn't set.
+    pub registry_bridge: Option<String>,
 }
 
 impl LinkEnv {
     pub fn from_env(env: &dyn Env) -> Self {
-        let [remote, remote_session, bridge_session, entrypoint, host_session] = LINK_ENV_VARS.map(|k| env.var(k));
+        let [remote, remote_session, bridge_session, entrypoint, host_session, claude_pid, config_dir] =
+            LINK_ENV_VARS.map(|k| env.var(k));
         Self {
             remote: remote.is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
             remote_session,
             bridge_session,
             entrypoint,
             host_session,
+            claude_pid,
+            config_dir,
+            registry_bridge: None,
         }
+    }
+
+    /// Claude Code's session registry folder.
+    pub fn sessions_dir(&self) -> Option<PathBuf> {
+        let base = match &self.config_dir {
+            Some(d) => PathBuf::from(d),
+            None => dirs::home_dir()?.join(".claude"),
+        };
+        Some(base.join("sessions"))
+    }
+
+    /// Fill in [`Self::registry_bridge`] for `session_id` (about 0.1 ms).
+    pub fn with_registry(mut self, session_id: &str) -> Self {
+        self.registry_bridge =
+            self.sessions_dir().and_then(|d| registry_bridge(&d, self.claude_pid.as_deref(), session_id));
+        self
     }
 
     /// `claude://code/continue?session=local_…`: opens the session in the
@@ -569,13 +741,15 @@ impl LinkEnv {
 
     /// `https://claude.ai/code/session_…`, if the session can be opened there.
     pub fn url(&self) -> Option<String> {
-        let id = match (&self.remote_session, &self.bridge_session) {
-            (Some(r), _) => match r.strip_prefix("cse_") {
+        let id = match (&self.remote_session, &self.bridge_session, &self.registry_bridge) {
+            (Some(r), _, _) => match r.strip_prefix("cse_") {
                 Some(rest) => format!("session_{rest}"),
                 None => r.clone(),
             },
-            (None, Some(b)) => b.clone(),
-            (None, None) => return None,
+            (None, Some(b), _) => b.clone(),
+            // Already checked and in `session_…` form.
+            (None, None, Some(g)) => g.clone(),
+            (None, None, None) => return None,
         };
         let safe = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
         safe.then(|| format!("https://claude.ai/code/{id}"))
@@ -584,7 +758,7 @@ impl LinkEnv {
     pub fn surface(&self) -> Option<String> {
         if self.remote || self.remote_session.is_some() {
             Some("cloud".into())
-        } else if self.bridge_session.is_some() {
+        } else if self.bridge_session.is_some() || self.registry_bridge.is_some() {
             Some("remote_control".into())
         } else {
             self.entrypoint.clone()
@@ -647,6 +821,11 @@ fn with_session_state<T>(state_dir: &Path, session: &str, f: impl FnOnce(&mut Se
     }
     drop(lock);
     Ok(r)
+}
+
+/// `relay describe` gave the session a title: prompts no longer set it.
+pub fn mark_titled(state_dir: &Path, session: &str) -> anyhow::Result<()> {
+    with_session_state(state_dir, session, |st| st.titled = true)
 }
 
 fn append_env_line(env_file: &Path, line: &str) -> std::io::Result<()> {
@@ -744,9 +923,13 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     let mut project_of = |cwd: &str| {
         project::for_session(Path::new(cwd), project_dir.as_deref(), &mut |d| project::detect_persisted(&cache, d))
     };
-    let link = LinkEnv::from_env(env);
+    let link = LinkEnv::from_env(env).with_registry(&session);
     let out = with_session_state(&ctx.state_dir, &session, |st| {
+        let transcript = s(&payload, "transcript_path").map(PathBuf::from);
+        let mut read_meta = |a: &str| transcript.as_deref().and_then(|t| read_agent_meta(t, a));
+        let agents = agent_updates(&event, &payload, st, &mut read_meta);
         let mut out = map_hook(&event, &payload, st, env_owner.clone(), &mut project_of);
+        out.messages.extend(agents);
         out.messages.extend(link_update(&payload, st, &link, env_owner));
         out
     })?;
@@ -882,6 +1065,102 @@ mod tests {
         assert_eq!(a["host"], ident::host(), "the app link only opens on this machine");
         // a malformed id never makes a URL
         assert_eq!(link_env(&[("CLAUDE_CODE_BRIDGE_SESSION_ID", "x/../evil")]).url(), None);
+    }
+
+    #[test]
+    fn nested_subagents_get_their_parent_and_end_without_a_stop_hook() {
+        // A research agent (a8) spawns a fetch agent (a5). Claude Code sends
+        // SubagentStart/Stop for a8 only; a5 is seen through its tool hooks.
+        let d = tempfile::tempdir().unwrap();
+        let transcript = d.path().join("sess.jsonl");
+        let subagents = d.path().join("sess").join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        let meta = |id: &str, v: Value| fs::write(subagents.join(format!("agent-{id}.meta.json")), v.to_string()).unwrap();
+        meta("a8", json!({"agentType": "general-purpose", "description": "Research links", "finished": false, "model": "x"}));
+        meta("a5", json!({"agentType": "web-fetch", "description": "Fetch docs", "parentAgentId": "a8", "finished": false}));
+        let mut st = SessionState::default();
+        let mut read = |a: &str| read_agent_meta(&transcript, a);
+        let hook = |event: &str, agent: &str, st: &mut SessionState, read: &mut dyn FnMut(&str) -> Option<AgentMeta>| {
+            let p = json!({"session_id": "s", "agent_id": agent, "hook_event_name": event, "tool_name": "WebFetch", "tool_input": {}});
+            let mut msgs = agent_updates(event, &p, st, read);
+            let out = map_hook(event, &p, st, None, &mut |_| None);
+            msgs.splice(0..0, out.messages);
+            msgs
+        };
+        hook("SubagentStart", "a8", &mut st, &mut read);
+        let msgs = hook("PreToolUse", "a5", &mut st, &mut read);
+        // filed under the agent that spawned it, titled by its description
+        assert!(msgs.iter().all(|m| m.owner.as_ref().map(ToString::to_string).as_deref() == Some("claude-code/s/a8")), "{msgs:?}");
+        let titled = msgs.iter().find_map(|m| match &m.body {
+            Body::Run(r) => r.title.clone(),
+            _ => None,
+        });
+        assert_eq!(titled.as_deref(), Some("Fetch docs"));
+        // both finish; only a8 gets SubagentStop: a5 is ended by the sweep
+        meta("a5", json!({"agentType": "web-fetch", "parentAgentId": "a8", "finished": true}));
+        meta("a8", json!({"finished": true}));
+        let msgs = hook("SubagentStop", "a8", &mut st, &mut read);
+        let done: Vec<String> = msgs
+            .iter()
+            .filter(|m| matches!(&m.body, Body::State(s) if s.state == ReportedState::Done))
+            .map(|m| m.run.to_string())
+            .collect();
+        assert_eq!(done, vec!["claude-code/s/a8", "claude-code/s/a5"]);
+        assert!(st.open_agents.is_empty());
+        // ids that aren't letters and digits never reach a path
+        assert_eq!(agent_meta_path(&transcript, "../x"), None);
+    }
+
+    #[test]
+    fn bridge_ids_are_checked_and_normalized() {
+        assert_eq!(bridge_url_id("session_01BjCt").as_deref(), Some("session_01BjCt"));
+        assert_eq!(bridge_url_id("cse_01BjCt").as_deref(), Some("session_01BjCt"));
+        for bad in ["", "session_", "01BjCt", "session_a-b", "session_../x", "cse_a b", &format!("session_{}", "x".repeat(65))] {
+            assert_eq!(bridge_url_id(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn remote_control_link_from_the_session_registry() {
+        let d = tempfile::tempdir().unwrap();
+        let sessions = d.path().join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let entry = |sid: &str, bridge: Value| json!({"pid": 1, "sessionId": sid, "cwd": "c:/x", "bridgeSessionId": bridge}).to_string();
+        fs::write(sessions.join("111.json"), entry("mine", json!("session_01Ab"))).unwrap();
+        fs::write(sessions.join("222.json"), entry("other", json!("session_99Zz"))).unwrap();
+        fs::write(sessions.join("111.deadbeef.key"), "{\"sessionId\":\"mine\",\"bridgeSessionId\":\"session_KEY\"}").unwrap();
+        // by $CLAUDE_PID
+        assert_eq!(registry_bridge(&sessions, Some("111"), "mine").as_deref(), Some("session_01Ab"));
+        // a pid whose entry is another session's: found by scanning instead
+        assert_eq!(registry_bridge(&sessions, Some("222"), "mine").as_deref(), Some("session_01Ab"));
+        assert_eq!(registry_bridge(&sessions, None, "mine").as_deref(), Some("session_01Ab"));
+        assert_eq!(registry_bridge(&sessions, Some("../111"), "other").as_deref(), Some("session_99Zz"), "pid must be digits");
+        assert_eq!(registry_bridge(&sessions, None, "nobody"), None);
+        // disconnected (null), raw cse_, malformed
+        fs::write(sessions.join("111.json"), entry("mine", Value::Null)).unwrap();
+        assert_eq!(registry_bridge(&sessions, Some("111"), "mine"), None, ".key files are never read");
+        fs::write(sessions.join("111.json"), entry("mine", json!("cse_01Ab"))).unwrap();
+        assert_eq!(registry_bridge(&sessions, Some("111"), "mine").as_deref(), Some("session_01Ab"));
+        fs::write(sessions.join("111.json"), entry("mine", json!("session_x\"><script>"))).unwrap();
+        assert_eq!(registry_bridge(&sessions, Some("111"), "mine"), None);
+
+        // into the session's links
+        fs::write(sessions.join("111.json"), entry("mine", json!("session_01Ab"))).unwrap();
+        let env = link_env(&[
+            ("CLAUDE_CODE_ENTRYPOINT", "claude-desktop"),
+            ("CLAUDE_PID", "111"),
+            ("CLAUDE_CONFIG_DIR", d.path().to_str().unwrap()),
+        ])
+        .with_registry("mine");
+        let mut st = SessionState::default();
+        let a = links(link_update(&json!({"session_id":"mine"}), &mut st, &env, None)).unwrap();
+        assert_eq!(a[keys::CLAUDE_URL], "https://claude.ai/code/session_01Ab");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "remote_control");
+        // Remote Control turned off: the link goes away
+        fs::write(sessions.join("111.json"), entry("mine", Value::Null)).unwrap();
+        let env = env.with_registry("mine");
+        let a = links(link_update(&json!({"session_id":"mine"}), &mut st, &env, None)).unwrap();
+        assert!(a[keys::CLAUDE_URL].is_null());
     }
 
     #[test]

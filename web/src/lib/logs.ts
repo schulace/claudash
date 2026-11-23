@@ -4,6 +4,7 @@ import type { EventView } from "../gen/EventView";
 import type { Level } from "../gen/Level";
 import type { Query } from "../gen/Query";
 import { parseTs } from "./time";
+import { DEFAULT_PREFS, type LogsPrefs } from "./viewprefs";
 
 export const LEVELS: readonly Level[] = [
   "trace",
@@ -38,48 +39,52 @@ export const DEFAULT_LOGS: LogsState = {
   text: null,
 };
 
-const KEYS = [
+/** What the URL holds: what you're looking at. */
+const URL_KEYS = ["project", "run"] as const;
+
+/** The filters kept in React state (`ViewPrefs.logs`), not the URL. */
+export const LOGS_PREF_KEYS = [
   "level",
-  "project",
   "source",
-  "run",
   "children",
   "name",
-  "q",
+  "text",
 ] as const;
 
-export function parseLogsState(p: URLSearchParams): LogsState {
+/** The logs state: `project` and `run` from the URL, filters from `prefs`. */
+export function parseLogsState(
+  p: URLSearchParams,
+  prefs: LogsPrefs = DEFAULT_PREFS.logs,
+): LogsState {
   const s = (k: string) => {
     const v = p.get(k);
     return v ? v : null;
   };
-  const lv = p.get("level");
-  return {
-    level: lv && (LEVELS as string[]).includes(lv) ? (lv as Level) : null,
-    project: s("project"),
-    source: s("source"),
-    run: s("run"),
-    children: p.get("children") === "1",
-    name: s("name"),
-    text: s("q"),
-  };
+  return { ...prefs, project: s("project"), run: s("run") };
 }
 
-export function logsSearch(st: LogsState, keep?: URLSearchParams): string {
+/** The filter part of a state. */
+export function logsPrefs(st: LogsState): LogsPrefs {
+  const { level, source, children, name, text } = st;
+  return { level, source, children, name, text };
+}
+
+/** Search string (without `?`) for what you're looking at; filters never go in the URL. */
+export function logsSearch(
+  st: Pick<LogsState, "project" | "run">,
+  keep?: URLSearchParams,
+): string {
   const p = new URLSearchParams(keep);
-  for (const k of KEYS) p.delete(k);
-  if (st.level) p.set("level", st.level);
+  for (const k of URL_KEYS) p.delete(k);
   if (st.project) p.set("project", st.project);
-  if (st.source) p.set("source", st.source);
   if (st.run) p.set("run", st.run);
-  if (st.run && st.children) p.set("children", "1");
-  if (st.name) p.set("name", st.name);
-  if (st.text) p.set("q", st.text);
   return p.toString();
 }
 
-export function logsHref(st: Partial<LogsState>): string {
-  const s = logsSearch({ ...DEFAULT_LOGS, ...st });
+export function logsHref(
+  st: Partial<Pick<LogsState, "project" | "run">>,
+): string {
+  const s = logsSearch({ project: null, run: null, ...st });
   return s ? `/logs?${s}` : "/logs";
 }
 

@@ -12,6 +12,7 @@ import type { RunSummary } from "../gen/RunSummary";
 import type { ProjectInfo } from "../gen/ProjectInfo";
 import { useWatch } from "../api/hooks";
 import { alertedRuns, useNeedsYou } from "../api/needs";
+import { touches, useViewPrefs } from "../lib/viewprefs";
 import { isFinal, isSystemRun, STATUS_COLOR } from "../lib/status";
 import { buildTree, countTree, type RunNode } from "../lib/tree";
 import { useNow, useProgress, useResolvedView } from "../lib/hooks";
@@ -25,6 +26,8 @@ import {
   isDescendant,
   matchesState,
   needsYouSorted,
+  OVERVIEW_PREF_KEYS,
+  overviewPrefs,
   overviewSearch,
   parseOverviewState,
   priorityLookup,
@@ -511,9 +514,16 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
 
 export function Overview() {
   const [params, setParams] = useSearchParams();
-  const state = parseOverviewState(params);
-  const set = (s: Partial<OverviewState>) =>
-    setParams(new URLSearchParams(overviewSearch({ ...state, ...s }, params)));
+  const [prefs, setPrefs] = useViewPrefs();
+  const state = parseOverviewState(params, prefs.overview);
+  // View options go to React state; only what you look at goes in the URL.
+  const set = (s: Partial<OverviewState>) => {
+    const next = { ...state, ...s };
+    if (touches(s, OVERVIEW_PREF_KEYS))
+      setPrefs((p) => ({ ...p, overview: overviewPrefs(next) }));
+    if (touches(s, ["project", "under"]))
+      setParams(new URLSearchParams(overviewSearch(next, params)));
+  };
   const setRef = useRef(set);
   setRef.current = set;
   const selectProject = useCallback(

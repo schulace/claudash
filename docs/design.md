@@ -332,6 +332,15 @@ tokens):
   `claude_surface`.
 - `session_title` from the SessionStart payload gives `claude_title`.
 - `claude_resume = claude --resume <session_id>` is always set.
+- Desktop sessions with Remote Control on don't get
+  `CLAUDE_CODE_BRIDGE_SESSION_ID`. The CLI's live registry entry
+  `~/.claude/sessions/$CLAUDE_PID.json` (undocumented, about 700 bytes, read on
+  every hook in about 0.1 ms) has `bridgeSessionId` (`session_…`, `null` while
+  disconnected). The relay reads only that field and `sessionId`, which must
+  match the hook's session; if the pid's entry doesn't match it scans
+  `sessions/*.json`, never the `*.key` files. The id must match
+  `(session_|cse_)[A-Za-z0-9_]{1,64}`. It gives the same `claude_url`, which
+  opens from any device signed into the account.
 - `CLAUDE_CODE_HOST_SESSION_ID` (undocumented, set by the desktop app:
   `local_…`) gives `claude_app_url = claude://code/continue?session=local_…`,
   the app's own deep link to the session. It opens only on the machine
@@ -339,6 +348,21 @@ tokens):
 
 A session with neither link (a plain CLI with Remote Control off) gets the
 resume command in the UI.
+
+**Subagents.** Claude Code doesn't send SubagentStart/SubagentStop for an
+agent spawned by another agent. The relay reads each agent's
+`<session>/subagents/agent-<id>.meta.json` (undocumented) the first time it
+sees the agent, using only `agentType`, `description`, `parentAgentId` and
+`finished`. The parent agent becomes its owner and the description its title.
+At every SubagentStop, Stop and SessionEnd, agents still open whose meta says
+`finished` are marked `done`.
+
+**Owner without `CLAUDASH_OWNER`.** A session started before the hooks were
+installed never got `CLAUDASH_OWNER`, so the relay falls back to
+`CLAUDE_CODE_SESSION_ID`: what runs in that session's shell is owned by it.
+Jobs launched into a fresh terminal (for example `wt.exe new-tab`) inherit
+neither, and their launcher has to carry `CLAUDASH_OWNER` and
+`CLAUDE_CODE_SESSION_ID` through.
 
 **Title and goal.** The desktop app's chat titles aren't available to
 hooks: they aren't in the payload, the transcript or local files. So the agent reports

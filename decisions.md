@@ -171,3 +171,15 @@ After the first build (2026-11-23):
     machine is set in Settings.
   - A waiting `acquire` renews its queued request every 30 s, so a job
     waiting for the GPU no longer goes `lost` and loses its place.
+- **2026-11-23: View options stay out of the URL**: the overview's grouping
+  and archived toggle, and the Logs filters, live in React state (a
+  provider at the root) for the life of the tab. The URL keeps only what
+  you're looking at (project, subtree, run), so links stay short (the user's
+  call).
+- **2026-11-23: More from Claude Code's local files** (undocumented, read
+  field by field):
+  - `sessions/<pid>.json` `bridgeSessionId` gives a claude.ai link for
+    desktop sessions with Remote Control.
+  - `subagents/agent-<id>.meta.json` gives a subagent's parent, description
+    and `finished`, since nested agents get no stop hook.
+  - The owner falls back to `CLAUDE_CODE_SESSION_ID`.

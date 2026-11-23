@@ -7,6 +7,7 @@ import type { RunSummary } from "../gen/RunSummary";
 import type { RunRef } from "../gen/RunRef";
 import { wantsYou } from "./status";
 import { parseTs } from "./time";
+import type { OverviewPrefs } from "./viewprefs";
 
 export const PRIORITIES: readonly ProjectPriority[] = [
   "pinned",
@@ -51,28 +52,44 @@ export const DEFAULT_STATE: OverviewState = {
   archived: false,
 };
 
-export function parseOverviewState(params: URLSearchParams): OverviewState {
+/** The overview's view options (kept in React state, not the URL). */
+export const OVERVIEW_PREF_KEYS = ["group", "archived"] as const;
+
+/**
+ * The overview's state: what you're looking at from the URL (`project`,
+ * `under`), view options from `prefs`.
+ */
+export function parseOverviewState(
+  params: URLSearchParams,
+  prefs: OverviewPrefs = { group: false, archived: false },
+): OverviewState {
   const project = params.get("project");
   const under = params.get("under");
   return {
     project: project ? project : null,
     under: under ? under : null,
-    group: params.get("group") === "project",
-    archived: params.get("archived") === "1",
+    group: prefs.group,
+    archived: prefs.archived,
   };
 }
 
-/** Search string (without `?`), keeping unrelated params; empty values are left out. */
+/** The view options part of a state. */
+export function overviewPrefs(s: OverviewState): OverviewPrefs {
+  return { group: s.group, archived: s.archived };
+}
+
+/**
+ * Search string (without `?`) for what you're looking at, keeping unrelated
+ * params; empty values are left out. View options never go in the URL.
+ */
 export function overviewSearch(
-  state: OverviewState,
+  state: Pick<OverviewState, "project" | "under">,
   keep?: URLSearchParams,
 ): string {
   const p = new URLSearchParams(keep);
-  for (const k of ["project", "under", "group", "archived"]) p.delete(k);
+  for (const k of ["project", "under"]) p.delete(k);
   if (state.project) p.set("project", state.project);
   if (state.under) p.set("under", state.under);
-  if (state.group) p.set("group", "project");
-  if (state.archived) p.set("archived", "1");
   return p.toString();
 }
 
