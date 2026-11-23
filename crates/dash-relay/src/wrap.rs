@@ -5,7 +5,7 @@
 use crate::context::Session;
 use crate::input::{Input, InputSpec};
 use crate::parse::ParseOpts;
-use dash_proto::api::events;
+use dash_proto::api::{attrs as keys, events};
 use dash_proto::ingest::{Body, Event, Heartbeat, Level, ReportedState, RunMeta, StateChange, StreamKind};
 use dash_proto::{Attrs, Duration as WireDuration, RunRef};
 use std::path::Path;
@@ -136,7 +136,10 @@ pub async fn announce(session: &Session, cmd: &[String], expect: Duration, extra
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut attrs = Attrs::new();
     attrs.insert("cmdline".into(), cmd.to_vec().into());
-    attrs.insert("cwd".into(), cwd.display().to_string().into());
+    attrs.insert(keys::CWD.into(), cwd.display().to_string().into());
+    if let Some(p) = crate::project::detect(&cwd) {
+        attrs.extend(p.attrs());
+    }
     attrs.insert("host".into(), crate::ident::host().into());
     if let Some(c) = git_commit(&cwd).await {
         attrs.insert("git_commit".into(), c.into());

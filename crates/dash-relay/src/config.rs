@@ -50,6 +50,10 @@ pub struct WatchConfig {
     /// Where to start in a file seen for the first time: `beginning` (default) or `end`.
     #[serde(default)]
     pub start: StartAt,
+    /// Project id for these files' runs. Unset: detected from each file's
+    /// directory (its git checkout). `""`: none (inherit from the owner).
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]

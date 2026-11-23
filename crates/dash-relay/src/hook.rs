@@ -12,7 +12,8 @@ use crate::config::{Env, ProcessEnv};
 use crate::context::{self, Ctx, enqueue};
 use crate::ident;
 use crate::rawhttp;
-use dash_proto::api::{Command, Reply, Request, Response, events};
+use crate::project::{self, Project};
+use dash_proto::api::{Command, Reply, Request, Response, attrs as keys, events};
 use dash_proto::ingest::{
     Batch, Body, Event, Level, Message, Record, ReportedState, RunMeta, Scalar, StateChange, StreamKind,
 };
@@ -78,6 +79,9 @@ pub struct SessionState {
     /// PostToolUse has no `duration_ms`.
     #[serde(default)]
     pub started: BTreeMap<String, u64>,
+    /// The last `cwd` sent, per run (project attrs follow it).
+    #[serde(default)]
+    pub last_cwd: BTreeMap<String, String>,
 }
 
 /// What a hook call produces.
@@ -270,7 +274,13 @@ pub fn env_export(name: &str, value: &str) -> String {
 }
 
 /// Maps one hook call to messages (pure, apart from `state`).
-pub fn map_hook(event: &str, p: &Value, st: &mut SessionState, env_owner: Option<RunRef>) -> HookOutput {
+pub fn map_hook(
+    event: &str,
+    p: &Value,
+    st: &mut SessionState,
+    env_owner: Option<RunRef>,
+    project_of: &mut dyn FnMut(&str) -> Option<Project>,
+) -> HookOutput {
     let mut out = HookOutput::default();
     let Some(session_id) = s(p, "session_id") else { return out };
     let session = ident::run_ref(SOURCE, session_id);
@@ -283,10 +293,26 @@ pub fn map_hook(event: &str, p: &Value, st: &mut SessionState, env_owner: Option
         Some(r) => ident::message(r.clone(), Some(session.clone()), lvl, body),
         None => ident::message(session.clone(), owner.clone(), lvl, body),
     };
+    // The project follows the cwd: sent on SessionStart and whenever it changes.
+    let here_run = agent_run.clone().unwrap_or_else(|| session.clone()).to_string();
+    let mut where_attrs = None;
+    if let Some(cwd) = s(p, "cwd")
+        && (event == "SessionStart" || st.last_cwd.get(&here_run).map(String::as_str) != Some(cwd))
+    {
+        st.last_cwd.insert(here_run, cwd.to_owned());
+        let mut a = project_of(cwd).map(|pr| pr.attrs()).unwrap_or_else(project::cleared_attrs);
+        a.insert(keys::CWD.into(), cwd.into());
+        where_attrs = Some(a);
+    }
     let msgs = &mut out.messages;
+    if event != "SessionStart"
+        && let Some(attrs) = where_attrs.take()
+    {
+        msgs.push(here(Level::Info, Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None })));
+    }
     match event {
         "SessionStart" => {
-            let mut attrs = Attrs::new();
+            let mut attrs = where_attrs.take().unwrap_or_default();
             for k in ["cwd", "model", "transcript_path", "source", "permission_mode", "agent_type", "session_title"] {
                 if let Some(v) = s(p, k) {
                     attrs.insert(k.into(), v.into());
@@ -552,7 +578,9 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     let event = s(&payload, "hook_event_name").unwrap_or(event).to_owned();
     let Some(session) = s(&payload, "session_id").map(str::to_owned) else { return Ok(()) };
     let env_owner = env.var("DASH_OWNER").and_then(|o| o.parse().ok());
-    let out = with_session_state(&ctx.state_dir, &session, |st| map_hook(&event, &payload, st, env_owner))?;
+    let cache = ctx.state_dir.join("projects.json");
+    let mut project_of = |cwd: &str| project::detect_persisted(&cache, Path::new(cwd));
+    let out = with_session_state(&ctx.state_dir, &session, |st| map_hook(&event, &payload, st, env_owner, &mut project_of))?;
     if let (Some(line), Some(file)) = (&out.env_line, env.var("CLAUDE_ENV_FILE")) {
         append_env_line(Path::new(&file), line)?;
     }
@@ -591,7 +619,7 @@ mod tests {
     use serde_json::json;
 
     fn map(event: &str, p: Value, st: &mut SessionState) -> HookOutput {
-        map_hook(event, &p, st, None)
+        map_hook(event, &p, st, None, &mut |_| None)
     }
 
     fn states(out: &HookOutput) -> Vec<(String, ReportedState, Option<String>, Level)> {
@@ -622,10 +650,37 @@ mod tests {
     }
 
     #[test]
+    fn project_follows_cwd() {
+        let mut st = SessionState::default();
+        let mut calls = Vec::new();
+        let mut lookup = |cwd: &str| {
+            calls.push(cwd.to_owned());
+            (cwd != "/tmp").then(|| Project { id: format!("h/{cwd}"), name: "w".into(), root: cwd.into() })
+        };
+        let start = json!({"session_id":"s","cwd":"/w","hook_event_name":"SessionStart","source":"startup"});
+        let out = map_hook("SessionStart", &start, &mut st, None, &mut lookup);
+        let Body::Run(meta) = &out.messages[0].body else { panic!() };
+        assert_eq!(meta.attrs[keys::PROJECT], "h//w");
+        assert_eq!(meta.attrs[keys::PROJECT_ROOT], "/w");
+        assert_eq!(meta.attrs[keys::CWD], "/w");
+        // same cwd: nothing extra
+        let pre = json!({"session_id":"s","cwd":"/w","tool_name":"Bash","tool_input":{}});
+        let out = map_hook("PreToolUse", &pre, &mut st, None, &mut lookup);
+        assert!(!out.messages.iter().any(|m| matches!(m.body, Body::Run(_))));
+        // moved out of the repo: project cleared (inherit from the owner)
+        let pre = json!({"session_id":"s","cwd":"/tmp","tool_name":"Bash","tool_input":{}});
+        let out = map_hook("PreToolUse", &pre, &mut st, None, &mut lookup);
+        let Body::Run(meta) = &out.messages[0].body else { panic!("{:?}", out.messages) };
+        assert!(meta.attrs[keys::PROJECT].is_null());
+        assert_eq!(meta.attrs[keys::CWD], "/tmp");
+        assert_eq!(calls, vec!["/w", "/tmp"]);
+    }
+
+    #[test]
     fn session_start() {
         let mut st = SessionState::default();
         let p = json!({"session_id":"abc123","transcript_path":"/t.jsonl","cwd":"/w","hook_event_name":"SessionStart","source":"startup","model":"claude-opus-5"});
-        let out = map_hook("SessionStart", &p, &mut st, Some("train/x".parse().unwrap()));
+        let out = map_hook("SessionStart", &p, &mut st, Some("train/x".parse().unwrap()), &mut |_| Some(Project::fixed("github.com/me/w")));
         assert_eq!(out.env_line.as_deref(), Some("export DASH_OWNER=claude-code/abc123"));
         let Body::Run(meta) = &out.messages[0].body else { panic!() };
         assert_eq!(meta.attrs["model"], "claude-opus-5");
@@ -634,7 +689,7 @@ mod tests {
         assert_eq!(out.messages[0].owner.as_ref().unwrap().to_string(), "train/x");
         assert_eq!(states(&out)[0].1, ReportedState::Running);
         // Our own DASH_OWNER (from CLAUDE_ENV_FILE) is not an owner.
-        let out = map_hook("SessionStart", &p, &mut st, Some("claude-code/abc123".parse().unwrap()));
+        let out = map_hook("SessionStart", &p, &mut st, Some("claude-code/abc123".parse().unwrap()), &mut |_| None);
         assert!(out.messages.iter().all(|m| m.owner.is_none()));
     }
 

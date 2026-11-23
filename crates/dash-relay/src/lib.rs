@@ -16,6 +16,7 @@ pub mod install;
 pub mod level;
 pub mod lock;
 pub mod parse;
+pub mod project;
 pub mod rawhttp;
 pub mod send;
 pub mod ship;
@@ -138,6 +139,10 @@ pub enum RelayCmd {
         /// Skip what is already in files seen for the first time.
         #[arg(long)]
         from_end: bool,
+        /// Project id for the files' runs. Default: detected from each file's
+        /// git checkout; "" for none.
+        #[arg(long)]
+        project: Option<String>,
         /// Polling interval (in addition to file notifications).
         #[arg(long, default_value = "1s", value_parser = parse_duration)]
         poll: Duration,
@@ -184,6 +189,10 @@ pub enum RelayCmd {
     Hook {
         /// The hook event name, e.g. PreToolUse.
         event: String,
+    },
+    /// Show the project detected for a directory (default: the current one).
+    Project {
+        dir: Option<PathBuf>,
     },
     /// Add the dash hooks to Claude Code's settings.json (shows a diff; writes with --yes).
     InstallHooks {
@@ -326,12 +335,26 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook::hook(&g, event, &mut std::io::stdin().lock())));
         return Ok(0);
     }
+    if let RelayCmd::Project { dir } = &args.cmd {
+        let dir = match dir {
+            Some(d) => d.clone(),
+            None => std::env::current_dir()?,
+        };
+        match project::detect(&dir) {
+            Some(p) => println!("id:   {}
+name: {}
+root: {}", p.id, p.name, p.root),
+            None => println!("no project: {} is not inside a git checkout", dir.display()),
+        }
+        return Ok(0);
+    }
     let ctx = Ctx::load(&g, env)?;
     match args.cmd {
+        RelayCmd::Project { .. } => Ok(0),
         RelayCmd::Hook { .. } => Ok(0),
         RelayCmd::Daemon => daemon::daemon(&ctx, env, None).await.map(|_| 0),
         RelayCmd::Run { id, cmd } => cmd_run(&ctx, env, id, cmd).await,
-        RelayCmd::Watch { paths, source, run, owner, format, allow_override, from_end, poll } => {
+        RelayCmd::Watch { paths, source, run, owner, format, allow_override, from_end, project, poll } => {
             let owner = config::resolve_owner(owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
             let specs = paths
                 .iter()
@@ -343,6 +366,7 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
                     opts: ParseOpts { format, ..Default::default() },
                     allow_override,
                     start: if from_end { config::StartAt::End } else { config::StartAt::Beginning },
+                    project: project.clone(),
                 })
                 .collect();
             watch_foreground(&ctx, specs, poll, None).await.map(|_| 0)

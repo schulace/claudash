@@ -165,6 +165,10 @@ async fn run_wraps_a_child() {
     let Body::Run(meta) = &msgs[0].body else { panic!("first is run meta: {:#?}", dump()) };
     assert_eq!(meta.attrs["cmdline"][0], exe());
     assert!(meta.attrs.contains_key("cwd") && meta.attrs.contains_key("host"));
+    // the project of the relay's cwd (this crate, inside the dash checkout)
+    let here = dash_relay::project::detect(&std::env::current_dir().unwrap());
+    assert_eq!(meta.attrs.get("project").and_then(|v| v.as_str()), here.as_ref().map(|p| p.id.as_str()));
+    assert_eq!(meta.title.as_deref(), Some(format!("{} child_run_demo --exact --nocapture --test-threads=1 -q", std::path::Path::new(&exe()).file_stem().unwrap().to_string_lossy()).as_str()));
     assert_eq!(states(&msgs), vec![ReportedState::Running, ReportedState::Error]);
     // stdout logfmt
     let step = msgs.iter().find(|m| field(m, "step").is_some()).expect("step record");
@@ -248,6 +252,9 @@ async fn watch_follows_a_growing_file() {
     std::fs::create_dir_all(&logdir).unwrap();
     let log = logdir.join("metrics.log");
     std::fs::write(&log, "step=1 loss=0.9\n").unwrap();
+    // the runs dir is a checkout without a remote: a path project
+    std::fs::create_dir_all(d.path().join("runs").join(".git")).unwrap();
+    std::fs::write(d.path().join("runs").join(".git").join("config"), "[core]\n\tbare = false\n").unwrap();
     let ctx = dash_relay::context::Ctx::load(&global(d.path(), &fake.url), &TestEnv::new(&[])).unwrap();
     let spec = dash_relay::watch::WatchSpec {
         pattern: dash_relay::watch::normalize_pattern(&format!("{}/runs/*/metrics.log", d.path().display())),
@@ -257,6 +264,7 @@ async fn watch_follows_a_growing_file() {
         opts: Default::default(),
         allow_override: false,
         start: dash_relay::config::StartAt::Beginning,
+        project: None,
     };
     let (tx, rx) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move { dash_relay::watch_foreground(&ctx, vec![spec], Duration::from_millis(200), Some(rx)).await });
@@ -272,6 +280,16 @@ async fn watch_follows_a_growing_file() {
     let three = msgs.iter().find(|m| field(m, "step") == Some(&Scalar::Num(3.0))).unwrap();
     assert_eq!(field(three, "loss"), Some(&Scalar::Num(0.7)));
     assert_eq!(three.run.to_string(), "train-seg/seg-a");
+    let root = d.path().join("runs").display().to_string();
+    let meta = msgs
+        .iter()
+        .find_map(|m| match &m.body {
+            Body::Run(r) if m.run.to_string() == "train-seg/seg-a" => Some(r.clone()),
+            _ => None,
+        })
+        .expect("project meta for the watched file");
+    assert_eq!(meta.attrs["project"], dash_proto::project::id_from_path(&root));
+    assert_eq!(meta.attrs["project_name"], "runs");
     // a new file matching the glob
     let other = d.path().join("runs").join("seg-b");
     std::fs::create_dir_all(&other).unwrap();
@@ -430,13 +448,35 @@ async fn hook_posts_directly_and_fast() {
     let env_file = d.path().join("claude-env");
     let env = TestEnv::new(&[("CLAUDE_ENV_FILE", env_file.to_str().unwrap())]);
     let g = global(d.path(), &fake.url);
-    let start = r#"{"session_id":"abc","transcript_path":"/t.jsonl","cwd":"/w","hook_event_name":"SessionStart","source":"startup","model":"claude-opus-5"}"#;
-    // warm up (first use creates the relay id and state dirs)
+    // the session works in a checkout (no git binary: just the files)
+    let repo = d.path().join("work").join("proj");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("src")).unwrap();
+    std::fs::write(repo.join(".git").join("config"), "[remote \"origin\"]\n\turl = git@github.com:Me/Proj.git\n").unwrap();
+    let cwd = repo.join("src").display().to_string();
+    let start = serde_json::json!({"session_id":"abc","transcript_path":"/t.jsonl","cwd":cwd,"hook_event_name":"SessionStart","source":"startup","model":"claude-opus-5"}).to_string();
+    // warm up (first use creates the relay id, state dirs and project cache)
     dash_relay::hook::hook_with(&g, "SessionStart", &env, &mut start.as_bytes());
+    assert!(d.path().join("projects.json").exists());
     let t = Instant::now();
     dash_relay::hook::hook_with(&g, "SessionStart", &env, &mut start.as_bytes());
     let took = t.elapsed();
     eprintln!("hook took {took:?}");
+    {
+        use dash_proto::api::attrs as keys;
+        let msgs = fake.accepted();
+        let meta = msgs
+            .iter()
+            .find_map(|m| match &m.body {
+                Body::Run(r) if m.run.to_string() == "claude-code/abc" => Some(r.clone()),
+                _ => None,
+            })
+            .expect("session meta");
+        assert_eq!(meta.attrs[keys::PROJECT], "github.com/me/proj");
+        assert_eq!(meta.attrs[keys::PROJECT_NAME], "proj");
+        assert_eq!(meta.attrs[keys::PROJECT_ROOT], repo.display().to_string());
+        assert_eq!(meta.attrs[keys::CWD], cwd);
+    }
     assert!(took < Duration::from_millis(200), "hook took {took:?}");
     let todo = r#"{"session_id":"abc","hook_event_name":"PostToolUse","tool_name":"TodoWrite","tool_input":{"todos":[
         {"content":"a","status":"completed","activeForm":"Doing a"},{"content":"b","status":"in_progress","activeForm":"Doing b"}]},"tool_response":{}}"#;
@@ -551,4 +591,14 @@ async fn hooks_send_their_backlog_first() {
     let msgs = fake.accepted();
     assert_eq!(states(&for_run(&msgs, "claude-code/o")), vec![ReportedState::NeedsInput, ReportedState::Running, ReportedState::Idle]);
     assert!(dash_relay::context::queued_files(&d.path().join("queue")).is_empty());
+}
+
+#[tokio::test]
+async fn project_subcommand() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().display().to_string();
+    let code = dash_relay::execute(args(d.path(), &dead_url(), &["project", &dir]), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 0, "prints 'no project' outside a checkout");
+    let code = dash_relay::execute(args(d.path(), &dead_url(), &["project"]), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 0);
 }

@@ -15,7 +15,8 @@ use crate::parse::ParseOpts;
 use crate::ship::{Pipeline, is_stopped, wait_stop};
 use crate::spool::write_atomic;
 use anyhow::Context;
-use dash_proto::ingest::StreamKind;
+use crate::project::{Project, detect_cached};
+use dash_proto::ingest::{Body, Level, Message, RunMeta, StreamKind};
 use dash_proto::RunRef;
 use notify::{RecursiveMode, Watcher};
 use regex::Regex;
@@ -44,6 +45,9 @@ pub struct WatchSpec {
     pub opts: ParseOpts,
     pub allow_override: bool,
     pub start: StartAt,
+    /// `None`: detect from each file's directory; `Some("")`: no project;
+    /// `Some(id)`: this project.
+    pub project: Option<String>,
 }
 
 impl WatchSpec {
@@ -61,6 +65,7 @@ impl WatchSpec {
             opts: ParseOpts { format: c.format, levels: LevelRules::from_config(&c.level)?, extract },
             allow_override: c.allow_override,
             start: c.start,
+            project: c.project.clone(),
         })
     }
 }
@@ -265,7 +270,7 @@ impl FileWatcher {
         )
     }
 
-    fn start_file(&mut self, spec: usize, path: &Path) -> anyhow::Result<()> {
+    fn start_file(&mut self, spec: usize, path: &Path, out: &mut Vec<Message>) -> anyhow::Result<()> {
         let mut f = File::open(path)?;
         let meta = f.metadata()?;
         if !meta.is_file() {
@@ -285,12 +290,27 @@ impl FileWatcher {
             }
         };
         let input = self.input_for(spec, path, &cursor.run, cursor.partial.clone());
+        if let Some(m) = self.project_meta(spec, path, &input.spec.run) {
+            out.push(m);
+        }
         self.files.insert(path.to_owned(), Tracked { spec, input, cursor });
         Ok(())
     }
 
+    /// `run` meta with the project of a newly tracked file, if it has one.
+    fn project_meta(&self, spec: usize, path: &Path, run: &RunRef) -> Option<Message> {
+        let s = &self.specs[spec];
+        let project = match s.project.as_deref() {
+            Some("") => return None,
+            Some(id) => Project::fixed(id),
+            None => detect_cached(path.parent()?)?,
+        };
+        let meta = RunMeta { title: None, attrs: project.attrs(), expect: None, silent_after: None };
+        Some(ident::message(run.clone(), s.owner.clone(), Level::Info, Body::Run(meta)))
+    }
+
     /// Re-expands the globs: starts new files, forgets vanished ones.
-    pub fn rescan(&mut self, out: &mut Vec<dash_proto::ingest::Message>) {
+    pub fn rescan(&mut self, out: &mut Vec<Message>) {
         let mut seen = HashSet::new();
         for i in 0..self.specs.len() {
             let paths: Vec<PathBuf> = match glob::glob(&self.specs[i].pattern) {
@@ -305,7 +325,7 @@ impl FileWatcher {
                     continue; // an earlier pattern has it
                 }
                 if !self.files.contains_key(&p)
-                    && let Err(e) = self.start_file(i, &p)
+                    && let Err(e) = self.start_file(i, &p, out)
                 {
                     tracing::debug!("can't open {}: {e}", p.display());
                 }
@@ -321,7 +341,7 @@ impl FileWatcher {
     }
 
     /// Reads whatever is new in every tracked file.
-    pub fn read_all(&mut self, out: &mut Vec<dash_proto::ingest::Message>) {
+    pub fn read_all(&mut self, out: &mut Vec<Message>) {
         let now = Instant::now();
         let paths: Vec<PathBuf> = self.files.keys().cloned().collect();
         for p in paths {
@@ -331,7 +351,7 @@ impl FileWatcher {
         }
     }
 
-    fn read_file(&mut self, path: &Path, now: Instant, out: &mut Vec<dash_proto::ingest::Message>) -> std::io::Result<()> {
+    fn read_file(&mut self, path: &Path, now: Instant, out: &mut Vec<Message>) -> std::io::Result<()> {
         let mut f = File::open(path)?;
         let meta = f.metadata()?;
         let change = {
@@ -364,7 +384,7 @@ impl FileWatcher {
     }
 
     /// Sends held `\r` updates whose window has passed.
-    pub fn tick(&mut self, out: &mut Vec<dash_proto::ingest::Message>) {
+    pub fn tick(&mut self, out: &mut Vec<Message>) {
         let now = Instant::now();
         for t in self.files.values_mut() {
             t.input.tick(now, out);
@@ -466,6 +486,7 @@ mod tests {
             opts: ParseOpts::default(),
             allow_override: false,
             start: StartAt::Beginning,
+            project: None,
         }
     }
 
@@ -559,6 +580,31 @@ mod tests {
         assert_eq!(msgs_text(&out), vec!["different start of file", "x", "y", "z"]);
         // the run stays the same across rotation
         assert!(out.iter().all(|m| m.run.to_string() == "train/-app" || m.run.source.as_str() == "train"));
+    }
+
+    #[test]
+    fn project_per_watch() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join(".git")).unwrap();
+        fs::write(d.path().join(".git").join("config"), "[remote \"origin\"]\n\turl = https://github.com/a/detected\n").unwrap();
+        let log = d.path().join("x.log");
+        append(&log, "hi\n");
+        let projects = |setting: Option<&str>| {
+            let mut s = spec(&log.display().to_string());
+            s.project = setting.map(str::to_owned);
+            let mut fw = FileWatcher::new(vec![s], &d.path().join("c.json"), Arc::new(ErrorReporter::new()));
+            let mut out = Vec::new();
+            fw.rescan(&mut out);
+            out.iter()
+                .filter_map(|m| match &m.body {
+                    Body::Run(r) => Some(r.attrs["project"].as_str().unwrap().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(projects(None), vec!["github.com/a/detected"]);
+        assert_eq!(projects(Some("github.com/a/fixed")), vec!["github.com/a/fixed"]);
+        assert!(projects(Some("")).is_empty());
     }
 
     #[test]
