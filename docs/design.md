@@ -638,10 +638,8 @@ usable for streaming ingest) and receives commands for runs it sends for
    Bash command (subagents, resumed sessions)? Also the Notification type
    values and the todo/task tool's name and input shape. Fallback: the hook
    writes `cwd → session` to a file the relay looks up.
-2. Is the default 30 s debounce right for `idle`?
-
 Settled: alert rules in TOML for v1; no Python client; idle alerts on by
-default; our own API enums; two-layer interpretation; `n` counted per run;
+default with a 30 s debounce; our own API enums; two-layer interpretation; `n` counted per run;
 lease ttl 5 min by default, renewed every ttl/3.
 
 ---
