@@ -14,8 +14,16 @@ export function SurfaceBadge({ l }: { l: ClaudeLink }) {
   );
 }
 
+type CopyState = "idle" | "copied" | "failed";
+
+const COPY_LABEL: Record<CopyState, string> = {
+  idle: "Copy resume command",
+  copied: "copied ✓",
+  failed: "copy failed",
+};
+
 function CopyResume({ cmd }: { cmd: string }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const [state, setState] = useState<CopyState>("idle");
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(cmd);
@@ -31,11 +39,7 @@ function CopyResume({ cmd }: { cmd: string }) {
       onClick={() => void copy()}
       title={cmd}
     >
-      {state === "copied"
-        ? "copied ✓"
-        : state === "failed"
-          ? "copy failed"
-          : "Copy resume command"}
+      {COPY_LABEL[state]}
     </button>
   );
 }

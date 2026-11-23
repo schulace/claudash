@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import type { AlertView } from "../gen/AlertView";
 import type { MuteTarget } from "../gen/MuteTarget";
+import type { AlertState } from "../gen/AlertState";
 import { useCall, useCommand, useWatch } from "../api/hooks";
 import { muteTargetKey } from "../api/reducers";
 import { splitRunRef } from "../lib/glob";
+import { assertNever } from "../lib/exhaustive";
 import { formatClock, formatDuration, parseTs, toRfc3339 } from "../lib/time";
 import { useNow } from "../lib/hooks";
 import {
@@ -18,15 +20,36 @@ import {
 const MUTE_FOR = ["1h", "4h", "1d", "7d"];
 type Tab = "firing" | "pending" | "history";
 
-function stateStyle(a: AlertView) {
-  if (a.state === "firing")
-    return { background: "rgb(var(--ctp-red))", color: "rgb(var(--on-red))" };
-  if (a.state === "pending")
-    return {
-      background: "rgb(var(--ctp-yellow))",
-      color: "rgb(var(--on-yellow))",
-    };
-  return { background: "rgb(var(--ctp-surface1))" };
+/** How the empty-state text names each tab's alerts. */
+const TAB_NOUN: Record<Tab, string> = {
+  firing: "firing",
+  pending: "pending",
+  history: "resolved",
+};
+
+const ALERT_STATE_STYLE: Record<AlertState, CSSProperties> = {
+  firing: { background: "rgb(var(--ctp-red))", color: "rgb(var(--on-red))" },
+  pending: {
+    background: "rgb(var(--ctp-yellow))",
+    color: "rgb(var(--on-yellow))",
+  },
+  resolved: { background: "rgb(var(--ctp-surface1))" },
+};
+
+type MuteKind = MuteTarget["mute"];
+
+/** What muting an alert by `kind` targets: its run, its run's source, or its rule. */
+function muteTargetFor(kind: MuteKind, a: AlertView): MuteTarget {
+  switch (kind) {
+    case "run":
+      return { mute: "run", run: a.run };
+    case "source":
+      return { mute: "source", source: splitRunRef(a.run).source };
+    case "rule":
+      return { mute: "rule", rule: a.rule };
+    default:
+      return assertNever(kind);
+  }
 }
 
 function MuteMenu({
@@ -38,20 +61,15 @@ function MuteMenu({
   onMute: (t: MuteTarget, d: string) => void;
   busy: boolean;
 }) {
-  const [target, setTarget] = useState<"run" | "source" | "rule">("run");
+  const [target, setTarget] = useState<MuteKind>("run");
   const [dur, setDur] = useState("1h");
-  const t: MuteTarget =
-    target === "run"
-      ? { mute: "run", run: a.run }
-      : target === "source"
-        ? { mute: "source", source: splitRunRef(a.run).source }
-        : { mute: "rule", rule: a.rule };
+  const t = muteTargetFor(target, a);
   return (
     <span className="flex flex-wrap items-center gap-1 text-xs">
       <select
         className="field py-0 text-xs"
         value={target}
-        onChange={(e) => setTarget(e.target.value as typeof target)}
+        onChange={(e) => setTarget(e.target.value as MuteKind)}
         aria-label="mute what"
       >
         <option value="run">this run</option>
@@ -115,7 +133,7 @@ export function AlertsPage() {
         <ErrorNote error={w.error ?? cmd.error} />
         {muted && <div className="mb-2 text-sm text-subtext1">{muted}</div>}
         {list.length === 0 ? (
-          <Empty>No {tab === "history" ? "resolved" : tab} alerts.</Empty>
+          <Empty>No {TAB_NOUN[tab]} alerts.</Empty>
         ) : (
           <ul className="m-0 list-none p-0">
             {list.map((a) => (
@@ -126,7 +144,7 @@ export function AlertsPage() {
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <span
                     className="rounded px-1.5 text-xs font-semibold"
-                    style={stateStyle(a)}
+                    style={ALERT_STATE_STYLE[a.state]}
                   >
                     {a.state}
                   </span>
@@ -179,9 +197,7 @@ export function AlertsPage() {
                         void cmd
                           .run({ cmd: "mute", target, for: d })
                           .then(() =>
-                            setMuted(
-                              `Muted ${target.mute} ${target.mute === "run" ? target.run : target.mute === "source" ? target.source : target.rule} for ${d}.`,
-                            ),
+                            setMuted(`Muted ${targetText(target)} for ${d}.`),
                           )
                       }
                     />
@@ -199,11 +215,16 @@ export function AlertsPage() {
 }
 
 function targetText(t: MuteTarget): string {
-  return t.mute === "run"
-    ? `run ${t.run}`
-    : t.mute === "source"
-      ? `source ${t.source}`
-      : `rule "${t.rule}"`;
+  switch (t.mute) {
+    case "run":
+      return `run ${t.run}`;
+    case "source":
+      return `source ${t.source}`;
+    case "rule":
+      return `rule "${t.rule}"`;
+    default:
+      return assertNever(t);
+  }
 }
 
 function MutesSection() {

@@ -8,6 +8,7 @@ import type { RunStatus } from "../gen/RunStatus";
 import type { JsonValue } from "../gen/serde_json/JsonValue";
 import type { ProgressDef } from "../gen/ProgressDef";
 import type { EventView } from "../gen/EventView";
+import type { LeaseView } from "../gen/LeaseView";
 import { describeEvent } from "../lib/events";
 import { overviewHref, projectName } from "../lib/projects";
 import { logsHref } from "../lib/logs";
@@ -30,6 +31,7 @@ import { jsonToString } from "../lib/values";
 import { seriesColor, useFlavor } from "../lib/theme";
 import { STATUS_COLOR, STATUS_LABEL, isFinal } from "../lib/status";
 import { splitRunRef } from "../lib/glob";
+import { assertNever } from "../lib/exhaustive";
 import {
   Card,
   Empty,
@@ -562,6 +564,29 @@ function Children({ d }: { d: RunDetail }) {
   );
 }
 
+function LeaseState({ l }: { l: LeaseView }) {
+  const st = l.state;
+  switch (st.state) {
+    case "granted":
+      return (
+        <span className="text-xs">
+          held <Since ts={st.granted} /> · fence {st.fence}
+        </span>
+      );
+    case "queued":
+      return (
+        <span className="text-xs font-medium">
+          waiting #{st.position} for <Since ts={l.requested} />
+        </span>
+      );
+    case "released":
+    case "expired":
+      return <span className="text-xs text-muted">{st.state}</span>;
+    default:
+      return assertNever(st);
+  }
+}
+
 function Leases({ run }: { run: string }) {
   const w = useWatch({ q: "resources" });
   const leases = (w.data?.resources ?? []).flatMap((res) =>
@@ -580,17 +605,7 @@ function Leases({ run }: { run: string }) {
               {l.resource}
             </Link>
             <span className="text-xs text-muted">{l.mode}</span>
-            {l.state.state === "granted" ? (
-              <span className="text-xs">
-                held <Since ts={l.state.granted} /> · fence {l.state.fence}
-              </span>
-            ) : l.state.state === "queued" ? (
-              <span className="text-xs font-medium">
-                waiting #{l.state.position} for <Since ts={l.requested} />
-              </span>
-            ) : (
-              <span className="text-xs text-muted">{l.state.state}</span>
-            )}
+            <LeaseState l={l} />
             {l.note && (
               <span className="truncate text-xs text-muted">{l.note}</span>
             )}

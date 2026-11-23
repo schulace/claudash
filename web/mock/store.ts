@@ -30,6 +30,7 @@ import type { SeriesData } from "../src/gen/SeriesData";
 import type { SeriesInfo } from "../src/gen/SeriesInfo";
 import type { SeriesQuery } from "../src/gen/SeriesQuery";
 import type { Value } from "../src/gen/Value";
+import type { TsUnit } from "../src/gen/TsUnit";
 import type { View } from "../src/gen/View";
 import type { ViewScope } from "../src/gen/ViewScope";
 import type { JsonValue } from "../src/gen/serde_json/JsonValue";
@@ -236,6 +237,40 @@ function attrAt(
   return cur;
 }
 
+type OrderOp = "lt" | "le" | "gt" | "ge";
+
+const ORDER_OPS: Record<
+  OrderOp,
+  (a: number | string, b: number | string) => boolean
+> = {
+  lt: (a, b) => a < b,
+  le: (a, b) => a <= b,
+  gt: (a, b) => a > b,
+  ge: (a, b) => a >= b,
+};
+
+/** Milliseconds per unit of a unix timestamp field. */
+const UNIX_UNIT_MS: Record<Exclude<TsUnit, "rfc3339">, number> = {
+  unix_s: 1e3,
+  unix_ms: 1,
+  unix_us: 1e-3,
+  unix_ns: 1e-6,
+};
+
+/** Bucket widths in seconds, as the server labels them. */
+const BUCKET_WIDTH_LABEL: Record<number, string> = {
+  10: "10s",
+  60: "1m",
+  3600: "1h",
+};
+
+/** A metric value as a number: bools are 0/1, "NaN"/"Inf" are NaN. */
+function valueAsNumber(v: Value): number {
+  if (typeof v === "number") return v;
+  if (typeof v === "boolean") return v ? 1 : 0;
+  return NaN;
+}
+
 function attrMatches(
   attrs: { [k: string]: JsonValue },
   f: AttrFilter,
@@ -253,13 +288,7 @@ function attrMatches(
     return false;
   const a = v as number | string,
     b = want as number | string;
-  return f.op === "lt"
-    ? a < b
-    : f.op === "le"
-      ? a <= b
-      : f.op === "gt"
-        ? a > b
-        : a >= b;
+  return ORDER_OPS[f.op](a, b);
 }
 
 function looksLikeUnixTime(x: number, now: number): FieldUse | null {
@@ -625,13 +654,7 @@ export class Store {
               const ms =
                 use.unit === "rfc3339"
                   ? parseTs(String(v))
-                  : use.unit === "unix_s"
-                    ? x * 1e3
-                    : use.unit === "unix_ms"
-                      ? x
-                      : use.unit === "unix_us"
-                        ? x / 1e3
-                        : x / 1e6;
+                  : x * UNIX_UNIT_MS[use.unit];
               if (Number.isFinite(ms)) at = ms;
               break;
             }
@@ -1340,8 +1363,7 @@ export class Store {
         b.push(i);
       }
       const starts = [...buckets.keys()].sort((a, b) => a - b);
-      const num = (v: Value) =>
-        typeof v === "number" ? v : typeof v === "boolean" ? (v ? 1 : 0) : NaN;
+      const num = valueAsNumber;
       const agg = (f: (xs: number[]) => number) =>
         starts.map((st) => {
           const xs = buckets
@@ -1355,7 +1377,7 @@ export class Store {
         shape: "buckets",
         run: q.run,
         name,
-        width: width === 3600 ? "1h" : width === 60 ? "1m" : "10s",
+        width: BUCKET_WIDTH_LABEL[width] ?? "10s",
         ts_us: starts.map((st) => st * 1e6),
         count: starts.map((st) => buckets.get(st)!.length),
         min: agg((xs) => Math.min(...xs)),

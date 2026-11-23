@@ -267,11 +267,7 @@ export function suggestProgress(names: readonly MetricName[]): ProgressDef[] {
   const out: ProgressDef[] = [];
   for (const x of names) {
     if (x.endsWith("_total") || x.startsWith("total_")) continue;
-    const tot = set.has(`${x}_total`)
-      ? `${x}_total`
-      : set.has(`total_${x}`)
-        ? `total_${x}`
-        : null;
+    const tot = [`${x}_total`, `total_${x}`].find((t) => set.has(t));
     if (tot)
       out.push({ name: x, current: x, total: { from: "series", name: tot } });
   }

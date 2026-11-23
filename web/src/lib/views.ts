@@ -54,9 +54,15 @@ export function formatBytes(x: number): string {
     v /= 1024;
     i++;
   }
-  const s =
-    i === 0 ? String(Math.round(v)) : v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0);
+  const s = i === 0 ? String(Math.round(v)) : v.toFixed(sigDecimals(v));
   return `${x < 0 ? "-" : ""}${s} ${units[i]}`;
+}
+
+/** Decimals for about three significant digits: 1.23, 12.3, 123. */
+function sigDecimals(v: number): number {
+  if (v < 10) return 2;
+  if (v < 100) return 1;
+  return 0;
 }
 
 /** The value after `scale` (the number charts plot). */

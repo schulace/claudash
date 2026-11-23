@@ -1,20 +1,14 @@
+/** Glob wildcards and the regex they become. */
+const GLOB_WILDCARD: Record<string, string> = { "*": ".*", "?": "." };
+
+function globCharToRegex(c: string): string {
+  return GLOB_WILDCARD[c] ?? c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+}
+
 /** Shell-style glob with `*` and `?` (the server's source globs, e.g. `train-*`). */
 export function globMatch(pattern: string, text: string): boolean {
-  const re = new RegExp(
-    "^" +
-      pattern
-        .split("")
-        .map((c) =>
-          c === "*"
-            ? ".*"
-            : c === "?"
-              ? "."
-              : c.replace(/[.+^${}()|[\]\\]/g, "\\$&"),
-        )
-        .join("") +
-      "$",
-  );
-  return re.test(text);
+  const body = pattern.split("").map(globCharToRegex).join("");
+  return new RegExp(`^${body}$`).test(text);
 }
 
 /** `"source/run"` split at the first `/` (run names may contain `/`). */

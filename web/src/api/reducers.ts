@@ -12,20 +12,33 @@ import type { MuteTarget } from "../gen/MuteTarget";
 import type { RunFilter } from "../gen/RunFilter";
 import { globMatch } from "../lib/glob";
 import { sortProjects } from "../lib/projects";
+import { assertNever } from "../lib/exhaustive";
 
 /** Cap on rows kept from live appends, so a long-open tab doesn't grow forever. */
 export const MAX_LIVE_POINTS = 20_000;
 
 export function viewScopeKey(s: ViewScope): string {
-  return s.scope === "source" ? `source:${s.source}` : `run:${s.run}`;
+  switch (s.scope) {
+    case "source":
+      return `source:${s.source}`;
+    case "run":
+      return `run:${s.run}`;
+    default:
+      return assertNever(s);
+  }
 }
 
 export function muteTargetKey(t: MuteTarget): string {
-  return t.mute === "run"
-    ? `run:${t.run}`
-    : t.mute === "source"
-      ? `source:${t.source}`
-      : `rule:${t.rule}`;
+  switch (t.mute) {
+    case "run":
+      return `run:${t.run}`;
+    case "source":
+      return `source:${t.source}`;
+    case "rule":
+      return `rule:${t.rule}`;
+    default:
+      return assertNever(t);
+  }
 }
 
 function upsertBy<T>(
@@ -114,9 +127,8 @@ export function appendPoints(base: SeriesData, add: SeriesData): SeriesData {
 }
 
 function sortEventsDesc(events: EventView[]): EventView[] {
-  return events
-    .slice()
-    .sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0));
+  // RFC 3339 times from the server share one format, so they sort as strings.
+  return events.slice().sort((a, b) => b.ts.localeCompare(a.ts));
 }
 
 /**
@@ -130,49 +142,55 @@ export function applyUpdate(
 ): Reply | "resync" {
   if (update.update === "resync") return "resync";
   switch (reply.reply) {
-    case "runs": {
-      if (update.update === "run") {
-        const run = stripTag(update);
-        if (query.q === "runs" && !runMatchesLocally(query, run)) {
-          return { ...reply, runs: reply.runs.filter((r) => r.id !== run.id) };
+    case "runs":
+      switch (update.update) {
+        case "run": {
+          const run = stripTag(update);
+          if (query.q === "runs" && !runMatchesLocally(query, run)) {
+            return {
+              ...reply,
+              runs: reply.runs.filter((r) => r.id !== run.id),
+            };
+          }
+          return {
+            ...reply,
+            runs: upsertBy(reply.runs, run, (r) => r.id === run.id),
+          };
         }
-        return {
-          ...reply,
-          runs: upsertBy(reply.runs, run, (r) => r.id === run.id),
-        };
+        case "run_removed":
+          return {
+            ...reply,
+            runs: reply.runs.filter((r) => r.id !== update.id),
+          };
+        default:
+          return reply;
       }
-      if (update.update === "run_removed") {
-        return { ...reply, runs: reply.runs.filter((r) => r.id !== update.id) };
-      }
-      return reply;
-    }
-    case "run": {
-      if (update.update === "run") {
-        const run = stripTag(update);
-        if (run.id === reply.summary.id) return { ...reply, summary: run };
-        if (run.owner === reply.summary.run) {
+    case "run":
+      switch (update.update) {
+        case "run": {
+          const run = stripTag(update);
+          if (run.id === reply.summary.id) return { ...reply, summary: run };
+          if (run.owner !== reply.summary.run) return reply;
           return {
             ...reply,
             children: upsertBy(reply.children, run, (r) => r.id === run.id),
           };
         }
-        return reply;
+        case "run_removed":
+          return {
+            ...reply,
+            children: reply.children.filter((r) => r.id !== update.id),
+          };
+        case "series_added": {
+          const s = stripTag(update);
+          return {
+            ...reply,
+            series: upsertBy(reply.series, s, (x) => x.name === s.name),
+          };
+        }
+        default:
+          return reply;
       }
-      if (update.update === "run_removed") {
-        return {
-          ...reply,
-          children: reply.children.filter((r) => r.id !== update.id),
-        };
-      }
-      if (update.update === "series_added") {
-        const s = stripTag(update);
-        return {
-          ...reply,
-          series: upsertBy(reply.series, s, (x) => x.name === s.name),
-        };
-      }
-      return reply;
-    }
     case "series": {
       if (update.update !== "points") return reply;
       const add = stripTag(update) as SeriesData;
@@ -227,22 +245,26 @@ export function applyUpdate(
         fields: upsertBy(reply.fields, f, (x) => x.field === f.field),
       };
     }
-    case "views": {
-      if (update.update === "view_removed") {
-        const k = viewScopeKey(update.scope);
-        return {
-          ...reply,
-          views: reply.views.filter((x) => viewScopeKey(x.scope) !== k),
-        };
+    case "views":
+      switch (update.update) {
+        case "view_removed": {
+          const k = viewScopeKey(update.scope);
+          return {
+            ...reply,
+            views: reply.views.filter((x) => viewScopeKey(x.scope) !== k),
+          };
+        }
+        case "view": {
+          const v = stripTag(update) as View;
+          const k = viewScopeKey(v.scope);
+          return {
+            ...reply,
+            views: upsertBy(reply.views, v, (x) => viewScopeKey(x.scope) === k),
+          };
+        }
+        default:
+          return reply;
       }
-      if (update.update !== "view") return reply;
-      const v = stripTag(update) as View;
-      const k = viewScopeKey(v.scope);
-      return {
-        ...reply,
-        views: upsertBy(reply.views, v, (x) => viewScopeKey(x.scope) === k),
-      };
-    }
     case "projects": {
       if (update.update !== "project") return reply;
       const p = stripTag(update);
@@ -255,10 +277,13 @@ export function applyUpdate(
         };
       const i = reply.projects.findIndex((x) => x.id === p.id);
       // Its last run left: the reply leaves such projects out, so do we.
-      if (p.runs === 0)
-        return i < 0
-          ? reply
-          : { ...reply, projects: reply.projects.filter((x) => x.id !== p.id) };
+      if (p.runs === 0) {
+        if (i < 0) return reply;
+        return {
+          ...reply,
+          projects: reply.projects.filter((x) => x.id !== p.id),
+        };
+      }
       if (i < 0)
         return { ...reply, projects: sortProjects([...reply.projects, p]) };
       const old = reply.projects[i]!;
@@ -270,24 +295,30 @@ export function applyUpdate(
         old.priority !== p.priority || old.needs_you !== p.needs_you;
       return { ...reply, projects: reorder ? sortProjects(out) : out };
     }
-    case "mutes": {
-      if (update.update === "mute") {
-        const m = stripTag(update);
-        const k = muteTargetKey(m.target);
-        return {
-          ...reply,
-          mutes: upsertBy(reply.mutes, m, (x) => muteTargetKey(x.target) === k),
-        };
+    case "mutes":
+      switch (update.update) {
+        case "mute": {
+          const m = stripTag(update);
+          const k = muteTargetKey(m.target);
+          return {
+            ...reply,
+            mutes: upsertBy(
+              reply.mutes,
+              m,
+              (x) => muteTargetKey(x.target) === k,
+            ),
+          };
+        }
+        case "unmuted": {
+          const k = muteTargetKey(update.target);
+          return {
+            ...reply,
+            mutes: reply.mutes.filter((x) => muteTargetKey(x.target) !== k),
+          };
+        }
+        default:
+          return reply;
       }
-      if (update.update === "unmuted") {
-        const k = muteTargetKey(update.target);
-        return {
-          ...reply,
-          mutes: reply.mutes.filter((x) => muteTargetKey(x.target) !== k),
-        };
-      }
-      return reply;
-    }
     default:
       return reply;
   }

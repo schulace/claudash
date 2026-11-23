@@ -222,6 +222,20 @@ const Row = memo(function Row({
   );
 });
 
+type TailState = "reconnecting" | "paused" | "live";
+
+const TAIL_LABEL: Record<TailState, string> = {
+  reconnecting: "reconnecting…",
+  paused: "paused while scrolled",
+  live: "live",
+};
+
+function tailState(stale: boolean, frozen: boolean): TailState {
+  if (stale) return "reconnecting";
+  if (frozen) return "paused";
+  return "live";
+}
+
 export function LogsPage() {
   const [params, setParams] = useSearchParams();
   const st = parseLogsState(params);
@@ -306,11 +320,7 @@ export function LogsPage() {
         <h1 className="m-0 text-lg font-semibold">Logs</h1>
         <span className="text-xs text-muted">
           {rows.length.toLocaleString()} events
-          {live.stale
-            ? " · reconnecting…"
-            : frozenKey
-              ? " · paused while scrolled"
-              : " · live"}
+          {" · " + TAIL_LABEL[tailState(live.stale, frozenKey !== null)]}
         </span>
       </div>
       <Filters st={st} set={set} projects={projectsW.data?.projects ?? []} />

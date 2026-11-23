@@ -19,6 +19,7 @@ import {
   withSeriesView,
 } from "../lib/views";
 import { scalarToString } from "../lib/values";
+import { assertNever } from "../lib/exhaustive";
 import { formatAgo, parseTs } from "../lib/time";
 import {
   Card,
@@ -75,13 +76,46 @@ export function defaultEffect(f: FieldInfo): string {
 }
 
 function makeUse(as: FieldUse["as"], unit: TsUnit): FieldUse {
-  return as === "timestamp" ? { as, unit } : ({ as } as FieldUse);
+  switch (as) {
+    case "timestamp":
+      return { as, unit };
+    case "default":
+    case "metric":
+    case "attr":
+    case "step":
+    case "level":
+    case "message":
+    case "state":
+    case "ignore":
+      return { as };
+    default:
+      return assertNever(as);
+  }
 }
 
 function makeDisplay(as: Display["as"], ts: TsUnit, dur: DurUnit): Display {
-  if (as === "timestamp") return { as, unit: ts };
-  if (as === "duration") return { as, unit: dur };
-  return { as } as Display;
+  switch (as) {
+    case "timestamp":
+      return { as, unit: ts };
+    case "duration":
+      return { as, unit: dur };
+    case "number":
+    case "bytes":
+    case "percent":
+      return { as };
+    default:
+      return assertNever(as);
+  }
+}
+
+/** The timestamp unit to start the "store as" editor with. */
+function initialTsUnit(
+  rule: FieldRule | null | undefined,
+  suggestion: FieldUse | null | undefined,
+): TsUnit {
+  if (rule?.use.as === "timestamp") return rule.use.unit;
+  if (suggestion?.as === "timestamp") return suggestion.unit;
+  return "unix_s";
 }
 
 export function FieldsPage() {
@@ -103,6 +137,8 @@ export function FieldsPage() {
         ),
     [fields.data, filter],
   );
+  /** No data yet: show the spinner instead of "no fields". */
+  const firstLoad = fields.loading && !fields.data;
   return (
     <div>
       <h1 className="m-0 mb-1 text-lg font-semibold">
@@ -138,11 +174,11 @@ export function FieldsPage() {
         onChange={(e) => setFilter(e.target.value)}
       />
       <ErrorNote error={fields.error ?? rules.error} />
-      {fields.loading && !fields.data ? (
-        <Loading />
-      ) : list.length === 0 ? (
+      {firstLoad && <Loading />}
+      {!firstLoad && list.length === 0 && (
         <Empty>No fields seen for {source} yet.</Empty>
-      ) : (
+      )}
+      {!firstLoad && list.length > 0 && (
         <div className="flex flex-col gap-3">
           {list.map((f) => (
             <FieldRow
@@ -185,11 +221,7 @@ function FieldRow({
   // "Store as" draft
   const [use, setUse] = useState<FieldUse["as"]>(rule?.use.as ?? "default");
   const [tsUnit, setTsUnit] = useState<TsUnit>(
-    rule?.use.as === "timestamp"
-      ? rule.use.unit
-      : f.suggestion?.as === "timestamp"
-        ? f.suggestion.unit
-        : "unix_s",
+    initialTsUnit(rule, f.suggestion),
   );
   const [rename, setRename] = useState(rule?.rename ?? "");
   useEffect(() => {

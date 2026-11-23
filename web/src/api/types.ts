@@ -20,14 +20,32 @@ export type UpdateOf<K extends Update["update"]> = Extract<
   { update: K }
 >;
 
-/** Which reply each command answers with (dash-proto api.rs doc comments). */
-export type CommandReplyKind<C extends Command> = C extends { cmd: "ingest" }
-  ? "ingested"
-  : C extends { cmd: "acquire" } | { cmd: "renew" }
-    ? "lease"
-    : C extends { cmd: "delete_project" }
-      ? "deleted"
-      : "ok";
+/**
+ * Which reply each command answers with (dash-proto api.rs doc comments).
+ * Exhaustive: a new command is a type error here until it's listed.
+ */
+export const COMMAND_REPLY = {
+  ingest: "ingested",
+  ack_alert: "ok",
+  mute: "ok",
+  unmute: "ok",
+  acquire: "lease",
+  renew: "lease",
+  release: "ok",
+  put_ingest_rules: "ok",
+  put_view: "ok",
+  delete_view: "ok",
+  create_attr_index: "ok",
+  drop_attr_index: "ok",
+  delete_run: "ok",
+  put_project: "ok",
+  archive_run: "ok",
+  archive_project: "ok",
+  delete_project: "deleted",
+} as const satisfies Record<CommandKind, ReplyKind>;
+
+export type CommandReplyKind<C extends Command> =
+  (typeof COMMAND_REPLY)[C["cmd"]];
 export type ReplyForCommand<C extends Command> = ReplyOf<CommandReplyKind<C>>;
 
 export class DashError extends Error {

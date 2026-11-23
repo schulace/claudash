@@ -16,6 +16,22 @@ type Body = Message extends infer M
 
 let seq = 0;
 
+/** The level the relay uses for a reported state (design §3.3). */
+const STATE_LEVEL: Record<ReportedState, Level> = {
+  running: "info",
+  idle: "info",
+  needs_input: "warn",
+  error: "error",
+  done: "info",
+};
+
+/** Batches done per tick: usually 5, sometimes 4 or 6 so the ETA wobbles. */
+function batchStep(): number {
+  if (Math.random() < 0.15) return 4;
+  if (Math.random() < 0.1) return 6;
+  return 5;
+}
+
 class Producer {
   constructor(
     protected store: Store,
@@ -59,8 +75,7 @@ class Producer {
         attrs: { code, stderr_tail: tail },
       });
     }
-    const level: Level =
-      state === "error" ? "error" : state === "needs_input" ? "warn" : "info";
+    const level = STATE_LEVEL[state];
     this.send(now, level, {
       kind: "state",
       state,
@@ -329,7 +344,7 @@ class Training implements Actor {
     }
     if (now < this.nextMsg) return;
     this.nextMsg = now + 2000;
-    this.batch += Math.random() < 0.15 ? 4 : Math.random() < 0.1 ? 6 : 5;
+    this.batch += batchStep();
     if (this.batch >= this.batches) {
       this.batch = 0;
       p.send(now, "info", {

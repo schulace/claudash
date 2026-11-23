@@ -3,6 +3,13 @@ import { login } from "../api/http";
 import { DashError } from "../api/types";
 
 /** Swap the UI token for the session cookie. The token is never stored by the page. */
+function loginError(x: unknown): string {
+  if (x instanceof DashError && x.code === "unauthorized")
+    return "That token didn't work.";
+  if (x instanceof Error) return x.message;
+  return String(x);
+}
+
 export function Login({ onDone }: { onDone: () => void }) {
   const [token, setToken] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -16,13 +23,7 @@ export function Login({ onDone }: { onDone: () => void }) {
       setToken("");
       onDone();
     } catch (x) {
-      setErr(
-        x instanceof DashError && x.code === "unauthorized"
-          ? "That token didn't work."
-          : x instanceof Error
-            ? x.message
-            : String(x),
-      );
+      setErr(loginError(x));
     } finally {
       setBusy(false);
     }

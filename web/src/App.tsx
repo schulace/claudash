@@ -13,24 +13,23 @@ import { Notifier } from "./components/Notifier";
 import { Empty } from "./components/bits";
 import type { ConnState } from "./api/ws";
 
+const CONN_COLOR: Record<ConnState, string> = {
+  open: "green",
+  unauthorized: "red",
+  reconnecting: "yellow",
+  connecting: "yellow",
+};
+
+const CONN_LABEL: Record<ConnState, string> = {
+  open: "live",
+  connecting: "connecting",
+  reconnecting: "reconnecting...",
+  unauthorized: "logged out",
+};
+
 function ConnDot() {
-  // ConnState = "connecting" | "open" | "reconnecting" | "unauthorized";
   const s = useConnState();
-  const connColors: Record<ConnState, string> = {
-    open: "green",
-    unauthorized: "red",
-    reconnecting: "yellow",
-    connecting: "yellow",
-  };
-
-  const connLabels: Record<ConnState, string> = {
-    open: "live",
-    connecting: "connecting",
-    reconnecting: "reconnecting...",
-    unauthorized: "logged out",
-  };
-
-  const [color, label] = [connColors[s], connLabels[s]];
+  const [color, label] = [CONN_COLOR[s], CONN_LABEL[s]];
   return (
     <span
       className="flex items-center gap-1 text-xs text-muted"

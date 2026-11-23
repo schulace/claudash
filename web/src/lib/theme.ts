@@ -1,6 +1,7 @@
 // Theme: auto (follows prefers-color-scheme) / Frappé (dark) / Latte (light).
 // The choice is remembered in localStorage (not a secret).
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { cycleNext } from "./exhaustive";
 
 export type ThemeChoice = "auto" | "frappe" | "latte";
 export type Flavor = "frappe" | "latte";
@@ -42,15 +43,23 @@ export function useThemeChoice(): ThemeChoice {
   );
 }
 
+/** Theme choices in the order the toolbar button cycles through them. */
+const THEME_CYCLE: [ThemeChoice, ...ThemeChoice[]] = [
+  "auto",
+  "frappe",
+  "latte",
+];
+
+const THEME_ICON: Record<ThemeChoice, string> = {
+  auto: "◐",
+  frappe: "☾",
+  latte: "☀",
+};
+
+/** The theme after `tc` in the cycle, and its icon. */
 export function nextTheme(tc: ThemeChoice): [ThemeChoice, string] {
-  const themes: Array<[ThemeChoice, string]> = [
-    ["auto", "◐"],
-    ["frappe", "☾"],
-    ["latte", "☀"],
-  ];
-  const curr = themes.findIndex((v) => v[0] === tc);
-  //TODO find a nice way around this cast
-  return themes[(curr + 1) % 3] as [ThemeChoice, string];
+  const next = cycleNext(THEME_CYCLE, tc);
+  return [next, THEME_ICON[next]];
 }
 
 function systemDark(): boolean {
@@ -70,7 +79,8 @@ export function useFlavor(): Flavor {
     mq.addEventListener("change", on);
     return () => mq.removeEventListener("change", on);
   }, []);
-  return choice === "auto" ? (dark ? "frappe" : "latte") : choice;
+  if (choice !== "auto") return choice;
+  return dark ? "frappe" : "latte";
 }
 
 /** A palette color as CSS `rgb(...)`, read from the live CSS variables. */

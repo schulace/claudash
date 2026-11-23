@@ -34,12 +34,41 @@ export interface EventText {
   rest: { [k: string]: JsonValue } | null;
 }
 
-const show = (v: JsonValue | undefined): string =>
-  v === undefined || v === null
-    ? "∅"
-    : typeof v === "string"
-      ? v
-      : JSON.stringify(v);
+function show(v: JsonValue | undefined): string {
+  if (v === undefined || v === null) return "∅";
+  if (typeof v === "string") return v;
+  return JSON.stringify(v);
+}
+
+/** Why a run or project was (un)archived (`archived` event `by`). */
+type ArchivedBy = "user" | "reopened" | "new_run";
+
+const ARCHIVED_BY: Record<ArchivedBy, string> = {
+  user: "by user",
+  reopened: "reopened",
+  new_run: "new run",
+};
+
+function isArchivedBy(v: string): v is ArchivedBy {
+  return v in ARCHIVED_BY;
+}
+
+function archivedWhy(by: JsonValue | undefined): string {
+  if (typeof by !== "string") return "";
+  return isArchivedBy(by) ? ARCHIVED_BY[by] : by;
+}
+
+/** " · msg", or nothing. */
+function withMsg(msg: string): string {
+  return msg ? ` · ${msg}` : "";
+}
+
+/** The stderr tail of an `exit` event as one block (a string or a list of lines). */
+function tailBlock(tail: JsonValue | undefined): string | null {
+  if (typeof tail === "string" && tail.trim()) return tail;
+  if (Array.isArray(tail)) return tail.map((l) => jsonToString(l)).join("\n");
+  return null;
+}
 
 function without(
   attrs: { [k: string]: JsonValue } | undefined,
@@ -94,7 +123,10 @@ export function describeEvent(e: EventView): EventText {
     case "reopened":
       return {
         ...base,
-        text: `reopened${isStatus(a?.from) ? ` (was ${STATUS_LABEL[a.from]})` : ""}${msg ? ` · ${msg}` : ""}`,
+        text:
+          "reopened" +
+          (isStatus(a?.from) ? ` (was ${STATUS_LABEL[a.from]})` : "") +
+          withMsg(msg),
         rest: without(a, ["from"]),
       };
     case "attr_changed":
@@ -114,28 +146,20 @@ export function describeEvent(e: EventView): EventText {
       ];
       return {
         ...base,
-        text: parts.filter(Boolean).join(" ") + (msg ? ` · ${msg}` : ""),
+        text: parts.filter(Boolean).join(" ") + withMsg(msg),
         rest: without(a, ["rule", "state", "acked", "alert"]),
       };
     }
     case "archived": {
-      const by = a?.by;
       const on = a?.archived === true;
-      const why =
-        by === "user"
-          ? "by user"
-          : by === "reopened"
-            ? "reopened"
-            : by === "new_run"
-              ? "new run"
-              : typeof by === "string"
-                ? by
-                : "";
+      const why = archivedWhy(a?.by);
       const what =
         typeof a?.project === "string" ? ` (project ${a.project})` : "";
+      // "archived by user", "unarchived: new run"
+      const sep = on ? " " : ": ";
       return {
         ...base,
-        text: `${on ? "archived" : "unarchived"}${why ? (on ? ` ${why}` : `: ${why}`) : ""}${what}`,
+        text: (on ? "archived" : "unarchived") + (why ? sep + why : "") + what,
         rest: without(a, ["archived", "by", "project"]),
       };
     }
@@ -150,13 +174,13 @@ export function describeEvent(e: EventView): EventText {
       const tail = a?.stderr_tail;
       return {
         ...base,
-        text: `exited${code !== undefined && code !== null ? ` with code ${show(code)}` : ""}${msg ? ` · ${msg}` : ""}`,
-        block:
-          typeof tail === "string" && tail.trim()
-            ? tail
-            : Array.isArray(tail)
-              ? tail.map((l) => jsonToString(l)).join("\n")
-              : null,
+        text:
+          "exited" +
+          (code !== undefined && code !== null
+            ? ` with code ${show(code)}`
+            : "") +
+          withMsg(msg),
+        block: tailBlock(tail),
         rest: without(a, ["code", "stderr_tail"]),
       };
     }
