@@ -77,7 +77,30 @@ pub enum Query {
     /// Every project with run counts and the user's priority, in display
     /// order (priority, then most "needs you", then most recent).
     /// → [`Reply::Projects`]; updates: `project`.
-    Projects,
+    Projects {
+        /// Also list archived projects.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_archived: bool,
+    },
+}
+
+/// Whether a run query includes archived runs.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchivedFilter {
+    /// Leave archived runs (and runs in archived projects) out.
+    #[default]
+    Exclude,
+    Include,
+    /// Only archived runs.
+    Only,
+}
+
+impl ArchivedFilter {
+    pub fn is_default(&self) -> bool {
+        *self == ArchivedFilter::Exclude
+    }
 }
 
 /// Run filters. Each condition uses an index where one exists (owner,
@@ -114,6 +137,9 @@ pub struct RunFilter {
     pub last_seen_after: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attrs: Vec<AttrFilter>,
+    /// Default: archived runs are left out.
+    #[serde(default, skip_serializing_if = "ArchivedFilter::is_default")]
+    pub archived: ArchivedFilter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
@@ -168,11 +194,29 @@ fn default_max_points() -> u32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventQuery {
-    pub run: RunRef,
+    /// One run's events. Missing: events across all runs (the logs page),
+    /// narrowed by the filters below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunRef>,
+    /// Include events of this run's descendants too (with `run`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub descendants: bool,
+    /// Runs in this project (own or inherited).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Glob on the source name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_level: Option<Level>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Case-insensitive substring of the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Default: events of archived runs are left out.
+    #[serde(default, skip_serializing_if = "ArchivedFilter::is_default")]
+    pub archived: ArchivedFilter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<Timestamp>,
     #[serde(default = "default_event_limit")]
@@ -222,6 +266,18 @@ pub enum Command {
     DeleteRun { run: RunRef },
     /// Set a project's priority and label. → [`Reply::Ok`].
     PutProject(ProjectSettings),
+    /// Archive or unarchive a run: hidden from the overview and default
+    /// queries, data kept. An explicit `state` message that reopens it also
+    /// unarchives it. → [`Reply::Ok`].
+    ArchiveRun { run: RunRef, archived: bool },
+    /// Archive or unarchive a project: all its runs are treated as
+    /// archived. A new run arriving in it unarchives the project.
+    /// → [`Reply::Ok`].
+    ArchiveProject { id: String, archived: bool },
+    /// Delete a project's runs (own or inherited project), their series and
+    /// events, and its settings. Runs in other projects that were owned by
+    /// them lose their owner link. → [`Reply::Deleted`].
+    DeleteProject { id: String },
 }
 
 /// How much the user cares about a project. Orders the dashboard; `hidden`
@@ -351,6 +407,8 @@ pub enum Reply {
     /// Each index is a path of keys into run attrs.
     AttrIndexes { paths: Vec<Vec<String>> },
     Projects { projects: Vec<ProjectInfo> },
+    /// What a delete removed.
+    Deleted { runs: u32 },
 }
 
 /// Pushed to a watcher after the first reply.
@@ -426,6 +484,8 @@ pub struct RunSummary {
     /// Project id: the run's own `attrs.project`, else inherited from the
     /// nearest owner that has one.
     pub project: Option<String>,
+    /// Archived itself, or its project is archived.
+    pub archived: bool,
     pub status: RunStatus,
     pub status_since: Timestamp,
     pub reason: Option<String>,
@@ -581,6 +641,7 @@ pub struct ProjectInfo {
     pub active: u32,
     pub needs_you: u32,
     pub last_seen: Option<Timestamp>,
+    pub archived: bool,
 }
 
 /// Run attr keys with fixed meanings.
@@ -594,6 +655,8 @@ pub mod attrs {
     pub const PROJECT_ROOT: &str = "project_root";
     /// The run's working directory.
     pub const CWD: &str = "cwd";
+    /// Process id of a wrapped process (relay).
+    pub const PID: &str = "pid";
 }
 
 /// Names of events the server and relay record themselves, with the shape
@@ -623,6 +686,9 @@ pub mod events {
     pub const RELAY_DROPPED: &str = "relay_dropped";
     /// The relay couldn't parse some lines. attrs: counts and samples.
     pub const PARSE_ERRORS: &str = "parse_errors";
+    /// A run or project was archived or unarchived. attrs: `{archived, by}`
+    /// where `by` is `user`, `reopened` or `new_run`.
+    pub const ARCHIVED: &str = "archived";
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

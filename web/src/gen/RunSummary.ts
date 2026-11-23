@@ -14,7 +14,11 @@ owner: RunRef | null,
  * Project id: the run's own `attrs.project`, else inherited from the
  * nearest owner that has one.
  */
-project: string | null, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 
+project: string | null, 
+/**
+ * Archived itself, or its project is archived.
+ */
+archived: boolean, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 
 /**
  * The run's message counter so far.
  */

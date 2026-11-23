@@ -98,3 +98,12 @@ After the first build (2026-11-23):
   "Needs you" and the overview. `hidden` also stops notifications, while
   alerts are still recorded. The UI drills down by project and by owner
   subtree, with URL state.
+- **2026-11-23: Archive vs delete.** Archive hides a run or project but keeps
+  its data. A reopening state message, or a new run in an archived project,
+  brings it back automatically. Delete removes the data, after confirmation.
+- **2026-11-23: Logs page** = events across all runs (`EventQuery.run`
+  optional), with filters and a live tail.
+- **2026-11-23: Process metrics travel on heartbeats** (`Heartbeat.stats`).
+  They're stored as series but aren't activity, so silent detection still
+  works. The relay samples the process tree with `sysinfo`, plus NVML for
+  the GPU when present.

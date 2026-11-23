@@ -264,7 +264,7 @@ pub struct Event {
 
 /// "Still alive."
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Heartbeat {
     /// How often to expect a heartbeat from now on. The run goes `lost`
@@ -276,6 +276,37 @@ pub struct Heartbeat {
     /// `silent` (alive but stuck).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alive: Option<bool>,
+    /// Resource usage of the process, sampled by the relay (names in
+    /// [`stats`]). Stored as series like metrics, but **not** counted as
+    /// activity: a stuck process that still reports its memory goes `silent`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stats: BTreeMap<MetricName, Value>,
+}
+
+/// Series names for [`Heartbeat::stats`]. `proc.*` cover the wrapped process
+/// and all its descendants (summed); `gpu.*` come from NVML when present;
+/// `host.*` are machine-wide, sent by the relay daemon on its own run.
+pub mod stats {
+    /// Resident memory, bytes.
+    pub const PROC_RSS_BYTES: &str = "proc.rss_bytes";
+    /// Highest `proc.rss_bytes` seen so far in this run.
+    pub const PROC_RSS_PEAK_BYTES: &str = "proc.rss_peak_bytes";
+    /// CPU in use, in cores (1.0 = one core busy).
+    pub const PROC_CPU_CORES: &str = "proc.cpu_cores";
+    /// Disk reads and writes, bytes per second over the last interval.
+    pub const PROC_READ_BYTES_PER_S: &str = "proc.read_bytes_per_s";
+    pub const PROC_WRITE_BYTES_PER_S: &str = "proc.write_bytes_per_s";
+    /// Processes in the tree (the wrapped process plus descendants).
+    pub const PROC_COUNT: &str = "proc.count";
+    /// GPU memory used by the process tree, where the driver reports it.
+    pub const GPU_PROC_MEM_BYTES: &str = "gpu.proc_mem_bytes";
+    /// Device-wide, per GPU index `i`: `gpu.<i>.util` (0..1),
+    /// `gpu.<i>.mem_used_bytes`, `gpu.<i>.mem_total_bytes`.
+    pub const GPU_PREFIX: &str = "gpu";
+    pub const HOST_MEM_USED_BYTES: &str = "host.mem_used_bytes";
+    pub const HOST_MEM_TOTAL_BYTES: &str = "host.mem_total_bytes";
+    pub const HOST_CPU_CORES: &str = "host.cpu_cores";
+    pub const HOST_CPU_CORES_TOTAL: &str = "host.cpu_cores_total";
 }
 
 /// Create or update run metadata. Runs are also created implicitly by their

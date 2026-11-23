@@ -14,4 +14,4 @@ roots: Array<string>,
  * Runs in the project, active ones, and those in a "needs you" state
  * (needs_input, idle agents, error, silent, lost).
  */
-runs: number, active: number, needs_you: number, last_seen: string | null, };
+runs: number, active: number, needs_you: number, last_seen: string | null, archived: boolean, };

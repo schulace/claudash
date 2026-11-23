@@ -440,6 +440,46 @@ browser) is sent and `AlertView.browser` is false.
 
 ---
 
+## 7b. Archive and delete, logs, process metrics
+
+**Archive** (`Command::ArchiveRun`, `ArchiveProject`): hides a run, or all
+runs of a project, from the overview, "Needs you", project chips and default
+queries (`RunFilter.archived` / `EventQuery.archived` default to `exclude`).
+The data is kept and it can be undone. Archived items come back by
+themselves when something you'd want to see happens: an explicit `state`
+message that reopens a run unarchives it, and a new run arriving in an
+archived project unarchives the project. Both record an `archived` event.
+
+**Delete**: `DeleteRun` (one run) and `DeleteProject` (all its runs, with
+own or inherited project, plus series, events and settings; it returns
+`Reply::Deleted { runs }`). Deletes run in small batches so they're gentle
+on the disk, and the UI always asks first and shows the count.
+
+**Logs page**: `EventQuery` without `run` spans all runs, filtered by
+project, source glob, run (optionally with descendants), minimum level,
+name, and a case-insensitive text match (portable `LOWER(…) LIKE LOWER(?)`).
+It is watched live. The UI is a virtualized table (time, level, project,
+run, name, message) that follows new events until you scroll up.
+
+**Process metrics** (relay `run`/`lock`, via `sysinfo`): every `--sample`
+(default 10 s; `--no-stats` turns it off) the relay sends a heartbeat whose
+`stats` carry the `ingest::stats` series:
+- memory (RSS and its peak so far);
+- CPU in cores;
+- disk read and write bytes per second;
+- the process count, summed over the wrapped process and its descendants;
+- GPU device utilization and memory through NVML when the NVIDIA driver
+  library is present, and per-process GPU memory where the driver reports
+  it (often not on Windows).
+
+The daemon reports `host.*` on its own run. Stats are stored as series but
+don't count as activity, so a hung process that still reports memory goes
+`silent`. An alert like "CPU flat at 0 while alive" can use `flat_for` on
+`proc.cpu_cores`. Views display `*_bytes` as bytes and `*_cores` with the
+unit "cores" by default.
+
+---
+
 ## 8. Resources and locks
 
 Agents and scripts ask dash for **leases** on named resources, so that, for
