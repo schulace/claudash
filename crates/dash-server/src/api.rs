@@ -64,10 +64,11 @@ pub enum AuditTarget {
 /// `None` for commands that aren't audited (ingest).
 pub fn audit_of(cmd: &Command) -> Option<(String, AuditTarget, serde_json::Map<String, serde_json::Value>)> {
     let target = match cmd {
-        Command::Ingest(_) => return None,
+        // Ingest is data; Renew is routine (every ttl/3 per lease).
+        Command::Ingest(_) | Command::Renew { .. } => return None,
         Command::ArchiveRun { run, .. } | Command::DeleteRun { run } => AuditTarget::Run(run.clone()),
         Command::Acquire(a) => AuditTarget::Run(a.holder.clone()),
-        Command::Renew { lease } | Command::Release { lease } => AuditTarget::Lease(*lease),
+        Command::Release { lease } => AuditTarget::Lease(*lease),
         Command::AckAlert { alert } => AuditTarget::Alert(*alert),
         _ => AuditTarget::Server,
     };

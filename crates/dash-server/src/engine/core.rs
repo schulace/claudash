@@ -838,6 +838,7 @@ impl Core {
     /// Turn everything dirty into ops and changes.
     fn flush(&mut self, tx: &mut Tx) {
         let now = self.clock.now();
+        self.audit_expired_leases(tx);
         self.rederive_projects(tx);
         self.settle_archived(tx, now);
         self.evaluate_alerts(tx, now);
@@ -1037,6 +1038,46 @@ impl Core {
         projects::info(id, self.projects.get(id), &rows)
     }
 
+    /// An `audit` event on `run`, or on the system run `dash/server`.
+    fn audit_event(&mut self, tx: &mut Tx, run: Option<RunId>, msg: String, attrs: serde_json::Map<String, serde_json::Value>) {
+        let now = self.clock.now();
+        let run = run.filter(|r| self.runs.contains_key(r)).unwrap_or_else(|| {
+            let server: dash_proto::RunRef = "dash/server".parse().expect("valid run ref");
+            self.ensure_run(tx, &server, now, now, true)
+        });
+        self.event(tx, run, now, Level::Info, Event { name: Some(crate::api::AUDIT.into()), msg: Some(msg), attrs });
+    }
+
+    /// Leases the server ended (not renewed in time, or the holder run
+    /// ended, went lost or was deleted) are audited as `lease_expired`.
+    fn audit_expired_leases(&mut self, tx: &mut Tx) {
+        let expired: Vec<crate::docs::LeaseDoc> = tx
+            .locks
+            .leases
+            .iter()
+            .filter_map(|id| self.locks.lease(*id))
+            .filter(|l| l.phase == crate::docs::LeasePhase::Expired)
+            .cloned()
+            .collect();
+        for l in expired {
+            let run = self.by_ref.get(&l.holder).copied();
+            let timed_out = l.expires.zip(l.ended).is_some_and(|(e, end)| e <= end);
+            let reason = if timed_out {
+                "not renewed in time".to_owned()
+            } else {
+                match run.and_then(|r| self.runs.get(&r)) {
+                    Some(r) => format!("holder run is {}", status_str(r.doc.status)),
+                    None => "holder run was deleted".to_owned(),
+                }
+            };
+            let was = if l.granted.is_some() { "granted" } else { "queued" };
+            let msg = format!("lease_expired: {} on {} ({reason})", l.id, l.resource);
+            let attrs = json!({"cmd": "lease_expired", "lease": l.id, "resource": l.resource, "holder": l.holder,
+                "mode": l.mode, "was": was, "reason": reason, "via": "server", "ok": true});
+            self.audit_event(tx, run, msg, attrs.as_object().cloned().unwrap_or_default());
+        }
+    }
+
     fn alert_event(&mut self, tx: &mut Tx, a: &AlertDoc, now: Timestamp) {
         if !self.runs.contains_key(&a.run_id) {
             return;
@@ -1097,18 +1138,13 @@ impl Core {
                 tx.alert_runs.extend(all);
             }
             Msg::Audit { target, msg, attrs, done } => {
-                let now = self.clock.now();
                 let run = match target {
                     crate::api::AuditTarget::Run(r) => self.by_ref.get(&r).copied(),
                     crate::api::AuditTarget::Alert(a) => self.alerts.run_of(a).filter(|r| self.runs.contains_key(r)),
                     crate::api::AuditTarget::Lease(l) => self.locks.lease(l).and_then(|l| self.by_ref.get(&l.holder).copied()),
                     crate::api::AuditTarget::Server => None,
                 };
-                let run = run.unwrap_or_else(|| {
-                    let server: dash_proto::RunRef = "dash/server".parse().expect("valid run ref");
-                    self.ensure_run(tx, &server, now, now, true)
-                });
-                self.event(tx, run, now, Level::Info, Event { name: Some(crate::api::AUDIT.into()), msg: Some(msg), attrs });
+                self.audit_event(tx, run, msg, attrs);
                 tx.done.push(done);
             }
             Msg::RecordEvent { run, level, name, msg } => {

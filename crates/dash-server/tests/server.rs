@@ -1146,3 +1146,36 @@ fn mcp_add_line() {
         "claude mcp add --transport http dash http://127.0.0.1:7700/mcp --header \"Authorization: Bearer dash_ag_x\""
     );
 }
+
+#[tokio::test]
+async fn expired_leases_are_audited_renewals_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = dash_proto::Duration::from_secs(0);
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let acquire = |res: &str, holder: &str| json!({"command": {"cmd": "acquire", "resource": res, "mode": "exclusive", "holder": holder, "ttl": "60s"}});
+    let Reply::Lease(x) = c.rpc(acquire("gpu0", "t/x")).await else { panic!() };
+    c.rpc(json!({"command": {"cmd": "renew", "lease": x.id}})).await;
+    c.ingest(&line(json!({"kind": "state", "run": "t/y", "level": "info", "state": "running"}))).await;
+    c.rpc(acquire("gpu1", "t/y")).await;
+
+    // The holder finishes: its lease ends with it.
+    c.ingest(&line(json!({"kind": "state", "run": "t/y", "level": "info", "state": "done"}))).await;
+    let a = audits(&c, "t/y").await;
+    assert_eq!(a[0].event.attrs["cmd"], "lease_expired");
+    assert_eq!(a[0].event.attrs["reason"], "holder run is done");
+    assert_eq!(a[0].event.attrs["via"], "server");
+
+    // Not renewed in time.
+    clock.advance(Duration::from_secs(61));
+    s.engine.tick().await;
+    let a = audits(&c, "t/x").await;
+    let cmds: Vec<&str> = a.iter().map(|e| e.event.attrs["cmd"].as_str().unwrap()).collect();
+    assert_eq!(cmds, ["lease_expired", "acquire"], "renew isn't audited");
+    assert_eq!(a[0].event.attrs["reason"], "not renewed in time");
+    assert_eq!(a[0].event.attrs["resource"], "gpu0");
+    assert_eq!(a[0].event.attrs["was"], "granted");
+    s.stop().await;
+}
