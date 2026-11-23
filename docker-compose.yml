@@ -11,10 +11,12 @@ services:
       - dash-data:/data
       # Optional config (then also set DASH_CONFIG below):
       # - ./dash.toml:/etc/dash/dash.toml:ro
-    environment:
-      # DASH_CONFIG: /etc/dash/dash.toml
-      # Link target for notification clicks:
-      # DASH_PUBLIC_URL: http://my-host:7700
+    # Machine-specific settings (not committed), e.g.
+    #   DASH_PUBLIC_URL=http://192.168.1.10:7700   (links in notifications and MCP replies)
+    #   DASH_CONFIG=/etc/dash/dash.toml
+    env_file:
+      - path: ./dash.env
+        required: false
     restart: unless-stopped
 
   # Optional: self-hosted push notifications. Point a channel at it:

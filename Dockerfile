@@ -25,10 +25,14 @@ COPY crates crates
 COPY --from=web /src/web/dist web/dist
 RUN cargo build --release --locked -p dash \
  && cp target/release/dash /dash
+RUN mkdir /data
 
 # ---- runtime --------------------------------------------------------------
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /dash /dash
+# Owned by `nonroot` (65532): a new named volume copies this ownership, so
+# the server can write it. Without it Docker creates /data as root.
+COPY --from=build --chown=65532:65532 /data /data
 ENV DASH_BIND=0.0.0.0:7700 \
     DASH_DATA_DIR=/data
 VOLUME /data

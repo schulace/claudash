@@ -113,3 +113,9 @@ After the first build (2026-11-23):
   "This project" is matched from the agent's `cwd` against known checkout
   roots. Progress/ETA is ported to Rust with golden cases generated from the
   TS implementation.
+- **2026-11-23: First real deployment**: the Docker image runs in WSL's
+  Docker (`docker compose up -d`, volume `dash_dash-data`), starting from an
+  empty database. The dev data stays in the scratch directory. Settings
+  specific to one machine (`DASH_PUBLIC_URL`) go in an uncommitted
+  `dash.env`. The image ships `/data` owned by `nonroot`, so a new volume is
+  writable. Relays on Windows use `~/.cargo/bin/dash.exe`.

@@ -26,6 +26,12 @@ cargo install --path crates/dash      # → ~/.cargo/bin/dash(.exe), on PATH
 dash --version
 ```
 
+**Name clash:** Debian/Ubuntu and Git for Windows ship a shell called
+`dash` too (`/usr/bin/dash`). In Git Bash, which is what Claude Code's Bash
+tool uses on Windows, `/usr/bin` comes before `~/.cargo/bin`, so a bare
+`dash` runs that shell. Hooks aren't affected, because they use the full
+path. Anywhere else, call it by its full path, `~/.cargo/bin/dash.exe`.
+
 Do this on every machine where Claude Code runs. That includes **WSL**, if
 you also run Claude Code there: build it inside WSL so you get a Linux
 binary.
@@ -44,6 +50,8 @@ token  = "dash_in_..."             # an ingest token (see below)
 
 **The ingest token** is the `token = …` line under `[[ingest]]` in the
 server's `<data_dir>/tokens.toml`. The server prints it on first start.
+With the Docker image, read the file from the volume:
+`docker run --rm -v dash_dash-data:/v:ro alpine cat /v/tokens.toml`.
 It's a different token from the UI login token. Because the token sits in
 plain text in `relay.toml`, keep the file readable only by you. If you'd
 rather not store it there, use `token = "env:DASH_TOKEN"` and set
