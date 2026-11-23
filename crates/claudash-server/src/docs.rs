@@ -41,6 +41,11 @@ pub struct RunDoc {
     /// message itself, so it gets no derived states and no alerts.
     #[serde(default)]
     pub implicit: bool,
+    /// Nothing but run metadata and lease requests so far (no records, states
+    /// or heartbeats). Such a run is a lock holder only: releasing its last
+    /// lease ends it (`done`). False for runs stored before this existed.
+    #[serde(default)]
+    pub lease_only: bool,
     /// Owners seen after the parent was set (each recorded once as an event).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_owners: Vec<RunRef>,

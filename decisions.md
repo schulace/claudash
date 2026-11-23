@@ -140,3 +140,8 @@ After the first build (2026-11-23):
   included, so equal paths on two machines stay apart). Claude Code
   sessions outside git use their start folder (`CLAUDE_PROJECT_DIR`), never
   home or `/`.
+- **2026-11-23: A run that only holds locks ends when its last lease is
+  released** (the user's call). Scripts that only `relay acquire` and
+  `release` (adfucker's `with_gpu_lock`) otherwise left runs "running"
+  forever, and once `acquire` described the holder they'd have gone `lost`
+  and alerted. Expiry still leads to `lost`, because a job that stops renewing died.

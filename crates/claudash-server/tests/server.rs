@@ -715,6 +715,46 @@ async fn projects_inherit_filter_count_and_persist() {
 }
 
 #[tokio::test]
+async fn a_run_that_only_holds_locks_ends_when_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 2 });
+    let s = Server::start(cfg, Arc::new(SystemClock)).await.unwrap();
+    let c = Client::new(&s);
+    let acquire = |holder: &str| json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "shared", "holder": holder}});
+    let lease = |r: Reply| match r {
+        Reply::Lease(l) => l.id,
+        r => panic!("{r:?}"),
+    };
+    let status = |runs: &[claudash_proto::api::RunSummary], name: &str| {
+        let r = runs.iter().find(|r| r.run.to_string() == name).unwrap();
+        (r.status, r.reason.clone())
+    };
+    // What `relay acquire` sends: run metadata, then the lease.
+    c.ingest(&line(json!({"kind": "run", "run": "brandmask/hold", "level": "info", "attrs": {"cwd": "c:/x"}}))).await;
+    let l1 = lease(c.rpc(acquire("brandmask/hold")).await);
+    let l2 = lease(c.rpc(acquire("brandmask/hold")).await);
+    // A job that also reports something isn't lock-only.
+    c.ingest(&line(json!({"kind": "record", "run": "train/real", "level": "info", "fields": {"step": 1}}))).await;
+    let l3 = lease(c.rpc(acquire("train/real")).await);
+
+    c.rpc(json!({"command": {"cmd": "release", "lease": l1}})).await;
+    assert_eq!(status(&c.runs(json!({})).await, "brandmask/hold").0, RunStatus::Running, "still holds l2");
+    c.rpc(json!({"command": {"cmd": "release", "lease": l2}})).await;
+    c.rpc(json!({"command": {"cmd": "release", "lease": l3}})).await;
+    let runs = c.runs(json!({})).await;
+    assert_eq!(status(&runs, "brandmask/hold"), (RunStatus::Done, Some("lease released".into())));
+    assert_eq!(status(&runs, "train/real").0, RunStatus::Running, "it reports its own state");
+
+    // The next lease starts it over; releasing ends it again.
+    let l4 = lease(c.rpc(acquire("brandmask/hold")).await);
+    assert_eq!(status(&c.runs(json!({})).await, "brandmask/hold").0, RunStatus::Running);
+    c.rpc(json!({"command": {"cmd": "release", "lease": l4}})).await;
+    assert_eq!(status(&c.runs(json!({})).await, "brandmask/hold").0, RunStatus::Done);
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn a_project_continues_when_its_folder_gets_git_and_a_renamed_remote() {
     let dir = tempfile::tempdir().unwrap();
     let s = start(dir.path()).await;

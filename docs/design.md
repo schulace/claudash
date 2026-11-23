@@ -547,6 +547,12 @@ example, a benchmark gets the GPU to itself.
   ttl/3 (about every 100 s), so two missed renewals in a row still don't
   lose the lease. A lease is also released when its holder run finishes,
   errors or goes `lost`, so a crashed agent can't hold the GPU forever.
+- **Lock-only runs end on release.** `relay acquire` first sends the holder
+  run's metadata (cwd, host, project, `$CLAUDASH_OWNER`). A run that has
+  only ever sent metadata and lease requests (`RunDoc.lease_only`) is a lock
+  holder and nothing else, so releasing its last open lease makes it `done`
+  ("lease released"), and its next acquire reopens it. An expired lease
+  doesn't end it: renewals stopped, so its job died, and it goes `lost`.
 - **Fencing:** every grant of a resource gets an increasing `fence` number,
   so a holder that lost its lease (for example after a long pause) can tell.
 - **API:** `Command::Acquire` returns a lease that is either granted or

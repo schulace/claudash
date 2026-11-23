@@ -206,6 +206,11 @@ impl LockManager {
     }
 
     /// The holder run ended or went lost: end all its leases and requests.
+    /// Does `holder` have a lease that is queued or granted?
+    pub fn holds_any(&self, holder: &RunRef) -> bool {
+        self.leases.values().any(|l| l.phase.is_open() && &l.holder == holder)
+    }
+
     pub fn release_holder(&mut self, holder: &RunRef, now: Timestamp) -> LockChanges {
         let ids: Vec<LeaseId> =
             self.leases.values().filter(|l| l.phase.is_open() && &l.holder == holder).map(|l| l.id).collect();

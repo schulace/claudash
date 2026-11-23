@@ -281,6 +281,7 @@ impl Core {
             silent_after: None,
             heartbeat_seen: false,
             implicit,
+            lease_only: true,
             other_owners: vec![],
             project: None,
             archived_self: false,
@@ -372,6 +373,19 @@ impl Core {
         tx.project_roots.insert(id);
     }
 
+    /// A run that only ever held locks is over once its last lease is
+    /// released (an expired lease leaves it to go `lost`: its job died).
+    fn end_lock_only_holder(&mut self, tx: &mut Tx, holder: &RunRef) {
+        let Some(id) = self.by_ref.get(holder).copied() else { return };
+        let doc = &self.runs[&id].doc;
+        if !doc.lease_only || is_final(doc.status) || self.locks.holds_any(holder) {
+            return;
+        }
+        self.report_state(tx, id, ReportedState::Done, Some("lease released".into()));
+        let now = self.clock.now();
+        self.settle(tx, id, now);
+    }
+
     /// Record that a message arrived; reopen a finished run if needed.
     fn touch(&mut self, tx: &mut Tx, id: RunId, touch: Touch, now: Timestamp) {
         let now_us = us(now);
@@ -379,6 +393,9 @@ impl Core {
         r.last_seen_us = r.last_seen_us.max(now_us);
         if touch == Touch::Lease {
             return;
+        }
+        if touch != Touch::Meta {
+            r.doc.lease_only = false;
         }
         if r.doc.implicit {
             r.doc.implicit = false;
@@ -649,6 +666,12 @@ impl Core {
                 }
                 let hid = self.ensure_run(tx, &req.holder, now, now, true);
                 self.touch(tx, hid, Touch::Lease, now);
+                // A lock holder that a release ended starts over with its next lease.
+                let r = &self.runs[&hid].doc;
+                if r.lease_only && is_final(r.status) {
+                    self.report_state(tx, hid, ReportedState::Running, None);
+                    self.settle(tx, hid, now);
+                }
                 let (id, ch) = self.locks.acquire(&req, now);
                 tx.locks.merge(ch);
                 Ok(Reply::Lease(self.locks.view(id).expect("new lease")))
@@ -666,6 +689,9 @@ impl Core {
             Command::Release { lease } => {
                 let ch = self.locks.release(lease, now).map_err(lock_err)?;
                 tx.locks.merge(ch);
+                if let Some(holder) = self.locks.lease(lease).map(|l| l.holder.clone()) {
+                    self.end_lock_only_holder(tx, &holder);
+                }
                 Ok(Reply::Ok)
             }
             Command::PutIngestRules(r) => {

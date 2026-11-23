@@ -110,6 +110,7 @@ mod tests {
             silent_after: None,
             heartbeat_seen: false,
             implicit: false,
+            lease_only: false,
             other_owners: vec![],
             project: None,
             archived_self: false,
