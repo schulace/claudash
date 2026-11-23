@@ -1,0 +1,31 @@
+# docker compose up -d
+# Then open http://<this machine>:7700 and log in with the UI token from
+#   docker compose logs dash   (first start)   or   /data/tokens.toml
+services:
+  dash:
+    build: .
+    image: dash:latest
+    ports:
+      - "7700:7700"
+    volumes:
+      - dash-data:/data
+      # Optional config (then also set DASH_CONFIG below):
+      # - ./dash.toml:/etc/dash/dash.toml:ro
+    environment:
+      # DASH_CONFIG: /etc/dash/dash.toml
+      # Link target for notification clicks:
+      # DASH_PUBLIC_URL: http://my-host:7700
+    restart: unless-stopped
+
+  # Optional: self-hosted push notifications. Point a channel at it:
+  #   [channels.phone]  type = "ntfy"  url = "http://ntfy/dash-alerts"
+  ntfy:
+    image: binwiederhier/ntfy:v2.14.0
+    command: serve
+    ports:
+      - "8080:80"
+    profiles: ["ntfy"]
+    restart: unless-stopped
+
+volumes:
+  dash-data:

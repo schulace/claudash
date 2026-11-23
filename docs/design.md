@@ -417,8 +417,10 @@ example, a benchmark gets the GPU to itself.
   so a holder that lost its lease (for example after a long pause) can tell.
 - **API:** `Command::Acquire` returns a lease that is either granted or
   queued with its position. Over HTTP, `wait` blocks up to that long for a
-  grant. Over WebSocket, the client watches `Query::Lease` and is pushed the
-  grant. `Renew`, `Release`, and `Query::Resources` for the UI.
+  grant; if it runs out, the reply is the lease **still queued** (not an
+  error), so the caller has its id and can cancel it with `Release`. Over
+  WebSocket, the client watches `Query::Lease` and is pushed the grant.
+  `Renew`, `Release`, and `Query::Resources` for the UI.
 - **Relay:** `dash relay lock gpu0 --exclusive --timeout 30m -- cargo bench`
   acquires (holder = this run), renews while the command runs, and releases
   on exit. If dash can't be reached it fails with a clear error, unless
@@ -441,10 +443,16 @@ the server:
   metric, event or state message for `silent_after` (default 5 min). Alive
   but stuck.
 - `lost`: nothing at all, not even a heartbeat, for 3× `expect` (default
-  2 min). The process or the relay is gone.
+  2 min). The process or the relay is gone. Only for runs that have sent a
+  heartbeat, set `expect`, or reported `running`; a Claude session sitting
+  `idle` or `needs_input` has no heartbeats and must not go `lost`. Runs
+  known only as an owner or lease holder get no derived states.
 
-`done` and `error` are final, but a later message reopens the run and
-records a `reopened` event, because people resume sessions. A timer wheel
+`done` and `error` are final, but **an explicit `state` message** reopens
+the run and records a `reopened` event, because people resume sessions.
+Records, metrics, events, heartbeats and run metadata that arrive after the
+end are stored on the run but don't reopen it (a note added afterwards
+mustn't revive a failed run). A timer wheel
 re-checks open runs about every second. Every status change is stored as an
 event, which gives the UI its state timeline.
 

@@ -74,3 +74,19 @@ Revisions (design v0.3):
 - **2026-11-23: Default lease ttl is 5 minutes** (renewed every ttl/3),
   not 60 s: short ttls lose GPU leases on a paused or busy machine. Crashed
   holders are still freed when their run goes `lost`.
+
+After the first build (2026-11-23):
+- **Only an explicit `state` message reopens a done/error run.** Other
+  messages after the end are stored without reopening.
+- **`Acquire` with a `wait` that runs out returns the queued lease**, not an
+  error, so the caller can cancel it by id.
+- **`lost` only applies to runs with heartbeats, `expect`, or a reported
+  `running`**, so idle agent sessions don't trip "run went quiet".
+- **Default relay run title = script name + args**; the full command line
+  stays in attrs.
+- **Read-only queries for alert rules, mutes and attr indexes**; typed
+  `ViewRemoved`/`Mute`/`Unmuted` updates; `last_seen_after` run filter;
+  `AlertView.browser`; event names as constants in `api::events`.
+- **Docker image**: a Bun stage builds the UI, a Rust musl stage builds the
+  static binary with it embedded, and the result runs on distroless/static as
+  non-root with `/data` as a volume.
