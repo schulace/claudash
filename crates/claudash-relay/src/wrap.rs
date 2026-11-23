@@ -155,8 +155,84 @@ pub async fn announce(session: &Session, cmd: &[String], expect: Duration, extra
     session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(true), stats: Default::default() }));
 }
 
-/// Copies a child's stream to our terminal unchanged and parses it.
-async fn pump<R, W>(mut r: R, mut w: W, mut input: Input, session: &Session) -> Input
+/// The environment variable through which a `relay run` tells the commands
+/// under it its capture token. A `relay run` started under another one
+/// brackets its own command's output with markers carrying that token, so
+/// the outer relay passes those lines through without parsing them again:
+/// they belong to the inner (child) run.
+pub const CAPTURE_ENV: &str = "CLAUDASH_CAPTURE";
+
+/// A marker around a nested relay's output: an OSC escape sequence, which
+/// terminals ignore. The outer relay removes it before passing output on.
+fn marker(token: &str, edge: &str) -> Vec<u8> {
+    format!("\x1b]7700;claudash:{token}:{edge}\x07").into_bytes()
+}
+
+/// A piece of a stream: its bytes, and whether a nested relay already
+/// captured them.
+type Piece = (Vec<u8>, bool);
+
+/// Finds this relay's nesting markers in a byte stream: removes them, and
+/// tells which bytes lie between a begin and an end (a nested relay's).
+/// A marker split across reads is held back until it's complete.
+pub struct NestFilter {
+    begin: Vec<u8>,
+    end: Vec<u8>,
+    depth: u32,
+    carry: Vec<u8>,
+}
+
+impl NestFilter {
+    pub fn new(token: &str) -> Self {
+        Self { begin: marker(token, "begin"), end: marker(token, "end"), depth: 0, carry: Vec::new() }
+    }
+
+    fn push_piece(out: &mut Vec<Piece>, bytes: &[u8], nested: bool) {
+        if !bytes.is_empty() {
+            out.push((bytes.to_vec(), nested));
+        }
+    }
+
+    /// The pieces of `chunk`, markers removed, in order.
+    pub fn split(&mut self, chunk: &[u8]) -> Vec<Piece> {
+        let mut data = std::mem::take(&mut self.carry);
+        data.extend_from_slice(chunk);
+        let mut out = Vec::new();
+        let (mut start, mut i) = (0, 0);
+        while let Some(off) = data[i..].iter().position(|&b| b == 0x1b) {
+            let p = i + off;
+            let rest = &data[p..];
+            let edge = [(&self.begin, true), (&self.end, false)].into_iter().find(|(m, _)| rest.starts_with(m));
+            if let Some((m, begins)) = edge {
+                Self::push_piece(&mut out, &data[start..p], self.depth > 0);
+                self.depth = if begins { self.depth + 1 } else { self.depth.saturating_sub(1) };
+                i = p + m.len();
+                start = i;
+                continue;
+            }
+            if self.begin.starts_with(rest) || self.end.starts_with(rest) {
+                // Maybe a marker cut off by the read: wait for the rest.
+                Self::push_piece(&mut out, &data[start..p], self.depth > 0);
+                self.carry = rest.to_vec();
+                return out;
+            }
+            i = p + 1;
+        }
+        Self::push_piece(&mut out, &data[start..], self.depth > 0);
+        out
+    }
+
+    /// At the end of the stream: whatever was held back.
+    pub fn finish(&mut self) -> Vec<Piece> {
+        let mut out = Vec::new();
+        Self::push_piece(&mut out, &std::mem::take(&mut self.carry), self.depth > 0);
+        out
+    }
+}
+
+/// Copies a child's stream to our terminal unchanged (except for nesting
+/// markers) and parses it, apart from what a nested relay already parsed.
+async fn pump<R, W>(mut r: R, mut w: W, mut input: Input, mut nest: NestFilter, session: &Session) -> Input
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -173,21 +249,39 @@ where
         tokio::select! {
             n = r.read(&mut buf) => {
                 let n: usize = n.unwrap_or_default();
+                let pieces = if n == 0 { nest.finish() } else { nest.split(&buf[..n]) };
+                // Pass through first, so the terminal never waits on parsing.
+                for (bytes, _) in &pieces {
+                    let _ = w.write_all(bytes).await;
+                }
+                let _ = w.flush().await;
+                for (bytes, nested) in &pieces {
+                    if !nested {
+                        input.feed(bytes, Instant::now(), &session.errors, &mut out);
+                    }
+                }
                 if n == 0 {
                     input.finish(Instant::now(), &session.errors, &mut out);
                     session.pipeline.push_all(out.drain(..));
-                    let _ = w.flush().await;
                     return input;
                 }
-                // Pass through first, so the terminal never waits on parsing.
-                let _ = w.write_all(&buf[..n]).await;
-                let _ = w.flush().await;
-                input.feed(&buf[..n], Instant::now(), &session.errors, &mut out);
             }
             _ = sleep => input.tick(Instant::now(), &mut out),
         }
         session.pipeline.push_all(out.drain(..));
     }
+}
+
+/// Under another `relay run`: mark where our command's output starts or
+/// ends, on both streams, with the outer relay's token.
+async fn mark_nested(token: &str, edge: &str) {
+    let m = marker(token, edge);
+    let mut out = tokio::io::stdout();
+    let _ = out.write_all(&m).await;
+    let _ = out.flush().await;
+    let mut err = tokio::io::stderr();
+    let _ = err.write_all(&m).await;
+    let _ = err.flush().await;
 }
 
 fn exit_code(status: &ExitStatus) -> (i32, Option<String>) {
@@ -231,7 +325,11 @@ pub async fn exec(session: &Session, opts: ExecOpts) -> anyhow::Result<i32> {
     if std::env::var_os("PYTHONUNBUFFERED").is_none() {
         command.env("PYTHONUNBUFFERED", "1");
     }
-    let mut child = match command.spawn() {
+    // Our own token for the commands under us; the outer relay's (if any) for our markers.
+    let token = crate::ident::random_hex(16);
+    command.env(CAPTURE_ENV, &token);
+    let outer = std::env::var(CAPTURE_ENV).ok().filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric()));
+    let child = match command.spawn() {
         Ok(c) => c,
         Err(e) => {
             let reason = format!("couldn't start {}: {e}", opts.cmd[0]);
@@ -240,6 +338,19 @@ pub async fn exec(session: &Session, opts: ExecOpts) -> anyhow::Result<i32> {
             return Ok(127);
         }
     };
+    if let Some(t) = &outer {
+        mark_nested(t, "begin").await;
+    }
+    let code = supervise(session, opts, child, &token).await;
+    if let Some(t) = &outer {
+        mark_nested(t, "end").await;
+    }
+    code
+}
+
+/// Pumps, samples and stops a started command; reports how it ended.
+async fn supervise(session: &Session, opts: ExecOpts, mut child: tokio::process::Child, token: &str) -> anyhow::Result<i32> {
+    let run: &RunRef = &session.run;
     let pid = child.id();
     if let Some(p) = pid {
         let mut a = Attrs::new();
@@ -258,8 +369,9 @@ pub async fn exec(session: &Session, opts: ExecOpts) -> anyhow::Result<i32> {
     };
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let out_pump = pump(stdout, tokio::io::stdout(), Input::new(spec(StreamKind::Stdout, "stdout")), session);
-    let err_pump = pump(stderr, tokio::io::stderr(), Input::new(spec(StreamKind::Stderr, "stderr")).keep_tail(STDERR_TAIL), session);
+    let out_pump = pump(stdout, tokio::io::stdout(), Input::new(spec(StreamKind::Stdout, "stdout")), NestFilter::new(token), session);
+    let err_pump =
+        pump(stderr, tokio::io::stderr(), Input::new(spec(StreamKind::Stderr, "stderr")).keep_tail(STDERR_TAIL), NestFilter::new(token), session);
     let pumps = async { tokio::join!(out_pump, err_pump) };
     tokio::pin!(pumps);
 
@@ -363,6 +475,47 @@ mod tests {
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// Pieces as (text, nested) for readable asserts.
+    fn pieces(p: Vec<Piece>) -> Vec<(String, bool)> {
+        p.into_iter().map(|(b, n)| (String::from_utf8(b).unwrap(), n)).collect()
+    }
+
+    #[test]
+    fn nest_filter_separates_nested_output() {
+        let mut f = NestFilter::new("t0k");
+        let (b, e) = (String::from_utf8(marker("t0k", "begin")).unwrap(), String::from_utf8(marker("t0k", "end")).unwrap());
+        let input = format!("own=1\n{b}inner=2\n{e}own=3\n");
+        assert_eq!(
+            pieces(f.split(input.as_bytes())),
+            vec![("own=1\n".into(), false), ("inner=2\n".into(), true), ("own=3\n".into(), false)]
+        );
+        // colour codes and other escapes pass through as ours
+        assert_eq!(pieces(f.split(b"\x1b[31mred\x1b[0m\n")), vec![("\x1b[31mred\x1b[0m\n".into(), false)]);
+        // another relay's token isn't ours: plain output
+        let other = String::from_utf8(marker("zzz", "begin")).unwrap();
+        assert_eq!(pieces(f.split(other.as_bytes())), vec![(other.clone(), false)]);
+    }
+
+    #[test]
+    fn nest_filter_handles_split_markers_and_depth() {
+        let mut f = NestFilter::new("t0k");
+        let b = marker("t0k", "begin");
+        let e = marker("t0k", "end");
+        // a begin cut in two by the read
+        let (b1, b2) = b.split_at(5);
+        assert_eq!(pieces(f.split(&[b"x".as_slice(), b1].concat())), vec![("x".into(), false)]);
+        assert_eq!(pieces(f.split(&[b2, b"in".as_slice()].concat())), vec![("in".into(), true)]);
+        // nested twice (a relay under a relay under us) needs two ends
+        assert_eq!(pieces(f.split(&[b.as_slice(), b"deep", &e, b"still", &e, b"out"].concat())), vec![
+            ("deep".into(), true),
+            ("still".into(), true),
+            ("out".into(), false)
+        ]);
+        // a lone ESC at the end of a read is held, then released at the end of the stream
+        assert_eq!(pieces(f.split(b"y\x1b")), vec![("y".into(), false)]);
+        assert_eq!(pieces(f.finish()), vec![("\x1b".into(), false)]);
     }
 
     #[test]

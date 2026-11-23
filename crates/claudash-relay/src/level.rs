@@ -53,15 +53,17 @@ pub fn prefix_level(line: &str) -> Option<Level> {
 }
 
 /// Per-input level defaults, as written in `relay.toml`:
-/// `level = { plain = "trace", plain_stderr = "warn", structured = "info" }`.
+/// `level = { plain = "trace", plain_stderr = "info", structured = "info" }`.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LevelConfig {
     /// Plain text without a prefix (stdout and files). Default `trace`.
     #[serde(default)]
     pub plain: Option<String>,
-    /// Plain text without a prefix on stderr. Default `warn`, or `plain` if
-    /// only that is given.
+    /// Plain text without a prefix on stderr. Default `info`, or `plain` if
+    /// only that is given. Not `warn`: Python logging, warnings and progress
+    /// bars all go to stderr, and a line that says `WARNING` or `ERROR` gets
+    /// that level from its prefix anyway.
     #[serde(default)]
     pub plain_stderr: Option<String>,
     /// Structured lines without a `level` field. Default `info`.
@@ -83,7 +85,7 @@ pub struct LevelRules {
 
 impl Default for LevelRules {
     fn default() -> Self {
-        Self { plain: Level::Trace, plain_stderr: Level::Warn, structured: Level::Info, force: None }
+        Self { plain: Level::Trace, plain_stderr: Level::Info, structured: Level::Info, force: None }
     }
 }
 
@@ -156,7 +158,7 @@ mod tests {
         let r = LevelRules::from_config(&LevelConfig::default()).unwrap();
         assert_eq!(r, LevelRules::default());
         assert_eq!(r.plain_for(Some(StreamKind::Stdout)), Level::Trace);
-        assert_eq!(r.plain_for(Some(StreamKind::Stderr)), Level::Warn);
+        assert_eq!(r.plain_for(Some(StreamKind::Stderr)), Level::Info, "stderr is not an error channel");
         assert_eq!(r.plain_for(Some(StreamKind::File)), Level::Trace);
         let r = LevelRules::from_config(&LevelConfig { plain: Some("info".into()), ..Default::default() }).unwrap();
         assert_eq!(r.plain_for(Some(StreamKind::Stderr)), Level::Info);

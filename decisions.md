@@ -145,3 +145,15 @@ After the first build (2026-11-23):
   `release` (adfucker's `with_gpu_lock`) otherwise left runs "running"
   forever, and once `acquire` described the holder they'd have gone `lost`
   and alerted. Expiry still leads to `lost`, because a job that stops renewing died.
+- **2026-11-23: `relay run` is a drop-in for `sh`**. Jobs shouldn't need
+  to know a relay runs them. Three changes:
+  - A nested `relay run` brackets its command's output with invisible
+    markers carrying the outer relay's `CLAUDASH_CAPTURE` token, so the
+    outer one passes those lines through unparsed and each line lands once,
+    on the innermost run. A child's activity also counts for its owners
+    (throttled to once every 10 s), so a busy step keeps its job from going
+    `silent`.
+  - Plain stderr defaults to `info`, not `warn`: Python logging, warnings
+    and progress bars all use stderr.
+  - Auto parsing reads Python dict lines (HF Trainer), conservative
+    `key: value` lines (Keras, PyTorch tutorials) and `epoch N/M` counters.

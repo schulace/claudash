@@ -31,6 +31,8 @@ use tokio::sync::{mpsc, oneshot};
 const MAX_BATCH: usize = 64;
 /// Final runs are still checked by alert rules this long after they ended.
 const RECENT_US: i64 = 3_600_000_000;
+/// Owners take on a child run's activity at most this often.
+const OWNER_ACTIVITY_EVERY_US: i64 = 10_000_000;
 
 struct RunMem {
     id: RunId,
@@ -386,6 +388,21 @@ impl Core {
         self.settle(tx, id, now);
     }
 
+    /// A run's activity is its owners' too: a job whose step (a child run,
+    /// e.g. a nested `relay run`) is busy isn't `silent`. Each owner is
+    /// updated at most every [`OWNER_ACTIVITY_EVERY_US`] to keep writes down.
+    fn owners_active(&mut self, tx: &mut Tx, mut owner: Option<RunId>, now: Timestamp) {
+        let mut seen = HashSet::new();
+        while let Some(o) = owner.filter(|o| seen.insert(*o)) {
+            let Some(r) = self.runs.get(&o) else { break };
+            let next = r.owner_id;
+            if us(now) - us(r.doc.last_activity) >= OWNER_ACTIVITY_EVERY_US {
+                self.run_mut(tx, o).doc.last_activity = now;
+            }
+            owner = next;
+        }
+    }
+
     /// Record that a message arrived; reopen a finished run if needed.
     fn touch(&mut self, tx: &mut Tx, id: RunId, touch: Touch, now: Timestamp) {
         let now_us = us(now);
@@ -404,7 +421,10 @@ impl Core {
         }
         if touch.is_activity() {
             r.doc.last_activity = now;
+            let owner = r.owner_id;
+            self.owners_active(tx, owner, now);
         }
+        let r = self.run_mut(tx, id);
         if touch.reopens() && is_final(r.doc.status) {
             let from = r.doc.status;
             r.doc.reported = ReportedState::Running;

@@ -313,7 +313,7 @@ mod tests {
         i.finish(ms(2100), &errors, &mut out);
         assert_eq!(out.len(), 8);
         assert_eq!(out[0].level, Level::Info);
-        assert_eq!(out[1].level, Level::Warn, "plain stderr");
+        assert_eq!(out[1].level, Level::Info, "plain stderr");
         assert_eq!(out[0].owner.as_ref().unwrap().to_string(), "claude-code/s");
         assert_eq!(rec(&out[0]).stream, Some(StreamKind::Stderr));
         assert_eq!(i.tail(), vec!["oops {bad".to_string(), "last".to_string()]);

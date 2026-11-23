@@ -72,6 +72,42 @@ fn dead_url() -> String {
 
 // ---------------------------------------------------------------- children
 
+/// Under the outer relay: a line of its own, then a nested `relay run`
+/// (in-process, the same code `claudash relay run` uses), then another line.
+/// The fake server's url and the state dir come as extra (non-matching)
+/// test-name filters, since the env is shared with parallel tests.
+#[test]
+fn child_nested_relay() {
+    if !under_relay() {
+        return;
+    }
+    let argv: Vec<String> = std::env::args().collect();
+    let url = argv.iter().find(|a| a.starts_with("http://")).unwrap().clone();
+    let state = PathBuf::from(argv.iter().find_map(|a| a.strip_prefix("state=")).unwrap());
+    println!();
+    println!("outer_before=1");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "inner", "--expect", "1s", "--flush-timeout", "20s", "--"];
+    let cmd = child("child_inner_loss");
+    rest.extend(cmd.iter().map(String::as_str));
+    // As `claudash relay run` would see it: the owner the outer relay exported.
+    let owner = std::env::var("CLAUDASH_OWNER").unwrap();
+    let env = TestEnv::new(&[("CLAUDASH_OWNER", owner.as_str())]);
+    let code = rt.block_on(claudash_relay::execute(args(&state, &url, &rest), &env)).unwrap();
+    println!("outer_after={code}");
+    std::process::exit(0);
+}
+
+#[test]
+fn child_inner_loss() {
+    if !under_relay() {
+        return;
+    }
+    println!();
+    println!("inner_loss=0.5");
+    std::process::exit(0);
+}
+
 #[test]
 fn child_run_demo() {
     if !under_relay() {
@@ -146,6 +182,31 @@ async fn send_goes_straight_to_the_server() {
     claudash_relay::execute(args(d.path(), &fake.url, &["send", "hello"]), &env).await.unwrap();
     assert_eq!(fake.accepted()[1].run.to_string(), "t/b");
     assert!(claudash_relay::execute(args(d.path(), &fake.url, &["send", "x=1"]), &TestEnv::new(&[])).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nested_relay_run_owns_its_output() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let inner_state = tempfile::tempdir().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "outer", "--expect", "1s", "--flush-timeout", "20s", "--"];
+    let mut cmd = child("child_nested_relay");
+    cmd.push(fake.url.clone());
+    cmd.push(format!("state={}", inner_state.path().display()));
+    rest.extend(cmd.iter().map(String::as_str));
+    let code = claudash_relay::execute(args(d.path(), &fake.url, &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 0);
+    let all = fake.accepted();
+    let dump = || summarize(&all);
+    let outer = for_run(&all, "demo/outer");
+    let inner = for_run(&all, "demo/inner");
+    let has = |msgs: &[&Message], k: &str| msgs.iter().any(|m| field(m, k).is_some());
+    assert!(has(&inner, "inner_loss"), "the inner run parses its command: {:#?}", dump());
+    assert!(!has(&outer, "inner_loss"), "the outer run doesn't parse it again: {:#?}", dump());
+    assert!(has(&outer, "outer_before") && has(&outer, "outer_after"), "the outer run's own lines: {:#?}", dump());
+    assert!(inner.iter().all(|m| m.owner.as_ref().map(ToString::to_string).as_deref() == Some("demo/outer")), "nested under the outer run");
+    // no marker bytes leak into anything recorded
+    assert!(!format!("{:?}", outer).contains("claudash:"), "{:#?}", dump());
 }
 
 #[tokio::test]

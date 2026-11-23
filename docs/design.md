@@ -120,7 +120,7 @@ Every message has a level. The relay always sets one:
 | Input | Level |
 |---|---|
 | plain text, stdout, no prefix | `trace` |
-| plain text, stderr, no prefix | `warn` |
+| plain text, stderr, no prefix | `info` (Python logging, warnings and progress bars all use stderr) |
 | text with a level prefix (`ERROR …`, `[warn] …`, any case) | the prefix |
 | structured line (logfmt or JSON) with a `level` field | that field; aliases `warning`, `err`, `critical`, `fatal` are normalized |
 | structured line without `level` | `info` |
@@ -282,7 +282,7 @@ owner, batching, retries and the on-disk queue.
 | Command | What it does |
 |---|---|
 | `claudash relay daemon` | One per machine (own lock). Watches configured paths, listens on UDP `127.0.0.1:7701` and HTTP `127.0.0.1:7702`, drains queued hook messages, sends everything to the server. |
-| `claudash relay run [--source S] [--run R] [--owner O] [--expect 30s] -- <cmd…>` | Wraps a process: sends `run` (command line, cwd, host, git commit if present), `state: running`, heartbeats with `alive`; on exit `done` or `error` with the exit code and the last ~50 lines of stderr. Reads stdout and stderr through loose parsing (§6.5) while passing them through to the terminal unchanged. Exports `CLAUDASH_OWNER=<this run>` and `CLAUDASH_RELAY` to the child. Works with or without a daemon. |
+| `claudash relay run [--source S] [--run R] [--owner O] [--expect 30s] -- <cmd…>` | Wraps a process: sends `run` (command line, cwd, host, git commit if present), `state: running`, heartbeats with `alive`; on exit `done` or `error` with the exit code and the last ~50 lines of stderr. Reads stdout and stderr through loose parsing (§6.5) while passing them through to the terminal unchanged. Exports `CLAUDASH_OWNER=<this run>`, `CLAUDASH_RUN`, `CLAUDASH_RELAY` and a capture token `CLAUDASH_CAPTURE` to the child. **Nesting works without the job knowing:** a `relay run` started under another one becomes its child run and brackets its command's output with invisible markers (`ESC ]7700;claudash:<token>:begin|end BEL`). The outer relay strips the markers and passes those lines through without parsing them, so each line is recorded once, on the innermost run. Works with or without a daemon. |
 | `claudash relay watch <path…>` | Watch files in the foreground, without a daemon. |
 | `claudash relay send [--run S/R] key=value… [words…]` | One record from a shell, in logfmt: `claudash relay send step=10 loss=0.3 msg="saved ckpt"`. Bare words become the message. Picks up `CLAUDASH_OWNER`, and `CLAUDASH_RUN` as the default run. |
 | `claudash relay lock <resource> [--exclusive] [--timeout 30m] [--fail-open] -- <cmd…>` | Acquire a lease, run the command, release (§8). |
@@ -363,7 +363,7 @@ what a field means are ingest rules on the server (§5). Settings per input:
 path     = "~/prog/adfucker/runs/*/metrics.log"   # glob; new files are picked up
 source   = "train-seg"
 run      = "{parent_dir}"     # template: {stem} {file} {parent_dir} {date} {host}
-format   = "auto"             # logfmt | json | text | tqdm | auto
+format   = "auto"             # logfmt | json | pydict | colon | text | tqdm | auto
 level    = { plain = "trace", structured = "info" }   # optional overrides
 allow_override = false        # let lines set "source"/"run" themselves (one file, many runs)
 
@@ -377,7 +377,9 @@ regex = 'Epoch (?P<epoch>\d+)/(?P<epoch_total>\d+)'
 | `json` | `{"step":10,"loss":{"train":0.31}}` | fields with JSON types kept; nesting flattened with `.`; arrays of up to 16 numbers → `name.0`…; `null` ignored |
 | `text` | `ERROR cuda out of memory` | `msg` = the line, level from a prefix (§3.3); `extract` regexes add fields |
 | `tqdm` | `train:  45%\|████▌ \| 450/1000 [00:10<00:12, 42.1it/s]` | fields `train.n = 450`, `train.total = 1000`, `train.rate = 42.1`; level `trace` |
-| `auto` (default) | any | per line: `{` → json; tqdm shape → tqdm; all `key=value` pairs → logfmt; otherwise text |
+| `pydict` | `{'loss': 0.42, 'epoch': 1.0}` (Hugging Face Trainer) | like `json`, with single quotes, `True`/`False`/`None`, `nan`/`inf`, and `np.float64(0.42)`-style calls read as their number |
+| `colon` | `Epoch 3/30 - 313/313 [====] - 2s 5ms/step - loss: 0.21 - accuracy: 0.91` (Keras, PyTorch tutorials) | `key: <number>` pairs; `epoch`/`step`/`iter`/`batch N/M` → `epoch = 3`, `epoch_total = 30`; bars, counts and timings skipped. Conservative: any piece it can't read (`Error: file not found`, `cuda:0`, a URL, a time) leaves the whole line as text |
+| `auto` (default) | any | per line: `{` → json, else pydict; tqdm shape → tqdm; all `key=value` pairs → logfmt; colon; otherwise text |
 
 - On stderr, `\r` also ends a line (progress bars that redraw in place). For
   those, only the last update in each 250 ms window is sent.
@@ -581,7 +583,9 @@ Reported: `running`, `idle`, `needs_input`, `error`, `done`. Worked out by
 the server:
 - `silent`: running and alive (relay heartbeat `alive: true`), but no record,
   metric, event or state message for `silent_after` (default 5 min). Alive
-  but stuck.
+  but stuck. A child run's activity counts for its owners too (each owner
+  updated at most every 10 s), so a job whose nested step is busy isn't
+  silent.
 - `lost`: nothing at all, not even a heartbeat, for 3× `expect` (default
   2 min). The process or the relay is gone. Only for runs that have sent a
   heartbeat, set `expect`, or reported `running`; a Claude session sitting

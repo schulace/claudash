@@ -715,6 +715,33 @@ async fn projects_inherit_filter_count_and_persist() {
 }
 
 #[tokio::test]
+async fn a_job_with_a_busy_step_is_not_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let status = |runs: &[claudash_proto::api::RunSummary], name: &str| runs.iter().find(|r| r.run.to_string() == name).unwrap().status;
+    // A wrapped job (alive, running) whose step (a nested relay run) does the talking.
+    let alive = |run: &str| line(json!({"kind": "heartbeat", "run": run, "level": "trace", "expect": "2m", "alive": true}));
+    c.ingest(&(alive("job/outer") + &line(json!({"kind": "state", "run": "job/outer", "level": "info", "state": "running"})))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "train/step", "owner": "job/outer", "level": "info", "state": "running"}))).await;
+    c.ingest(&alive("job/lonely")).await;
+    c.ingest(&line(json!({"kind": "state", "run": "job/lonely", "level": "info", "state": "running"}))).await;
+    for minute in 1..=8 {
+        clock.advance(Duration::from_secs(60));
+        let step = line(json!({"kind": "record", "run": "train/step", "level": "info", "fields": {"loss": 1.0 / minute as f64}}));
+        c.ingest(&(alive("job/outer") + &alive("job/lonely") + &step)).await;
+        s.engine.tick().await;
+    }
+    let runs = c.runs(json!({})).await;
+    assert_eq!(status(&runs, "job/outer"), RunStatus::Running, "its step is busy");
+    assert_eq!(status(&runs, "job/lonely"), RunStatus::Silent, "nothing below it: still silent after 5 min");
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn a_run_that_only_holds_locks_ends_when_released() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
