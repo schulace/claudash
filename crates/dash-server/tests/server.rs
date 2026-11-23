@@ -946,3 +946,33 @@ async fn heartbeat_stats_are_series_but_not_activity() {
     assert!(n.iter().all(|n| *n == 1) && step.iter().all(Option::is_none));
     s.stop().await;
 }
+
+#[tokio::test]
+async fn colliding_points_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    let t = "2026-11-23T10:00:00Z";
+    let mut body = String::new();
+    // `a/b` and `a.b` both clean to the series `a.b`, in one message (one n).
+    body += &line(json!({"kind": "record", "run": "t/a", "level": "info", "ts": t, "fields": {"a/b": 1, "a.b": 2}}));
+    // Two heartbeats at the same instant with stats: same n, same ts.
+    for v in [10, 11] {
+        body += &line(json!({"kind": "heartbeat", "run": "t/a", "level": "trace", "ts": t, "stats": {"proc.rss_bytes": v}}));
+    }
+    c.ingest(&body).await;
+    // And again in a later batch, with the same timestamps.
+    c.ingest(&line(json!({"kind": "heartbeat", "run": "t/a", "level": "trace", "ts": t, "stats": {"proc.rss_bytes": 12}}))).await;
+    let Reply::Series { series } = c.rpc(json!({"query": {"q": "series", "run": "t/a", "names": ["a.b", "proc.rss_bytes"]}})).await else {
+        panic!()
+    };
+    let base = 1_795_428_000_000_000i64;
+    let SeriesData::Raw { ts_us, value, .. } = &series[0] else { panic!() };
+    assert_eq!(ts_us, &[base, base + 1]);
+    assert_eq!(value.len(), 2);
+    let SeriesData::Raw { ts_us, n, value, .. } = &series[1] else { panic!() };
+    assert_eq!(ts_us, &[base, base + 1, base + 2]);
+    assert_eq!(n, &[1, 1, 1]);
+    assert_eq!(value.iter().map(|v| v.as_f64()).collect::<Vec<_>>(), [10.0, 11.0, 12.0]);
+    s.stop().await;
+}

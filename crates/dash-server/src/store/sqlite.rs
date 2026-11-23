@@ -31,6 +31,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const DEFAULT_RUN_LIMIT: u32 = 500;
+/// How far (in µs) a colliding point is moved forward at most.
+const MAX_POINT_SHIFTS: i64 = 1000;
 const MAX_ALERTS: i64 = 500;
 
 type Q<'q> = sqlx::query::Query<'q, Sqlite, SqliteArguments<'q>>;
@@ -252,18 +254,26 @@ impl SqliteStore {
             Op::Points(points) => {
                 for p in points {
                     let (v, kind) = value_to_row(p.value);
-                    sqlx::query(
-                        "INSERT INTO points (series_id, ts_us, n, step, value, kind) VALUES (?, ?, ?, ?, ?, ?) \
-                         ON CONFLICT (series_id, ts_us, n) DO NOTHING",
-                    )
-                    .bind(p.series_id as i64)
-                    .bind(p.ts_us)
-                    .bind(p.n as i64)
-                    .bind(p.step)
-                    .bind(v)
-                    .bind(kind)
-                    .execute(&mut *c)
-                    .await?;
+                    // The engine already avoids repeats it knows of; a point
+                    // that still collides with a stored one (e.g. after a
+                    // restart) moves forward 1 µs rather than being dropped.
+                    for ts_us in p.ts_us..p.ts_us.saturating_add(MAX_POINT_SHIFTS) {
+                        let r = sqlx::query(
+                            "INSERT INTO points (series_id, ts_us, n, step, value, kind) VALUES (?, ?, ?, ?, ?, ?) \
+                             ON CONFLICT (series_id, ts_us, n) DO NOTHING",
+                        )
+                        .bind(p.series_id as i64)
+                        .bind(ts_us)
+                        .bind(p.n as i64)
+                        .bind(p.step)
+                        .bind(v)
+                        .bind(kind)
+                        .execute(&mut *c)
+                        .await?;
+                        if r.rows_affected() == 1 {
+                            break;
+                        }
+                    }
                 }
             }
             Op::Buckets(buckets) => {
@@ -1221,6 +1231,29 @@ mod tests {
         assert!(s.orphan_run_ids().await.unwrap().is_empty());
         let (_, rest) = s.events(&q(serde_json::json!({"limit": 10000}))).await.unwrap();
         assert_eq!(rest.len(), 9500);
+    }
+
+    #[tokio::test]
+    async fn colliding_points_move_forward() {
+        let (_dir, s) = store().await;
+        let p = PointRow { series_id: 1, ts_us: 5, n: 0, step: None, value: Value::Num(1.0) };
+        s.commit(vec![
+            run_op(1, "t/a", None, serde_json::json!({}), 0),
+            Op::UpsertSeries {
+                id: 1,
+                run_id: 1,
+                name: MetricName::new("x").unwrap(),
+                doc: SeriesDoc { count: 3, first: from_us(5), last: from_us(5), last_value: Value::Num(1.0) },
+            },
+            Op::Points(vec![p.clone(), p.clone()]),
+        ])
+        .await
+        .unwrap();
+        s.commit(vec![Op::Points(vec![p])]).await.unwrap();
+        let q = SeriesQuery { run: "t/a".parse().unwrap(), names: vec![MetricName::new("x").unwrap()], from: None, to: None, max_points: 1500 };
+        let (_, d) = s.series(&q).await.unwrap();
+        let SeriesData::Raw { ts_us, .. } = &d[0] else { panic!() };
+        assert_eq!(ts_us, &[5, 6, 7], "nothing dropped");
     }
 
     #[tokio::test]

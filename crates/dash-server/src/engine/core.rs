@@ -44,6 +44,27 @@ struct RunMem {
 struct SeriesMem {
     id: SeriesId,
     doc: SeriesDoc,
+    /// The `n` of the latest points and the times already used with it, so
+    /// a point that would repeat `(ts_us, n)` moves forward 1 µs instead of
+    /// being dropped.
+    used: (u64, HashSet<i64>),
+}
+
+impl SeriesMem {
+    fn new(id: SeriesId, doc: SeriesDoc) -> Self {
+        Self { id, doc, used: (u64::MAX, HashSet::new()) }
+    }
+
+    /// A free `ts_us` for a point with `n`, at or just after `ts_us`.
+    fn claim(&mut self, mut ts_us: i64, n: u64) -> i64 {
+        if self.used.0 != n {
+            self.used = (n, HashSet::new());
+        }
+        while !self.used.1.insert(ts_us) {
+            ts_us += 1;
+        }
+        ts_us
+    }
 }
 
 #[derive(Default)]
@@ -191,7 +212,7 @@ impl Core {
                 let t = us(s.doc.last);
                 run.metrics.insert(s.name.clone(), MetricWindow { last: s.doc.last_value, last_us: t, changed_us: t });
             }
-            self.series.insert((s.run_id, s.name), SeriesMem { id: s.id, doc: s.doc });
+            self.series.insert((s.run_id, s.name), SeriesMem::new(s.id, s.doc));
         }
         self.hwm = l.hwm.into_iter().collect();
         self.projects = l.projects.into_iter().map(|p| (p.id.clone(), p)).collect();
@@ -435,24 +456,25 @@ impl Core {
     #[allow(clippy::too_many_arguments)]
     fn add_point(&mut self, tx: &mut Tx, run_id: RunId, name: MetricName, ts: Timestamp, n: u64, step: Option<f64>, v: Value, now: Timestamp) {
         let key = (run_id, name.clone());
-        let sid = match self.series.get_mut(&key) {
-            Some(s) => {
-                s.doc.count += 1;
-                s.doc.first = s.doc.first.min(ts);
-                s.doc.last = s.doc.last.max(ts);
-                s.doc.last_value = v;
-                s.id
-            }
-            None => {
-                let id = self.next_series;
-                self.next_series += 1;
-                self.series.insert(key.clone(), SeriesMem { id, doc: SeriesDoc { count: 1, first: ts, last: ts, last_value: v } });
-                tx.new_series.insert(key.clone());
-                id
-            }
-        };
+        if !self.series.contains_key(&key) {
+            let id = self.next_series;
+            self.next_series += 1;
+            let doc = SeriesDoc { count: 0, first: ts, last: ts, last_value: v };
+            self.series.insert(key.clone(), SeriesMem::new(id, doc));
+            tx.new_series.insert(key.clone());
+        }
+        let s = self.series.get_mut(&key).expect("just ensured");
+        // Points of one message share `n`, and heartbeat stats reuse it: a
+        // repeated (ts, n) in a series moves forward 1 µs.
+        let ts_us = s.claim(us(ts), n);
+        let ts = from_us(ts_us);
+        s.doc.count += 1;
+        s.doc.first = s.doc.first.min(ts);
+        s.doc.last = s.doc.last.max(ts);
+        s.doc.last_value = v;
+        let sid = s.id;
         tx.dirty_series.insert(key.clone());
-        let p = PointRow { series_id: sid, ts_us: us(ts), n, step, value: v };
+        let p = PointRow { series_id: sid, ts_us, n, step, value: v };
         for w in BUCKET_WIDTHS {
             let b = BucketDelta::new(sid, w, &p);
             match tx.buckets.get_mut(&(sid, w, b.start_us)) {
