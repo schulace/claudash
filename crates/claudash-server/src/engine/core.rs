@@ -13,6 +13,7 @@ use crate::runstate::{Touch, derive, status_level};
 use crate::store::sqlite::event_level;
 use crate::store::{BUCKET_WIDTHS, BucketDelta, Loaded, Op, PointRow, SeriesId, Store, merge_patch};
 use crate::docs::ProjectDoc;
+use crate::project_map::{Claim, ProjectMap};
 use crate::projects;
 use claudash_proto::api::{
     Command, ErrorCode, EventView, MuteView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, attrs, events,
@@ -23,7 +24,7 @@ use claudash_proto::{Attrs, Duration, FieldName, MetricName, RunRef, Source};
 use jiff::Timestamp;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use tokio::sync::{mpsc, oneshot};
 
 /// Most messages folded into one transaction.
@@ -93,6 +94,7 @@ struct Tx {
     alerts: AlertOutput,
     deleted_series: HashSet<SeriesId>,
     mutes_dirty: bool,
+    project_map_dirty: bool,
     /// Runs created in this transaction that haven't had their first status event.
     created: HashSet<RunId>,
     /// Runs whose project may have changed (own attr or owner link); their
@@ -131,6 +133,8 @@ pub(super) struct Core {
     alerts: AlertEngine,
     pending_locks: LockChanges,
     projects: BTreeMap<String, ProjectDoc>,
+    /// Locations and old ids of projects (shared with queries, which resolve old ids).
+    project_map: Arc<RwLock<ProjectMap>>,
     /// Deleted runs whose rows the purge task removes.
     purge: mpsc::UnboundedSender<RunId>,
     /// Re-derive every run's project at the next flush (after loading).
@@ -153,6 +157,7 @@ impl Core {
         loaded: Loaded,
         tx: mpsc::WeakSender<Msg>,
         purge: mpsc::UnboundedSender<RunId>,
+        project_map: Arc<RwLock<ProjectMap>>,
     ) -> Core {
         let notifier = Notifier {
             http: reqwest::Client::new(),
@@ -175,6 +180,7 @@ impl Core {
             locks: LockManager::new(1),
             pending_locks: LockChanges::default(),
             projects: BTreeMap::new(),
+            project_map,
             purge,
             rederive_all: true,
             next_run: 1,
@@ -216,6 +222,7 @@ impl Core {
         }
         self.hwm = l.hwm.into_iter().collect();
         self.projects = l.projects.into_iter().map(|p| (p.id.clone(), p)).collect();
+        *self.map_mut() = l.project_map;
         self.rederive_all = true;
         self.rules = l.ingest_rules.into_iter().map(|r| (r.source.clone(), r)).collect();
         self.fields = l.fields.into_iter().map(|(s, f, d)| ((s, f), d)).collect();
@@ -679,10 +686,11 @@ impl Core {
                 tx.changes.push(Change::ViewDeleted(scope));
                 Ok(Reply::Ok)
             }
-            Command::PutProject(p) => {
+            Command::PutProject(mut p) => {
                 if p.id.trim().is_empty() {
                     return Err(err(ErrorCode::BadRequest, "project id is empty"));
                 }
+                p.id = self.canonical(&p.id);
                 let archived = self.projects.get(&p.id).is_some_and(|d| d.archived);
                 let doc = ProjectDoc { id: p.id.clone(), priority: p.priority, label: p.label, archived };
                 tx.touched_projects.insert(p.id.clone());
@@ -707,10 +715,14 @@ impl Core {
                 if id.trim().is_empty() {
                     return Err(err(ErrorCode::BadRequest, "project id is empty"));
                 }
+                let id = self.canonical(&id);
                 self.set_project_archived(tx, &id, archived);
                 Ok(Reply::Ok)
             }
             Command::DeleteProject { id } => {
+                let id = self.canonical(&id);
+                self.map_mut().forget(&id);
+                tx.project_map_dirty = true;
                 let ids: Vec<RunId> = self.runs.values().filter(|r| r.doc.project.as_deref() == Some(id.as_str())).map(|r| r.id).collect();
                 let n = ids.len() as u32;
                 self.delete_runs(tx, ids, now);
@@ -947,9 +959,27 @@ impl Core {
         if std::mem::take(&mut tx.mutes_dirty) {
             tx.ops.push(Op::PutMeta { key: "mutes".into(), doc: serde_json::to_value(self.alerts.mutes()).expect("mutes serialize") });
         }
+        if std::mem::take(&mut tx.project_map_dirty) {
+            let doc = serde_json::to_value(&*self.map()).expect("project map serializes");
+            tx.ops.push(Op::PutMeta { key: "project_map".into(), doc });
+        }
     }
 
-    /// The nearest own `attrs.project` up the owner chain, starting at `id`.
+    fn map(&self) -> RwLockReadGuard<'_, ProjectMap> {
+        self.project_map.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn map_mut(&self) -> RwLockWriteGuard<'_, ProjectMap> {
+        self.project_map.write().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The current id of a project (old ids merged into another resolve to it).
+    fn canonical(&self, id: &str) -> String {
+        self.map().canonical(id)
+    }
+
+    /// The nearest own `attrs.project` up the owner chain, starting at `id`,
+    /// as its current id.
     fn derive_project(&self, id: RunId) -> Option<String> {
         let mut seen = HashSet::new();
         let mut cur = Some(id);
@@ -959,17 +989,62 @@ impl Core {
             }
             let r = self.runs.get(&c)?;
             if let Some(p) = projects::own_project(&r.doc.attrs) {
-                return Some(p);
+                return Some(self.canonical(&p));
             }
             cur = r.owner_id;
         }
         None
     }
 
+    /// Record the location of each run whose project attrs changed. A
+    /// location that now reports another id merges its old project into the
+    /// new one. Returns whether anything merged.
+    fn claim_locations(&mut self, tx: &mut Tx, runs: &BTreeSet<RunId>) -> bool {
+        let mut merged = false;
+        for id in runs {
+            let Some(r) = self.runs.get(id) else { continue };
+            let Some(own) = projects::own_project(&r.doc.attrs) else { continue };
+            let Some(loc) = projects::attr_str(&r.doc.attrs, attrs::PROJECT_LOC) else { continue };
+            let claim = self.map_mut().claim(&loc, &own);
+            match claim {
+                Claim::Same => {}
+                Claim::New => tx.project_map_dirty = true,
+                Claim::Merged { from, to } => {
+                    tx.project_map_dirty = true;
+                    self.merge_project_settings(tx, &from, &to);
+                    let msg = format!("project {from} continues as {to} (its folder {loc} now reports {to})");
+                    let attrs = json!({"from": from, "to": to, "location": loc});
+                    self.server_event(tx, None, events::PROJECT_MOVED, msg, attrs.as_object().cloned().unwrap_or_default());
+                    merged = true;
+                }
+            }
+        }
+        merged
+    }
+
+    /// `from` was merged into `to`: its priority, label and archive state
+    /// carry over unless `to` has settings of its own.
+    fn merge_project_settings(&mut self, tx: &mut Tx, from: &str, to: &str) {
+        tx.touched_projects.insert(from.to_owned());
+        tx.touched_projects.insert(to.to_owned());
+        let Some(mut doc) = self.projects.remove(from) else { return };
+        tx.ops.push(Op::DeleteProject(from.to_owned()));
+        if !self.projects.contains_key(to) {
+            doc.id = to.to_owned();
+            tx.ops.push(Op::PutProject(doc.clone()));
+            self.projects.insert(to.to_owned(), doc);
+        }
+    }
+
     /// Re-derive projects for the runs marked in this transaction and, where
     /// one changed, for everything below it.
     fn rederive_projects(&mut self, tx: &mut Tx) {
         let mut roots = std::mem::take(&mut tx.project_roots);
+        // Only runs that sent project attrs claim locations; a reload doesn't
+        // replay claims (the stored map already has them).
+        if self.claim_locations(tx, &roots) {
+            self.rederive_all = true;
+        }
         if std::mem::take(&mut self.rederive_all) {
             roots.extend(self.runs.keys().copied());
         }
@@ -1040,12 +1115,25 @@ impl Core {
 
     /// An `audit` event on `run`, or on the system run `claudash/server`.
     fn audit_event(&mut self, tx: &mut Tx, run: Option<RunId>, msg: String, attrs: serde_json::Map<String, serde_json::Value>) {
+        self.server_event(tx, run, crate::api::AUDIT, msg, attrs);
+    }
+
+    /// An event the server records itself, on `run` or on the system run
+    /// `claudash/server`.
+    fn server_event(
+        &mut self,
+        tx: &mut Tx,
+        run: Option<RunId>,
+        name: &str,
+        msg: String,
+        attrs: serde_json::Map<String, serde_json::Value>,
+    ) {
         let now = self.clock.now();
         let run = run.filter(|r| self.runs.contains_key(r)).unwrap_or_else(|| {
             let server: claudash_proto::RunRef = "claudash/server".parse().expect("valid run ref");
             self.ensure_run(tx, &server, now, now, true)
         });
-        self.event(tx, run, now, Level::Info, Event { name: Some(crate::api::AUDIT.into()), msg: Some(msg), attrs });
+        self.event(tx, run, now, Level::Info, Event { name: Some(name.to_owned()), msg: Some(msg), attrs });
     }
 
     /// Leases the server ended (not renewed in time, or the holder run

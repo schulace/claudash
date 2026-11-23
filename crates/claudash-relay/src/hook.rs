@@ -667,8 +667,11 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     let event = s(&payload, "hook_event_name").unwrap_or(event).to_owned();
     let Some(session) = s(&payload, "session_id").map(str::to_owned) else { return Ok(()) };
     let env_owner = env.var("CLAUDASH_OWNER").and_then(|o| o.parse().ok());
-    let cache = ctx.state_dir.join("projects.json");
-    let mut project_of = |cwd: &str| project::detect_persisted(&cache, Path::new(cwd));
+    let cache = ctx.state_dir.join("projects-v2.json");
+    let project_dir = env.var("CLAUDE_PROJECT_DIR").map(PathBuf::from);
+    let mut project_of = |cwd: &str| {
+        project::for_session(Path::new(cwd), project_dir.as_deref(), &mut |d| project::detect_persisted(&cache, d))
+    };
     let link = LinkEnv::from_env(env);
     let out = with_session_state(&ctx.state_dir, &session, |st| {
         let mut out = map_hook(&event, &payload, st, env_owner.clone(), &mut project_of);
@@ -810,13 +813,14 @@ mod tests {
         let mut calls = Vec::new();
         let mut lookup = |cwd: &str| {
             calls.push(cwd.to_owned());
-            (cwd != "/tmp").then(|| Project { id: format!("h/{cwd}"), name: "w".into(), root: cwd.into() })
+            (cwd != "/tmp").then(|| Project { id: format!("h/{cwd}"), name: "w".into(), root: cwd.into(), loc: format!("pc:{cwd}") })
         };
         let start = json!({"session_id":"s","cwd":"/w","hook_event_name":"SessionStart","source":"startup"});
         let out = map_hook("SessionStart", &start, &mut st, None, &mut lookup);
         let Body::Run(meta) = &out.messages[0].body else { panic!() };
         assert_eq!(meta.attrs[keys::PROJECT], "h//w");
         assert_eq!(meta.attrs[keys::PROJECT_ROOT], "/w");
+        assert_eq!(meta.attrs[keys::PROJECT_LOC], "pc:/w");
         assert_eq!(meta.attrs[keys::CWD], "/w");
         // same cwd: nothing extra
         let pre = json!({"session_id":"s","cwd":"/w","tool_name":"Bash","tool_input":{}});
@@ -827,6 +831,7 @@ mod tests {
         let out = map_hook("PreToolUse", &pre, &mut st, None, &mut lookup);
         let Body::Run(meta) = &out.messages[0].body else { panic!("{:?}", out.messages) };
         assert!(meta.attrs[keys::PROJECT].is_null());
+        assert!(meta.attrs[keys::PROJECT_LOC].is_null());
         assert_eq!(meta.attrs[keys::CWD], "/tmp");
         assert_eq!(calls, vec!["/w", "/tmp"]);
     }

@@ -3,9 +3,21 @@
 //! A project id is the checkout's git remote `origin` URL, normalized, if
 //! it has one (`github.com/you/claudash`), so the same repo checked out in WSL,
 //! on Windows and on another machine is one project. Otherwise it's the
-//! checkout's root directory, normalized (`c:/users/you/prog/claudash`).
+//! project's [`location`]: the machine and its root directory
+//! (`my-pc:c:/users/you/prog/claudash`).
+//!
+//! Every run also reports its location. The server maps each location to
+//! one project, so when a folder's id changes (it gets a remote, or the
+//! remote is renamed), the project it had continues under the new id.
 //! The relay computes ids with these functions; the server only compares
 //! them, so producers on every OS agree.
+
+/// Where a project lives: `<host>:<normalized dir>` ([`id_from_path`]).
+/// The host is lowercased. WSL and Windows on one PC share a host name and
+/// normalize `/mnt/c/...` to `c:/...`, so the same folder gives the same location.
+pub fn location(host: &str, dir: &str) -> String {
+    format!("{}:{}", host.trim().to_lowercase(), id_from_path(dir))
+}
 
 /// Normalize a git remote URL into a project id, or `None` if it's empty.
 /// Local-path remotes (`/srv/git/x`, `file:///srv/git/x`) become path ids.
@@ -118,6 +130,14 @@ mod tests {
         assert_eq!(id_from_path("/home/Me/Proj/"), "/home/Me/Proj");
         assert_eq!(id_from_path("/"), "/");
         assert_eq!(id_from_path(r"C:\"), "c:/");
+    }
+
+    #[test]
+    fn locations() {
+        assert_eq!(location("My-PC", r"C:\Users\Me\prog\x\"), "my-pc:c:/users/me/prog/x");
+        assert_eq!(location("my-pc", "/mnt/c/Users/Me/prog/x"), location("MY-PC", r"c:\users\me\prog\x"));
+        assert_eq!(location("box", "/home/Me/x"), "box:/home/Me/x");
+        assert_eq!(name_from(&location("box", "/home/me/proj")), "proj");
     }
 
     #[test]

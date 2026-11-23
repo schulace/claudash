@@ -113,8 +113,23 @@ pub fn check_access(access: &Access, req: &Request) -> Result<(), ApiError> {
     if ok { Ok(()) } else { Err(api_error(ErrorCode::Unauthorized, "an ingest token can't do this; use the UI token")) }
 }
 
+/// `q` with old project ids (merged into another project) replaced by
+/// their current id, so old links and filters keep working.
+pub fn with_current_projects(engine: &Engine, mut q: Query) -> Query {
+    let project = match &mut q {
+        Query::Runs(f) => &mut f.project,
+        Query::Events(e) => &mut e.project,
+        _ => return q,
+    };
+    if let Some(p) = project.as_mut() {
+        *p = engine.canonical_project(p);
+    }
+    q
+}
+
 /// Answer a query: the reply and the store version it reflects.
 pub async fn run(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
+    let q = &with_current_projects(engine, q.clone());
     let store = engine.store();
     let r = match q {
         Query::Runs(f) => store.runs(f).await.map(|(v, runs)| (v, Reply::Runs { runs })),
@@ -219,6 +234,7 @@ pub struct Watch {
 /// Start a watch: subscribe, then run the query, so every commit after the
 /// reply's version reaches [`Watch::next`].
 pub async fn watch(engine: &Engine, q: Query) -> Result<(Reply, Watch), ApiError> {
+    let q = with_current_projects(engine, q);
     let rx = engine.subscribe();
     let (version, reply) = run(engine, &q).await?;
     let known = match &reply {

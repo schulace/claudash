@@ -653,6 +653,11 @@ pub mod attrs {
     pub const PROJECT_NAME: &str = "project_name";
     /// The checkout's root directory on the machine that sent it.
     pub const PROJECT_ROOT: &str = "project_root";
+    /// Where the project lives: `<host>:<normalized root>`
+    /// ([`crate::project::location`]). The server maps each location to
+    /// one project, so a folder that becomes a git repo, gets a remote, or
+    /// has its remote renamed keeps its project (its old id is merged in).
+    pub const PROJECT_LOC: &str = "project_loc";
     /// The run's working directory.
     pub const CWD: &str = "cwd";
     /// Process id of a wrapped process (relay).
@@ -701,6 +706,10 @@ pub mod events {
     /// A run or project was archived or unarchived. attrs: `{archived, by}`
     /// where `by` is `user`, `reopened` or `new_run`.
     pub const ARCHIVED: &str = "archived";
+    /// A project was merged into another, because one of its locations now
+    /// reports the other's id (on the `claudash/server` run).
+    /// attrs: `{from, to, location}`.
+    pub const PROJECT_MOVED: &str = "project_moved";
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

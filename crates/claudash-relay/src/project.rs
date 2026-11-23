@@ -1,12 +1,14 @@
 //! Project detection (design §7a): walk up from a directory to the git root
 //! by reading files (no `git` process: hooks have 50 ms), read `origin`
 //! from the repo's `config`, and turn it into a project id with
-//! [`claudash_proto::project`]. Results are cached per directory, in memory and
-//! (for hooks) in `<state>/projects.json`, keyed by the config's mtime.
+//! [`claudash_proto::project`]. Every project also carries its location
+//! (this host and its root), which the server uses to keep a project when
+//! its id changes. Results are cached per directory, in memory and (for
+//! hooks) in `<state>/projects-v2.json`, keyed by the config's mtime.
 
 use crate::spool::write_atomic;
 use claudash_proto::api::attrs;
-use claudash_proto::project::{id_from_path, id_from_remote, name_from};
+use claudash_proto::project::{id_from_path, id_from_remote, location, name_from};
 use claudash_proto::Attrs;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -21,10 +23,13 @@ pub struct Project {
     pub name: String,
     /// The checkout's root directory, as the OS gave it.
     pub root: String,
+    /// `<host>:<normalized root>`; empty for a project named explicitly.
+    #[serde(default)]
+    pub loc: String,
 }
 
 impl Project {
-    /// `project`, `project_name`, `project_root` as run attrs.
+    /// `project`, `project_name`, `project_root`, `project_loc` as run attrs.
     pub fn attrs(&self) -> Attrs {
         let mut a = Attrs::new();
         a.insert(attrs::PROJECT.into(), self.id.clone().into());
@@ -32,12 +37,15 @@ impl Project {
         if !self.root.is_empty() {
             a.insert(attrs::PROJECT_ROOT.into(), self.root.clone().into());
         }
+        if !self.loc.is_empty() {
+            a.insert(attrs::PROJECT_LOC.into(), self.loc.clone().into());
+        }
         a
     }
 
     /// A project named explicitly (watch config `project = "…"`).
     pub fn fixed(id: &str) -> Self {
-        Self { id: id.to_owned(), name: name_from(id), root: String::new() }
+        Self { id: id.to_owned(), name: name_from(id), root: String::new(), loc: String::new() }
     }
 }
 
@@ -45,7 +53,7 @@ impl Project {
 /// inherits the owner's project).
 pub fn cleared_attrs() -> Attrs {
     let mut a = Attrs::new();
-    for k in [attrs::PROJECT, attrs::PROJECT_NAME, attrs::PROJECT_ROOT] {
+    for k in [attrs::PROJECT, attrs::PROJECT_NAME, attrs::PROJECT_ROOT, attrs::PROJECT_LOC] {
         a.insert(k.into(), serde_json::Value::Null);
     }
     a
@@ -166,12 +174,39 @@ fn key_value(line: &str, key: &str) -> Option<String> {
 pub fn detect(dir: &Path) -> Option<Project> {
     let c = find_checkout(dir)?;
     let root = c.root.display().to_string();
+    let loc = location(&crate::ident::host(), &root);
     let remote = fs::read_to_string(&c.config).ok().as_deref().and_then(origin_url);
     let project = match remote.as_deref().and_then(id_from_remote) {
-        Some(id) => Project { name: name_from(&id), id, root },
-        None => Project { id: id_from_path(&root), name: name_from(&root), root },
+        Some(id) => Project { name: name_from(&id), id, root, loc },
+        None => Project { id: loc.clone(), name: name_from(&root), root, loc },
     };
     Some(project)
+}
+
+/// A directory that isn't a git checkout, as a project of its own: where a
+/// Claude Code session was started, before it's a repo. Not the home
+/// directory or a filesystem root (sessions started there aren't one project).
+pub fn plain(dir: &Path) -> Option<Project> {
+    let root = dir.display().to_string();
+    let id = id_from_path(&root);
+    let home = dirs::home_dir().map(|h| id_from_path(&h.display().to_string()));
+    if dir.parent().is_none() || id == "/" || id.ends_with(":/") || home.as_deref() == Some(id.as_str()) {
+        return None;
+    }
+    let loc = location(&crate::ident::host(), &root);
+    Some(Project { id: loc.clone(), name: name_from(&root), root, loc })
+}
+
+/// A Claude Code session's project: the checkout of its `cwd`, else the
+/// checkout of the folder it was started in (`CLAUDE_PROJECT_DIR`), else
+/// that folder itself ([`plain`]). So a session in a folder that later
+/// becomes a repo reports the same location before and after.
+pub fn for_session(
+    cwd: &Path,
+    project_dir: Option<&Path>,
+    detect: &mut dyn FnMut(&Path) -> Option<Project>,
+) -> Option<Project> {
+    detect(cwd).or_else(|| project_dir.and_then(&mut *detect)).or_else(|| plain(project_dir.unwrap_or(cwd)))
 }
 
 static MEMO: LazyLock<Mutex<HashMap<PathBuf, Option<Project>>>> = LazyLock::new(Default::default);
@@ -295,8 +330,10 @@ mod tests {
         let local = d.path().join("Local-Only");
         repo(&local, "[core]\n\tbare = false\n");
         let p = detect(&local).unwrap();
-        assert_eq!(p.id, id_from_path(&local.display().to_string()));
+        assert_eq!(p.id, location(&crate::ident::host(), &local.display().to_string()));
+        assert_eq!(p.loc, p.id, "no remote: the location is the id");
         assert_eq!(p.name, "Local-Only");
+        assert_eq!(detect(&https).unwrap().loc, location(&crate::ident::host(), &https.display().to_string()));
 
         let outside = tempfile::tempdir().unwrap();
         assert_eq!(detect(outside.path()), None);
@@ -347,6 +384,34 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         assert_eq!(detect_persisted(&cache, outside.path()), None);
         assert_eq!(detect_persisted(&cache, outside.path()), None);
+    }
+
+    #[test]
+    fn sessions_outside_git_use_their_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("new-idea");
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        let mut det = |p: &Path| detect(p);
+        let before = for_session(&folder.join("sub"), Some(&folder), &mut det).unwrap();
+        assert_eq!(before.root, folder.display().to_string(), "the folder the session started in");
+        assert_eq!(before.id, before.loc);
+        // git init + a remote: a new id at the same location (the server merges them)
+        repo(&folder, "[remote \"origin\"]\n\turl = git@github.com:me/new-idea.git\n");
+        let after = for_session(&folder.join("sub"), Some(&folder), &mut det).unwrap();
+        assert_eq!(after.id, "github.com/me/new-idea");
+        assert_eq!(after.loc, before.loc);
+        assert_eq!(for_session(&folder.join("sub"), None, &mut det).unwrap().id, "github.com/me/new-idea");
+        // without git and without a project dir: the cwd
+        let other = d.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        assert_eq!(for_session(&other, None, &mut det).unwrap().root, other.display().to_string());
+        // never the home directory or a root
+        if let Some(home) = dirs::home_dir()
+            && find_checkout(&home).is_none()
+        {
+            assert_eq!(plain(&home), None);
+        }
+        assert_eq!(plain(Path::new("/")), None);
     }
 
     #[test]

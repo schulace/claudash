@@ -715,6 +715,63 @@ async fn projects_inherit_filter_count_and_persist() {
 }
 
 #[tokio::test]
+async fn a_project_continues_when_its_folder_gets_git_and_a_renamed_remote() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    let loc = "pc:c:/users/me/prog/idea";
+    let (origin, renamed) = ("github.com/me/idea", "github.com/me/better-idea");
+    let session = |run: &str, project: &str| {
+        line(json!({"kind": "run", "run": run, "level": "info",
+            "attrs": {"project": project, "project_name": "idea", "project_root": "C:/Users/me/prog/idea", "project_loc": loc}}))
+    };
+
+    // Before git: the location is the project. The user pins it.
+    c.ingest(&session("claude-code/s1", loc)).await;
+    c.ingest(&line(json!({"kind": "state", "run": "bench/b", "level": "info", "owner": "claude-code/s1", "state": "running"}))).await;
+    c.rpc(json!({"command": {"cmd": "put_project", "id": loc, "priority": "pinned"}})).await;
+    assert_eq!(project_of(&c.runs(json!({})).await, "bench/b").as_deref(), Some(loc));
+
+    // git init + remote: a new session there reports the origin. Same project, new id.
+    c.ingest(&session("claude-code/s2", origin)).await;
+    let runs = c.runs(json!({})).await;
+    for r in ["claude-code/s1", "bench/b", "claude-code/s2"] {
+        assert_eq!(project_of(&runs, r).as_deref(), Some(origin), "{r}");
+    }
+    let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
+    let ids: Vec<&str> = projects.iter().filter(|p| p.id != "claudash/server").map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, [origin], "the folder's project is gone, not a second one");
+    assert_eq!((projects[0].runs, projects[0].priority), (3, claudash_proto::api::ProjectPriority::Pinned), "settings moved");
+    // Old links still work.
+    assert_eq!(c.runs(json!({"project": loc})).await.len(), 3);
+    let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "name": "project_moved", "limit": 5}})).await else { panic!() };
+    assert_eq!(events[0].event.attrs["to"], origin);
+
+    // The remote is renamed: the project follows again, and the old origin resolves.
+    c.ingest(&session("claude-code/s2", renamed)).await;
+    assert_eq!(c.runs(json!({"project": renamed})).await.len(), 3);
+    assert_eq!(c.runs(json!({"project": origin})).await.len(), 3);
+    // A checkout elsewhere still on the old remote joins the same project.
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/laptop", "level": "info",
+        "attrs": {"project": origin, "project_loc": "laptop:/home/me/idea"}}))).await;
+    assert_eq!(project_of(&c.runs(json!({})).await, "claude-code/laptop").as_deref(), Some(renamed));
+    s.stop().await;
+
+    // Restart: the map is stored.
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    assert_eq!(c.runs(json!({"project": loc})).await.len(), 4);
+    c.ingest(&session("claude-code/s3", origin)).await;
+    assert_eq!(project_of(&c.runs(json!({})).await, "claude-code/s3").as_deref(), Some(renamed), "an old id after restart");
+    // Deleting the project forgets its locations: the folder starts afresh.
+    let Reply::Deleted { runs } = c.rpc(json!({"command": {"cmd": "delete_project", "id": origin}})).await else { panic!() };
+    assert_eq!(runs, 5);
+    c.ingest(&session("claude-code/s4", loc)).await;
+    assert_eq!(project_of(&c.runs(json!({})).await, "claude-code/s4").as_deref(), Some(loc));
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn hidden_projects_are_quiet() {
     let dir = tempfile::tempdir().unwrap();
     let (hook, mut hooks) = webhook_sink().await;

@@ -15,6 +15,7 @@ use crate::alerts::rules::Rule;
 use crate::clock::Clock;
 use crate::config::ChannelConfig;
 use crate::glob::Glob;
+use crate::project_map::ProjectMap;
 use crate::runstate::Defaults;
 use crate::store::Store;
 use claudash_proto::api::{
@@ -155,6 +156,8 @@ pub struct Engine {
     cfg: EngineConfig,
     /// The alert rules in effect, for `Query::AlertRules`.
     rules: RwLock<Vec<AlertRuleView>>,
+    /// Written by the writer task; read to resolve old project ids in queries.
+    project_map: Arc<RwLock<ProjectMap>>,
 }
 
 const QUEUE: usize = 1024;
@@ -173,15 +176,16 @@ impl Engine {
         let (tx, rx) = mpsc::channel(QUEUE);
         let (bus, _) = broadcast::channel(BUS);
         let (purge, purge_rx) = mpsc::unbounded_channel();
+        let project_map = Arc::new(RwLock::new(ProjectMap::default()));
         // Leftovers of runs deleted before a restart.
         for id in store.orphan_run_ids().await.unwrap_or_default() {
             let _ = purge.send(id);
         }
         tokio::spawn(purge_task(store.clone(), purge_rx));
-        let core = core::Core::new(store.clone(), clock.clone(), cfg.clone(), loaded, tx.downgrade(), purge);
+        let core = core::Core::new(store.clone(), clock.clone(), cfg.clone(), loaded, tx.downgrade(), purge, project_map.clone());
         tokio::spawn(core::run(core, rx, bus.clone(), cfg.tick));
         let rules = RwLock::new(cfg.rule_views(&cfg.rules));
-        let engine = Arc::new(Engine { store, tx, bus, clock, info, cfg, rules });
+        let engine = Arc::new(Engine { store, tx, bus, clock, info, cfg, rules, project_map });
         // Persist config-declared resources and settle states once.
         engine.tick().await;
         Ok(engine)
@@ -197,6 +201,11 @@ impl Engine {
 
     pub fn info(&self) -> &ServerInfo {
         &self.info
+    }
+
+    /// The current id of a project (an old id merged into another resolves to it).
+    pub fn canonical_project(&self, id: &str) -> String {
+        self.project_map.read().unwrap_or_else(|e| e.into_inner()).canonical(id)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Arc<Commit>> {

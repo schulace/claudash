@@ -170,6 +170,7 @@ pub struct Loaded {
     pub alerts: Vec<AlertDoc>,
     pub mutes: Vec<MuteDoc>,
     pub projects: Vec<crate::docs::ProjectDoc>,
+    pub project_map: crate::project_map::ProjectMap,
     pub max_event_id: u64,
     pub max_alert_id: u64,
     pub max_lease_id: u64,

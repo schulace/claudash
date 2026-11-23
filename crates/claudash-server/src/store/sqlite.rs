@@ -600,6 +600,10 @@ impl Store for SqliteStore {
             Some(v) => serde_json::from_value::<Vec<MuteDoc>>(v)?,
             None => vec![],
         };
+        l.project_map = match get_meta(&mut tx, "project_map").await? {
+            Some(v) => serde_json::from_value(v)?,
+            None => Default::default(),
+        };
         for (table, slot) in [("events", &mut l.max_event_id), ("alerts", &mut l.max_alert_id), ("leases", &mut l.max_lease_id)] {
             let (m,): (i64,) = sqlx::query_as(&format!("SELECT COALESCE(MAX(id), 0) FROM {table}")).fetch_one(&mut *tx).await?;
             *slot = m as u64;

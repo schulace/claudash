@@ -349,11 +349,13 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
             Some(d) => d.clone(),
             None => std::env::current_dir()?,
         };
-        match project::detect(&dir) {
-            Some(p) => println!("id:   {}
-name: {}
-root: {}", p.id, p.name, p.root),
-            None => println!("no project: {} is not inside a git checkout", dir.display()),
+        let (found, how) = match project::detect(&dir) {
+            Some(p) => (Some(p), "a git checkout"),
+            None => (project::plain(&dir), "not a git checkout: a Claude Code session started here uses the folder"),
+        };
+        match found {
+            Some(p) => println!("id:       {}\nname:     {}\nroot:     {}\nlocation: {}\n({how})", p.id, p.name, p.root, p.loc),
+            None => println!("no project: {} is not a git checkout, and is a home or root folder", dir.display()),
         }
         return Ok(0);
     }
