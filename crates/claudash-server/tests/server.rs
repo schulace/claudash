@@ -715,6 +715,124 @@ async fn projects_inherit_filter_count_and_persist() {
 }
 
 #[tokio::test]
+async fn renewing_a_lease_keeps_a_lock_only_holder_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    // What `relay acquire` sends, then a renewal every minute (adfucker's with_gpu_lock).
+    c.ingest(&line(json!({"kind": "run", "run": "brandmask/job", "level": "info", "attrs": {"cwd": "c:/x"}}))).await;
+    let Reply::Lease(l) = c
+        .rpc(json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": "brandmask/job", "ttl": "5m"}}))
+        .await
+    else {
+        panic!()
+    };
+    for _ in 0..10 {
+        clock.advance(Duration::from_secs(60));
+        c.rpc(json!({"command": {"cmd": "renew", "lease": l.id}})).await;
+        s.engine.tick().await;
+    }
+    let runs = c.runs(json!({})).await;
+    let r = runs.iter().find(|r| r.run.to_string() == "brandmask/job").unwrap();
+    assert_eq!(r.status, RunStatus::Running, "renewals are signs of life");
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn archiving_resolves_alerts_records_when_and_titles_are_editable() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let open = || async {
+        let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+        alerts.into_iter().filter(|a| a.run.to_string() == "claude-code/s1").count()
+    };
+    let summary = || async {
+        let runs = c.runs(json!({"archived": "include"})).await;
+        runs.into_iter().find(|r| r.run.to_string() == "claude-code/s1").unwrap()
+    };
+    // An agent waits for its user: an alert opens.
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "title": "wyd rn"}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "claude-code/s1", "level": "warn", "state": "needs_input"}))).await;
+    clock.advance(Duration::from_secs(40));
+    s.engine.tick().await;
+    assert_eq!(open().await, 1);
+
+    // Archive it: the alert resolves, and the time is kept.
+    clock.advance(Duration::from_secs(5));
+    c.rpc(json!({"command": {"cmd": "archive_run", "run": "claude-code/s1", "archived": true}})).await;
+    assert_eq!(open().await, 0, "archived runs have no open alerts");
+    let r = summary().await;
+    assert_eq!(r.archived_at.map(|t| t.to_string()).as_deref(), Some("2026-11-23T10:00:45Z"));
+    clock.advance(Duration::from_secs(60));
+    s.engine.tick().await;
+    assert_eq!(open().await, 0, "and none open while it stays archived");
+    // Unarchive: re-checked, still waiting, so it alerts again.
+    c.rpc(json!({"command": {"cmd": "archive_run", "run": "claude-code/s1", "archived": false}})).await;
+    clock.advance(Duration::from_secs(40));
+    s.engine.tick().await;
+    assert_eq!(open().await, 1);
+    assert_eq!(summary().await.archived_at, None);
+
+    // Rename: the user's title wins over the producer's, even a later one.
+    c.rpc(json!({"command": {"cmd": "set_run_title", "run": "claude-code/s1", "title": "  Build   claudash "}})).await;
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "title": "from describe"}))).await;
+    let r = summary().await;
+    assert_eq!((r.title.as_deref(), r.title_by_user), (Some("Build claudash"), true));
+    // Clearing it brings back the producer's latest.
+    c.rpc(json!({"command": {"cmd": "set_run_title", "run": "claude-code/s1", "title": null}})).await;
+    let r = summary().await;
+    assert_eq!((r.title.as_deref(), r.title_by_user), (Some("from describe"), false));
+    let (status, _) = c.rpc_raw(json!({"command": {"cmd": "set_run_title", "run": "claude-code/s1", "title": "x".repeat(201)}})).await;
+    assert_eq!(status, 400);
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn waiting_in_the_queue_keeps_the_holder_alive() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    cfg.runs.queued_keepalive = claudash_proto::Duration::from_millis(20);
+    cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let acquire = |holder: &str, wait: &str| {
+        json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": holder, "ttl": "5m", "wait": wait}})
+    };
+    let Reply::Lease(a) = c.rpc(acquire("train/a", "0s")).await else { panic!() };
+    // As `relay acquire` does: describe the holder, then ask.
+    c.ingest(&line(json!({"kind": "run", "run": "brandmask/b", "level": "info", "attrs": {"cwd": "c:/x"}}))).await;
+    // b waits on its connection while a trains for 8 (manual-clock) minutes.
+    let waiter = {
+        let c = Client::new(&s);
+        let req = acquire("brandmask/b", "30s");
+        tokio::spawn(async move { c.rpc(req).await })
+    };
+    for _ in 0..16 {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        clock.advance(Duration::from_secs(30));
+        c.rpc(json!({"command": {"cmd": "renew", "lease": a.id}})).await;
+        s.engine.tick().await;
+    }
+    let runs = c.runs(json!({})).await;
+    let b = runs.iter().find(|r| r.run.to_string() == "brandmask/b").unwrap();
+    assert_eq!(b.status, RunStatus::Running, "waiting on its connection: alive");
+    c.rpc(json!({"command": {"cmd": "release", "lease": a.id}})).await;
+    let Reply::Lease(got) = waiter.await.unwrap() else { panic!() };
+    assert!(matches!(got.state, LeaseState::Granted { .. }), "{got:?}");
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn a_job_with_a_busy_step_is_not_silent() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));

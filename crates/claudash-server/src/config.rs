@@ -85,11 +85,19 @@ pub struct RunsConfig {
     pub expect: Duration,
     /// How often the state machine, lease expiry and alerts are re-checked.
     pub tick: Duration,
+    /// How often a waiting `acquire` renews its queued request, which keeps
+    /// the waiting holder from going `lost`.
+    pub queued_keepalive: Duration,
 }
 
 impl Default for RunsConfig {
     fn default() -> Self {
-        Self { silent_after: Duration::from_secs(300), expect: Duration::from_secs(120), tick: Duration::from_secs(1) }
+        Self {
+            silent_after: Duration::from_secs(300),
+            expect: Duration::from_secs(120),
+            tick: Duration::from_secs(1),
+            queued_keepalive: Duration::from_secs(30),
+        }
     }
 }
 

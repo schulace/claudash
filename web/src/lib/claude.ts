@@ -46,11 +46,18 @@ export function safeClaudeAppUrl(v: JsonValue | undefined): string | null {
 
 export type OpenKind = "web" | "app";
 
-/** The "open" buttons for a session, best first: claude.ai, then the desktop app. */
-export function openLinks(l: ClaudeLink): { kind: OpenKind; href: string }[] {
+/**
+ * The "open" buttons for a session, best first: claude.ai, then the desktop
+ * app. The app link only works on the session's own machine, so it's offered
+ * only when this browser is known to be there (`onSessionMachine`).
+ */
+export function openLinks(
+  l: ClaudeLink,
+  onSessionMachine: boolean,
+): { kind: OpenKind; href: string }[] {
   const all: { kind: OpenKind; href: string | null }[] = [
     { kind: "web", href: l.url },
-    { kind: "app", href: l.appUrl },
+    { kind: "app", href: onSessionMachine ? l.appUrl : null },
   ];
   return all.flatMap(({ kind, href }) => (href ? [{ kind, href }] : []));
 }

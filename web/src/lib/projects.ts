@@ -137,18 +137,22 @@ export function priorityLookup(
 }
 
 /**
- * "Needs you": the right states, recent errors / lost only, sorted by
- * project priority, then by how long each has waited (oldest first).
- * Hidden projects are left out unless `includeHidden`.
+ * "Needs you": runs in a state that wants a person (recent errors / lost
+ * only) or with an open, unacknowledged alert (`alerted`, by run ref);
+ * never archived ones. Sorted by project priority, then by how long each
+ * has waited (oldest first). Hidden projects are left out unless
+ * `includeHidden`. The nav badge and the overview count both come from
+ * this, so they agree.
  */
 export function needsYouSorted(
   runs: readonly RunSummary[],
   prio: PriorityOf,
   now = Date.now(),
   includeHidden = false,
+  alerted: ReadonlySet<string> = new Set(),
 ): RunSummary[] {
   return runs
-    .filter((r) => wantsYou(r, now) && !r.archived)
+    .filter((r) => (wantsYou(r, now) || alerted.has(r.run)) && !r.archived)
     .filter((r) => includeHidden || prio(r.project) !== "hidden")
     .sort(
       (a, b) =>

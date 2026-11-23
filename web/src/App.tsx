@@ -1,5 +1,6 @@
 import { NavLink, Route, Routes } from "react-router-dom";
-import { useClient, useConnState, useWatch } from "./api/hooks";
+import { useClient, useConnState } from "./api/hooks";
+import { useNeedsYou } from "./api/needs";
 import { THEME_ICON, nextTheme, setTheme, useThemeChoice } from "./lib/theme";
 import { Overview } from "./pages/Overview";
 import { RunPage } from "./pages/Run";
@@ -8,6 +9,7 @@ import { ResourcesPage } from "./pages/Resources";
 import { AlertsPage } from "./pages/Alerts";
 import { SettingsPage } from "./pages/Settings";
 import { LogsPage } from "./pages/Logs";
+import { ArchivedPage } from "./pages/Archived";
 import { Login } from "./pages/Login";
 import { Notifier } from "./components/Notifier";
 import { Empty } from "./components/bits";
@@ -60,14 +62,13 @@ function ThemeButton() {
   );
 }
 
-function AlertCount() {
-  const w = useWatch({ q: "alerts", open_only: true });
-  const n = (w.data?.alerts ?? []).filter(
-    (a) => a.state === "firing" && !a.acked,
-  ).length;
+/** How many runs need you: the same list as the overview's "Needs you". */
+function NeedsYouCount() {
+  const n = useNeedsYou().runs.length;
   if (!n) return null;
   return (
     <span
+      title={`${n} ${n === 1 ? "run needs" : "runs need"} you`}
       className="ml-1 rounded-full px-1.5 text-[11px] font-semibold"
       style={{ background: "rgb(var(--ctp-red))", color: "rgb(var(--on-red))" }}
     >
@@ -98,7 +99,7 @@ function Nav() {
           </NavLink>
           <NavLink to="/alerts" className={linkCls}>
             Alerts
-            <AlertCount />
+            <NeedsYouCount />
           </NavLink>
           <NavLink to="/settings" className={linkCls}>
             Settings
@@ -130,6 +131,7 @@ export function App() {
           <Route path="/resources" element={<ResourcesPage />} />
           <Route path="/alerts" element={<AlertsPage />} />
           <Route path="/logs" element={<LogsPage />} />
+          <Route path="/archived" element={<ArchivedPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Empty>Page not found.</Empty>} />
         </Routes>

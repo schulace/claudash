@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { JsonValue } from "../gen/serde_json/JsonValue";
+import { runHost, sameHost, useThisDevice } from "../lib/device";
 import {
   claudeLink,
   openLinks,
@@ -103,9 +104,10 @@ export function ClaudeActions({
   attrs: { [k: string]: JsonValue };
   compact?: boolean;
 }) {
+  const device = useThisDevice();
   const l = claudeLink(run, attrs);
   if (!l) return null;
-  const links = openLinks(l);
+  const links = openLinks(l, sameHost(device, runHost(attrs)));
   if (links.length > 0) return <OpenButtons links={links} />;
   const desktop = l.surface === "desktop";
   if (compact) return l.resume ? <CopyResume cmd={l.resume} /> : null;

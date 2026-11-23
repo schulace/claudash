@@ -40,6 +40,7 @@ export const COMMAND_REPLY = {
   delete_run: "ok",
   put_project: "ok",
   archive_run: "ok",
+  set_run_title: "ok",
   archive_project: "ok",
   delete_project: "deleted",
 } as const satisfies Record<CommandKind, ReplyKind>;

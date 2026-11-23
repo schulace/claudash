@@ -111,6 +111,8 @@ mod tests {
             heartbeat_seen: false,
             implicit: false,
             lease_only: false,
+            archived_at: None,
+            user_title: None,
             other_owners: vec![],
             project: None,
             archived_self: false,

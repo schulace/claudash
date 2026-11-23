@@ -355,8 +355,21 @@ async fn acquire_and_wait(engine: &Engine, cmd: Command, wait: std::time::Durati
     let id = lease.id;
     let mut last = lease.clone();
     let deadline = tokio::time::Instant::now() + wait;
+    // The caller is waiting on this connection, so its holder run is alive:
+    // renew the queued request now and then (that touches the holder), or a
+    // long wait in the queue would make the holder `lost` and cancel it. If
+    // the caller goes away, this future is dropped and the renewals stop.
+    let mut alive = tokio::time::interval(engine.queued_keepalive().as_std().max(std::time::Duration::from_millis(10)));
+    alive.tick().await;
     loop {
-        match tokio::time::timeout_at(deadline, rx.recv()).await {
+        let next = tokio::select! {
+            r = tokio::time::timeout_at(deadline, rx.recv()) => r,
+            _ = alive.tick() => {
+                let _ = engine.command(Command::Renew { lease: id }).await;
+                continue;
+            }
+        };
+        match next {
             // The wait ran out: the lease as it is, still queued.
             Err(_) => return Ok(Reply::Lease(last)),
             Ok(Ok(commit)) => {
@@ -481,6 +494,8 @@ mod tests {
             latest: Default::default(),
             project: None,
             archived: false,
+            archived_at: None,
+            title_by_user: false,
         }
     }
 

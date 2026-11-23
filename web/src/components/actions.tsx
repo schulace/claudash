@@ -43,6 +43,98 @@ export function ArchiveRunButton({
   );
 }
 
+/** Longest title the server accepts (`MAX_USER_TITLE`). */
+export const MAX_TITLE = 200;
+
+/** The title as the rename box starts out: the run's title, or blank. */
+export function renameDraft(r: Pick<RunSummary, "title">): string {
+  return r.title ?? "";
+}
+
+/** What saving the rename box sends: `null` (back to the producer's) when blank. */
+export function renameValue(draft: string): string | null {
+  const t = draft.trim().replace(/\s+/g, " ");
+  return t === "" ? null : t;
+}
+
+/**
+ * The run's title as a heading, with "rename": your own title wins over the
+ * agent's or producer's, and "reset" goes back to theirs.
+ */
+export function RunTitle({
+  r,
+  className = "",
+}: {
+  r: Pick<RunSummary, "run" | "title" | "title_by_user">;
+  className?: string;
+}) {
+  const cmd = useCommand();
+  const [draft, setDraft] = useState<string | null>(null);
+  const save = (title: string | null) =>
+    void cmd
+      .run({ cmd: "set_run_title", run: r.run, title })
+      .then(() => setDraft(null));
+  if (draft !== null)
+    return (
+      <form
+        className={`flex min-w-0 flex-1 items-center gap-2 ${className}`}
+        onSubmit={(e) => {
+          e.preventDefault();
+          save(renameValue(draft));
+        }}
+      >
+        <input
+          autoFocus
+          className="field min-w-0 flex-1 text-lg font-semibold"
+          value={draft}
+          maxLength={MAX_TITLE}
+          placeholder={r.run}
+          aria-label="run title"
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setDraft(null)}
+        />
+        <button className="btn px-2 text-xs" disabled={cmd.pending}>
+          save
+        </button>
+        <button
+          type="button"
+          className="btn px-2 text-xs"
+          onClick={() => setDraft(null)}
+        >
+          cancel
+        </button>
+        <ErrorNote error={cmd.error} />
+      </form>
+    );
+  return (
+    <div className={`flex min-w-0 flex-1 items-center gap-2 ${className}`}>
+      <h1
+        className="m-0 min-w-0 truncate text-lg font-semibold"
+        title={r.title ? `${r.title}\n${r.run}` : r.run}
+      >
+        {r.title ?? r.run}
+      </h1>
+      <button
+        className="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text"
+        title="give it your own title (wins over the agent's)"
+        onClick={() => setDraft(renameDraft(r))}
+      >
+        rename
+      </button>
+      {r.title_by_user && (
+        <button
+          className="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text"
+          disabled={cmd.pending}
+          title="drop your title and show the agent's or producer's again"
+          onClick={() => save(null)}
+        >
+          reset
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Text for the delete confirmation. */
 export function deleteProjectPrompt(
   p: Pick<ProjectInfo, "name" | "id" | "runs">,

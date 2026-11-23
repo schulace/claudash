@@ -270,6 +270,10 @@ pub enum Command {
     /// queries, data kept. An explicit `state` message that reopens it also
     /// unarchives it. → [`Reply::Ok`].
     ArchiveRun { run: RunRef, archived: bool },
+    /// Give a run your own title (the UI's rename), or `null` to go back to the
+    /// producer's. Yours wins over later `relay describe` or prompt titles.
+    /// → [`Reply::Ok`].
+    SetRunTitle { run: RunRef, title: Option<String> },
     /// Archive or unarchive a project: all its runs are treated as
     /// archived. A new run arriving in it unarchives the project.
     /// → [`Reply::Ok`].
@@ -478,7 +482,10 @@ impl From<ReportedState> for RunStatus {
 pub struct RunSummary {
     pub id: RunId,
     pub run: RunRef,
+    /// The user's title if they set one, else the producer's.
     pub title: Option<String>,
+    /// `title` is the user's own (set in the UI); clearing it brings back the producer's.
+    pub title_by_user: bool,
     /// Parent run (the first owner seen).
     pub owner: Option<RunRef>,
     /// Project id: the run's own `attrs.project`, else inherited from the
@@ -486,6 +493,8 @@ pub struct RunSummary {
     pub project: Option<String>,
     /// Archived itself, or its project is archived.
     pub archived: bool,
+    /// When it was archived (for "recently archived"); `None` if it isn't.
+    pub archived_at: Option<Timestamp>,
     pub status: RunStatus,
     pub status_since: Timestamp,
     pub reason: Option<String>,
@@ -763,6 +772,9 @@ pub struct ServerInfo {
     pub protocol: u16,
     pub instance_id: String,
     pub started: Timestamp,
+    /// The server machine's host name. A browser that reaches the server on
+    /// loopback is on this machine (for desktop-app links).
+    pub host: Option<String>,
 }
 
 #[cfg(test)]

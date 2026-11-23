@@ -16,7 +16,11 @@ import { claudeLink } from "../lib/claude";
 import { runGoal } from "../lib/attrs";
 import { ClaudeActions, SurfaceBadge } from "../components/ClaudeLink";
 import { isResourceSeries, resourceReadouts } from "../lib/resources";
-import { ArchiveRunButton, ArchivedBadge } from "../components/actions";
+import {
+  ArchiveRunButton,
+  ArchivedBadge,
+  RunTitle,
+} from "../components/actions";
 import { useCommand, useWatch } from "../api/hooks";
 import { useNow, useProgress, useResolvedView, useViews } from "../lib/hooks";
 import { findView, seriesViewOf, type ResolvedView } from "../lib/views";
@@ -126,12 +130,7 @@ function Header({ d }: { d: RunDetail }) {
       )}
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge status={r.status} />
-        <h1
-          className="m-0 min-w-0 flex-1 truncate text-lg font-semibold"
-          title={r.title ? `${r.title}\n${r.run}` : r.run}
-        >
-          {r.title ?? r.run}
-        </h1>
+        <RunTitle r={r} />
         {r.archived && <ArchivedBadge />}
         {claude && <SurfaceBadge l={claude} />}
       </div>

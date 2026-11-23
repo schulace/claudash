@@ -1,5 +1,18 @@
 import { useState } from "react";
-import { useCall, useClient, useCommand, useConnState } from "../api/hooks";
+import {
+  useCall,
+  useClient,
+  useCommand,
+  useConnState,
+  useWatch,
+} from "../api/hooks";
+import {
+  runHost,
+  setThisDevice,
+  useSavedDevice,
+  useServerHost,
+  useThisDevice,
+} from "../lib/device";
 import { setTheme, useThemeChoice, type ThemeChoice } from "../lib/theme";
 import { formatDateTime, parseTs } from "../lib/time";
 import { notifyEnabled, setNotifyEnabled } from "../components/Notifier";
@@ -48,6 +61,54 @@ function ThemeCard() {
           </button>
         ))}
       </div>
+    </Card>
+  );
+}
+
+/** Machines seen in runs (`host` or project location), plus the server's. */
+export function knownHosts(
+  hosts: readonly (string | null)[],
+  serverHost: string | null,
+): string[] {
+  const seen = new Map<string, string>();
+  for (const h of [serverHost, ...hosts])
+    if (h && !seen.has(h.toLowerCase())) seen.set(h.toLowerCase(), h);
+  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+}
+
+function DeviceCard() {
+  const saved = useSavedDevice();
+  const serverHost = useServerHost();
+  const current = useThisDevice();
+  const runs = useWatch({ q: "runs", active: true });
+  const hosts = knownHosts(
+    (runs.data?.runs ?? []).map((r) => runHost(r.attrs)),
+    serverHost,
+  );
+  return (
+    <Card>
+      <div className="mb-1 font-semibold">This device</div>
+      <div className="mb-2 text-xs text-muted">
+        "Open in Claude app" only works on the machine running the session, so
+        it's shown only for sessions on this one. Now:{" "}
+        <b>{current ?? "unknown"}</b>
+        {saved === null && " (worked out)"}.
+      </div>
+      <select
+        className="field text-sm"
+        value={saved ?? ""}
+        onChange={(e) => setThisDevice(e.target.value || null)}
+        aria-label="this device"
+      >
+        <option value="">
+          Automatic (the server's machine when opened via localhost)
+        </option>
+        {hosts.map((h) => (
+          <option key={h} value={h}>
+            {h}
+          </option>
+        ))}
+      </select>
     </Card>
   );
 }
@@ -198,6 +259,7 @@ export function SettingsPage() {
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <ThemeCard />
         <NotifyCard />
+        <DeviceCard />
         <ServerCard />
         <AttrIndexCard />
       </div>

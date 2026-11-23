@@ -5,7 +5,15 @@ import type { RunStatus } from "./RunStatus";
 import type { Value } from "./Value";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type RunSummary = { id: number, run: RunRef, title: string | null, 
+export type RunSummary = { id: number, run: RunRef, 
+/**
+ * The user's title if they set one, else the producer's.
+ */
+title: string | null, 
+/**
+ * `title` is the user's own (set in the UI); clearing it brings back the producer's.
+ */
+title_by_user: boolean, 
 /**
  * Parent run (the first owner seen).
  */
@@ -18,7 +26,11 @@ project: string | null,
 /**
  * Archived itself, or its project is archived.
  */
-archived: boolean, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 
+archived: boolean, 
+/**
+ * When it was archived (for "recently archived"); `None` if it isn't.
+ */
+archived_at: string | null, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 
 /**
  * The run's message counter so far.
  */

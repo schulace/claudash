@@ -95,6 +95,8 @@ pub struct EngineConfig {
     /// Interval of the state/lease/alert re-check. Zero: no automatic tick
     /// (tests call [`Engine::tick`]).
     pub tick: Duration,
+    /// See `RunsConfig::queued_keepalive`.
+    pub queued_keepalive: Duration,
 }
 
 impl EngineConfig {
@@ -122,6 +124,7 @@ impl Default for EngineConfig {
             public_url: None,
             retry_delay: Duration::from_secs(1),
             tick: Duration::from_secs(1),
+            queued_keepalive: Duration::from_secs(30),
         }
     }
 }
@@ -172,6 +175,7 @@ impl Engine {
             protocol: PROTOCOL_VERSION,
             instance_id: loaded.instance_id.clone(),
             started: clock.now(),
+            host: crate::hostname(),
         };
         let (tx, rx) = mpsc::channel(QUEUE);
         let (bus, _) = broadcast::channel(BUS);
@@ -201,6 +205,11 @@ impl Engine {
 
     pub fn info(&self) -> &ServerInfo {
         &self.info
+    }
+
+    /// How often a waiting `acquire` renews its queued request.
+    pub fn queued_keepalive(&self) -> Duration {
+        self.cfg.queued_keepalive
     }
 
     /// The current id of a project (an old id merged into another resolves to it).

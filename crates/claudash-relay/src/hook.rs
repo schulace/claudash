@@ -602,6 +602,8 @@ pub fn link_update(p: &Value, st: &mut SessionState, link: &LinkEnv, env_owner: 
     let mut want = Attrs::new();
     want.insert(keys::CLAUDE_URL.into(), link.url().map_or(Value::Null, Value::from));
     want.insert(keys::CLAUDE_APP_URL.into(), link.app_url().map_or(Value::Null, Value::from));
+    // Which machine the session is on: the app link only opens there.
+    want.insert("host".into(), ident::host().into());
     if let Some(sfc) = link.surface() {
         want.insert(keys::CLAUDE_SURFACE.into(), sfc.into());
     }
@@ -875,8 +877,9 @@ mod tests {
         assert!(!a.contains_key(keys::CLAUDE_URL));
         let mut st = SessionState::default();
         let a = links(link_update(&json!({"session_id":"c"}), &mut st, &LinkEnv::default(), None)).unwrap();
-        assert_eq!(a.len(), 1, "only the resume command: {a:?}");
+        assert_eq!(a.len(), 2, "only the resume command and the host: {a:?}");
         assert_eq!(a[keys::CLAUDE_RESUME], "claude --resume c");
+        assert_eq!(a["host"], ident::host(), "the app link only opens on this machine");
         // a malformed id never makes a URL
         assert_eq!(link_env(&[("CLAUDE_CODE_BRIDGE_SESSION_ID", "x/../evil")]).url(), None);
     }

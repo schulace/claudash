@@ -97,20 +97,25 @@ test("openLinks: claude.ai first, then the app; both when both exist", () => {
     claude_app_url: APP,
   });
   expect(both).not.toBeNull();
-  expect(openLinks(both!)).toEqual([
+  expect(openLinks(both!, true)).toEqual([
     { kind: "web", href: "https://claude.ai/code/session_1" },
     { kind: "app", href: APP },
   ]);
   // An app link alone is enough to make a ClaudeLink.
   const app = claudeLink("claude-code/b", { claude_app_url: APP });
   expect(app).toMatchObject({ url: null, appUrl: APP });
-  expect(openLinks(app!)).toEqual([{ kind: "app", href: APP }]);
+  expect(openLinks(app!, true)).toEqual([{ kind: "app", href: APP }]);
+  // From another machine the app link can't open the session: not offered.
+  expect(openLinks(app!, false)).toEqual([]);
+  expect(openLinks(both!, false)).toEqual([
+    { kind: "web", href: "https://claude.ai/code/session_1" },
+  ]);
   // A bad app link is dropped: back to the resume fallback.
   const bad = claudeLink("claude-code/c", {
     claude_app_url: "https://evil.com/",
     claude_resume: "claude --resume c",
   });
   expect(bad).toMatchObject({ appUrl: null, resume: "claude --resume c" });
-  expect(openLinks(bad!)).toEqual([]);
+  expect(openLinks(bad!, true)).toEqual([]);
   expect(claudeLink("claude-code/d", { claude_app_url: "nope" })).toBeNull();
 });

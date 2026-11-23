@@ -57,6 +57,9 @@ pub struct RunCtx<'a> {
     pub waiting: Option<(&'a str, i64)>,
     /// The run's project is hidden: alerts are recorded, nothing is sent.
     pub quiet: bool,
+    /// Archived (itself or by its project): put away, so no alert is open
+    /// for it. Its open alerts resolve; unarchiving re-checks the rules.
+    pub archived: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -274,7 +277,8 @@ impl AlertEngine {
         for i in 0..self.rules.len() {
             let rule = &self.rules[i];
             let key = (rule.name.clone(), ctx.id);
-            let hit = if matches(&rule.match_, ctx.run, ctx.attrs) { eval(&rule.cond, ctx, now_us) } else { None };
+            let applies = !ctx.archived && matches(&rule.match_, ctx.run, ctx.attrs);
+            let hit = if applies { eval(&rule.cond, ctx, now_us) } else { None };
             let Some((message, since_hint)) = hit else {
                 if self.open.contains_key(&key) {
                     out.changed.push(self.resolve(&key, now));
@@ -369,6 +373,7 @@ mod tests {
         metrics: BTreeMap<MetricName, MetricWindow>,
         waiting: Option<i64>,
         quiet: bool,
+        archived: bool,
     }
 
     impl Run {
@@ -385,6 +390,7 @@ mod tests {
                 metrics: Some(&self.metrics),
                 waiting: self.waiting.map(|s| ("gpu0", s)),
                 quiet: self.quiet,
+                archived: self.archived,
             }
         }
     }
@@ -401,6 +407,7 @@ mod tests {
             metrics: BTreeMap::new(),
             waiting: None,
             quiet: false,
+            archived: false,
         };
         (c, r)
     }

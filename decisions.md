@@ -157,3 +157,17 @@ After the first build (2026-11-23):
     and progress bars all use stderr.
   - Auto parsing reads Python dict lines (HF Trainer), conservative
     `key: value` lines (Keras, PyTorch tutorials) and `epoch N/M` counters.
+- **2026-11-23: Titles are editable; archive has a time; alerts follow
+  archive; one "needs you" list.**
+  - `set_run_title` stores the user's own title, which wins over
+    `relay describe` and first-prompt titles; clearing it brings theirs back.
+  - Runs record `archived_at`, and `/archived` lists archived runs newest
+    first, to undo a mistake.
+  - Archiving resolves a run's alerts and keeps new ones from opening.
+  - The nav badge now counts the same "needs you" list as the overview,
+    not raw alerts.
+  - "Open in Claude app" shows only when the browser is on the session's
+    machine: loopback means the server's machine, otherwise the browser's
+    machine is set in Settings.
+  - A waiting `acquire` renews its queued request every 30 s, so a job
+    waiting for the GPU no longer goes `lost` and loses its place.

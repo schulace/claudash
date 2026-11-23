@@ -650,6 +650,18 @@ most one open alert per `(rule, run)`; optional `repeat`; ack stops repeats;
 mute per run, source or rule for a duration. Every transition is an event
 and an `Update::Alert`.
 
+**Archived runs have no open alerts.** Archiving a run (or its project)
+resolves its alerts, and no rule matches it while it stays archived;
+unarchiving re-checks the rules. A hidden project's alerts are still
+recorded but send nothing.
+
+**"Needs you" is one list.** The UI's nav badge and the overview's
+"Needs you" header both count the same runs: not archived, not in a
+hidden project, and either in a state that wants a person (`needs_input`;
+`idle` for agents; `silent`; `error` or `lost` from the last 24 h) or with an
+open, unacknowledged alert. So the two counts can't disagree. The Alerts page
+lists the alerts themselves.
+
 Channels: `ntfy` (title, priority, tags, a click URL to the run page),
 `webhook` (templates: json, slack, discord, or custom), `browser`
 (WebSocket plus the browser Notification API while a tab is open). Three

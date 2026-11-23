@@ -141,7 +141,8 @@ fn primary_ip(v6: bool) -> Option<std::net::IpAddr> {
     (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
 }
 
-fn hostname() -> Option<String> {
+/// This machine's host name, from the environment or `/etc/hostname`.
+pub fn hostname() -> Option<String> {
     ["HOSTNAME", "COMPUTERNAME"]
         .iter()
         .find_map(|k| std::env::var(k).ok())
@@ -220,6 +221,7 @@ fn engine_config(cfg: &Config, rules: Vec<alerts::rules::Rule>) -> anyhow::Resul
         public_url: cfg.public_url.clone(),
         retry_delay: cfg.alerts.retry_delay,
         tick: cfg.runs.tick,
+        queued_keepalive: cfg.runs.queued_keepalive,
     })
 }
 

@@ -33,6 +33,8 @@ const MAX_BATCH: usize = 64;
 const RECENT_US: i64 = 3_600_000_000;
 /// Owners take on a child run's activity at most this often.
 const OWNER_ACTIVITY_EVERY_US: i64 = 10_000_000;
+/// Longest title a user can give a run.
+const MAX_USER_TITLE: usize = 200;
 
 struct RunMem {
     id: RunId,
@@ -288,6 +290,8 @@ impl Core {
             project: None,
             archived_self: false,
             archived: false,
+            archived_at: None,
+            user_title: None,
         };
         self.by_ref.insert(run.clone(), id);
         self.runs.insert(
@@ -757,6 +761,17 @@ impl Core {
                 }
                 Ok(Reply::Ok)
             }
+            Command::SetRunTitle { run, title } => {
+                let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
+                let title = title.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
+                if title.as_ref().is_some_and(|t| t.chars().count() > MAX_USER_TITLE) {
+                    return Err(err(ErrorCode::BadRequest, format!("a title is at most {MAX_USER_TITLE} characters")));
+                }
+                if self.runs[&id].doc.user_title != title {
+                    self.run_mut(tx, id).doc.user_title = title;
+                }
+                Ok(Reply::Ok)
+            }
             Command::ArchiveProject { id, archived } => {
                 if id.trim().is_empty() {
                     return Err(err(ErrorCode::BadRequest, "project id is empty"));
@@ -885,6 +900,7 @@ impl Core {
                 metrics: Some(&r.metrics),
                 waiting: w.map(|(res, since)| (res.as_str(), *since)),
                 quiet: r.doc.archived || projects::is_hidden(&self.projects, r.doc.project.as_deref()),
+                archived: r.doc.archived,
             };
             let out = self.alerts.evaluate(&ctx, now);
             tx.alerts.merge(out);
@@ -1137,7 +1153,12 @@ impl Core {
             let Some(r) = self.runs.get(&id) else { continue };
             let eff = r.doc.archived_self || r.doc.project.as_ref().and_then(|p| self.projects.get(p)).is_some_and(|d| d.archived);
             if eff != r.doc.archived {
-                self.runs.get_mut(&id).expect("exists").doc.archived = eff;
+                let doc = &mut self.runs.get_mut(&id).expect("exists").doc;
+                doc.archived = eff;
+                // When it was put away, for "recently archived" (undo).
+                doc.archived_at = eff.then_some(now);
+                // Archived runs have no open alerts; unarchived ones are re-checked.
+                tx.alert_runs.insert(id);
             }
         }
     }

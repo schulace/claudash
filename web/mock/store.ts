@@ -83,6 +83,10 @@ interface RunRec {
   alive: boolean | null;
   /** Archived itself (a project archive is separate). */
   archivedSelf: boolean;
+  /** The title the producer gave (shown unless the user set one). */
+  producerTitle: string | null;
+  /** The user's own title (`set_run_title`). */
+  userTitle: string | null;
   /** Created by the message being ingested (for the "new run" unarchive). */
   isNew: boolean;
 }
@@ -386,9 +390,11 @@ export class Store {
           id: this.nextRunId++,
           run: ref,
           title: null,
+          title_by_user: false,
           owner: null,
           project: null,
           archived: false,
+          archived_at: null,
           status: "running",
           status_since: ts,
           reason: null,
@@ -407,6 +413,8 @@ export class Store {
         lastActivity: at,
         alive: null,
         archivedSelf: false,
+        producerTitle: null,
+        userTitle: null,
         isNew: true,
       };
       this.runs.set(ref, r);
@@ -718,7 +726,10 @@ export class Store {
         if (m.stats) this.addPoints(r, at, null, Object.entries(m.stats));
         break;
       case "run":
-        if (m.title != null) r.s = { ...r.s, title: m.title };
+        if (m.title != null) {
+          r.producerTitle = m.title;
+          r.s = { ...r.s, title: r.userTitle ?? m.title };
+        }
         if (m.attrs) this.patchAttrs(r, m.attrs, at);
         if (m.expect) r.expectMs = parseDuration(m.expect) || r.expectMs;
         if (m.silent_after)
@@ -1060,7 +1071,11 @@ export class Store {
       r.archivedSelf ||
       (r.s.project !== null && this.projectArchived.has(r.s.project));
     if (a === r.s.archived) return false;
-    r.s = { ...r.s, archived: a };
+    r.s = {
+      ...r.s,
+      archived: a,
+      archived_at: a ? new Date(this.now()).toISOString() : null,
+    };
     return true;
   }
 
@@ -1402,6 +1417,7 @@ export class Store {
       protocol: 1,
       instance_id: this.instanceId,
       started: toRfc3339(this.started),
+      host: "mock-host",
     };
   }
 
@@ -1626,6 +1642,19 @@ export class Store {
           return err("not_found", `no run ${c.run}`);
         this.emitProjects();
         return ok;
+      case "set_run_title": {
+        const r = this.runs.get(c.run);
+        if (!r) return err("not_found", `no run ${c.run}`);
+        const t = c.title?.trim().replace(/s+/g, " ") || null;
+        r.userTitle = t;
+        r.s = {
+          ...r.s,
+          title: t ?? r.producerTitle,
+          title_by_user: t !== null,
+        };
+        this.emit({ kind: "run", run: r.s });
+        return ok;
+      }
       case "archive_run":
         return this.archiveRun(c.run, c.archived)
           ? ok

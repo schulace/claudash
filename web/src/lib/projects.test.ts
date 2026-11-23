@@ -24,9 +24,11 @@ const run = (
   id,
   run: ref,
   title: null,
+  title_by_user: false,
   owner: null,
   project: null,
   archived: false,
+  archived_at: null,
   status: "running",
   status_since: "2026-11-23T10:00:00Z",
   reason: null,
@@ -241,4 +243,19 @@ describe("filter composition", () => {
       false,
     );
   });
+});
+
+test("needs you: an open alert counts, archived never does", () => {
+  const prio = priorityLookup([]);
+  const now = Date.parse("2026-11-23T10:05:00Z");
+  const runs = [
+    run(1, "train/nan"),
+    run(2, "claude-code/s", { status: "needs_input" }),
+    run(3, "claude-code/old", { status: "needs_input", archived: true }),
+    run(4, "train/quiet-archived", { archived: true }),
+  ];
+  const alerted = new Set(["train/nan", "train/quiet-archived"]);
+  const ids = needsYouSorted(runs, prio, now, false, alerted).map((r) => r.id);
+  expect(ids.sort()).toEqual([1, 2]);
+  expect(needsYouSorted(runs, prio, now).map((r) => r.id)).toEqual([2]);
 });

@@ -58,6 +58,13 @@ pub struct RunDoc {
     /// Archived itself, or its project is (worked out by the engine).
     #[serde(default)]
     pub archived: bool,
+    /// When it became archived (itself or by its project); `None` while not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<Timestamp>,
+    /// A title the user gave the run in the UI. It wins over `title` (from
+    /// the producer: `relay describe`, a first prompt, `relay run`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_title: Option<String>,
 }
 
 impl RunDoc {
@@ -65,7 +72,8 @@ impl RunDoc {
         RunSummary {
             id,
             run,
-            title: self.title.clone(),
+            title: self.user_title.clone().or_else(|| self.title.clone()),
+            title_by_user: self.user_title.is_some(),
             owner: self.owner.clone(),
             status: self.status,
             status_since: self.status_since,
@@ -77,6 +85,7 @@ impl RunDoc {
             latest: self.latest.clone(),
             project: self.project.clone(),
             archived: self.archived,
+            archived_at: self.archived_at,
         }
     }
 }

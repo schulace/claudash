@@ -11,6 +11,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import type { RunSummary } from "../gen/RunSummary";
 import type { ProjectInfo } from "../gen/ProjectInfo";
 import { useWatch } from "../api/hooks";
+import { alertedRuns, useNeedsYou } from "../api/needs";
 import { isFinal, STATUS_COLOR } from "../lib/status";
 import { buildTree, countTree, type RunNode } from "../lib/tree";
 import { useNow, useProgress, useResolvedView } from "../lib/hooks";
@@ -543,10 +544,10 @@ export function Overview() {
       limit: 200,
     }),
   });
-  // Unfiltered active runs, for the "All" / "No project" badges.
-  const everyActive = useWatch(
-    state.project || state.under ? { q: "runs", active: true } : null,
-  );
+  // App-wide "Needs you" (also the "All" / "No project" badges and the nav).
+  const allNeedsYou = useNeedsYou();
+  const openAlerts = useWatch({ q: "alerts", open_only: true });
+  const alerted = alertedRuns(openAlerts.data?.alerts ?? []);
   const focusW = useWatch(state.under ? { q: "run", run: state.under } : null);
   const focusRoot = focusW.data?.summary;
   const now = useNow(10_000);
@@ -573,20 +574,20 @@ export function Overview() {
       ? projects.find((p) => p.id === state.project)
       : undefined;
   const showHidden = selectedProject?.priority === "hidden";
-  const needs = needsYouSorted(
-    runs,
-    prio,
-    now,
-    showHidden || state.under !== null,
-  );
-  const badgeBase =
-    state.project || state.under ? (everyActive.data?.runs ?? []) : runs;
-  const allNeeds = needsYouSorted(badgeBase, prio, now).length;
-  const noneNeeds = needsYouSorted(
-    badgeBase.filter((r) => r.project === null),
-    prio,
-    now,
-  ).length;
+  // Unfiltered, "Needs you" is exactly the app-wide list the nav badge counts;
+  // narrowed to a project or subtree, the same rule over this view's runs.
+  const filtered = state.project !== null || state.under !== null;
+  const needs = filtered
+    ? needsYouSorted(
+        runs,
+        prio,
+        now,
+        showHidden || state.under !== null,
+        alerted,
+      )
+    : allNeedsYou.runs;
+  const allNeeds = allNeedsYou.runs.length;
+  const noneNeeds = allNeedsYou.runs.filter((r) => r.project === null).length;
   // Outside a hidden project's own view, its runs are folded at the bottom.
   const foldHidden = !showHidden && state.under === null;
   const visibleRuns = foldHidden
@@ -666,6 +667,13 @@ export function Overview() {
               />{" "}
               show archived
             </label>
+            <Link
+              to="/archived"
+              className="text-muted"
+              title="archived runs, most recently archived first (to undo one)"
+            >
+              recently archived
+            </Link>
           </span>
         }
       >
