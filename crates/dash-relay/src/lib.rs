@@ -1,21 +1,416 @@
 //! dash relay. Entry point: [`run`]. See `docs/design.md` §3.3–§3.6 and §6.
+//!
+//! Commands: `daemon`, `run`, `watch`, `send`, `lock`, `acquire`, `renew`,
+//! `release`, `hook`, `install-hooks`. Everything a short-lived command
+//! can't deliver right away stays on disk (a spool or the queue directory)
+//! for the daemon.
 
+pub mod client;
+pub mod config;
+pub mod context;
+pub mod daemon;
+pub mod hook;
+pub mod ident;
+pub mod input;
+pub mod install;
+pub mod level;
+pub mod lock;
+pub mod parse;
+pub mod rawhttp;
+pub mod send;
+pub mod ship;
+pub mod spool;
+pub mod watch;
+pub mod wrap;
+
+use crate::config::{Env, ProcessEnv};
+use crate::context::{Ctx, Session};
+use crate::parse::{Format, ParseOpts};
+use anyhow::{Context as _, bail};
 use clap::{Args, Subcommand};
+use dash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LockMode};
+use dash_proto::ingest::{Body, Event, Level, ReportedState, StateChange};
+use dash_proto::{Attrs, Duration as WireDuration, ResourceName, RunRef};
+use std::path::PathBuf;
+use std::time::Duration;
+
+fn parse_duration(s: &str) -> Result<Duration, String> {
+    humantime::parse_duration(s.trim()).map_err(|e| format!("{e} (use units, e.g. 30s, 5m, 1h 30m)"))
+}
+
+/// Options for every relay command.
+#[derive(Args, Clone, Debug, Default)]
+pub struct GlobalOpts {
+    /// Server URL. Default: $DASH_URL, then `server` in relay.toml, then http://127.0.0.1:7700.
+    #[arg(long, global = true, value_name = "URL")]
+    pub server: Option<String>,
+    /// relay.toml to read. Default: $DASH_RELAY_CONFIG, then <config dir>/dash/relay.toml.
+    #[arg(long, global = true, value_name = "FILE")]
+    pub config: Option<PathBuf>,
+    /// State dir (spool, cursors, relay id, queue). Default: $DASH_RELAY_STATE,
+    /// then `state_dir` in relay.toml, then <local data dir>/dash/relay.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub state_dir: Option<PathBuf>,
+}
 
 #[derive(Args)]
 pub struct RelayArgs {
+    #[command(flatten)]
+    pub global: GlobalOpts,
     #[command(subcommand)]
     pub cmd: RelayCmd,
 }
 
-#[derive(Subcommand)]
-pub enum RelayCmd {
-    /// Long-running relay for this machine.
-    Daemon,
+/// Which run a wrapped command reports as.
+#[derive(Args, Clone, Debug, Default)]
+pub struct RunIdOpts {
+    /// Source name. Default: the program's (or the script's) name.
+    #[arg(long, value_name = "S")]
+    pub source: Option<String>,
+    /// Run name. Default: start time plus a random suffix.
+    #[arg(long, value_name = "R")]
+    pub run: Option<String>,
+    /// Owner run (source/run). Default: $DASH_OWNER, then `owner` in relay.toml.
+    #[arg(long, value_name = "S/R")]
+    pub owner: Option<String>,
+    /// Heartbeat interval; the server marks the run lost after 3x this.
+    #[arg(long, default_value = "30s", value_parser = parse_duration)]
+    pub expect: Duration,
+    /// How lines are parsed.
+    #[arg(long, value_enum, default_value = "auto")]
+    pub format: Format,
+    /// After the command exits, how long to keep trying to deliver.
+    #[arg(long, default_value = "5s", value_parser = parse_duration)]
+    pub flush_timeout: Duration,
 }
 
-pub async fn run(args: RelayArgs) -> anyhow::Result<()> {
-    match args.cmd {
-        RelayCmd::Daemon => anyhow::bail!("not implemented yet"),
+#[derive(Args, Clone, Debug)]
+pub struct LeaseOpts {
+    /// Resource name, e.g. gpu0.
+    pub resource: String,
+    /// Exclusive lease (no other holders). Default: shared.
+    #[arg(long)]
+    pub exclusive: bool,
+    /// How long to wait for the grant.
+    #[arg(long, default_value = "30m", value_parser = parse_duration)]
+    pub timeout: Duration,
+    /// Higher goes first.
+    #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
+    pub priority: i32,
+    /// Lease lifetime without renewal. Default 5m (DEFAULT_LEASE_TTL).
+    #[arg(long, value_parser = parse_duration)]
+    pub ttl: Option<Duration>,
+    /// Shown in the UI.
+    #[arg(long)]
+    pub note: Option<String>,
+}
+
+#[derive(Subcommand)]
+pub enum RelayCmd {
+    /// Long-running relay for this machine: watched files, UDP 127.0.0.1:7701,
+    /// HTTP 127.0.0.1:7702, the hook queue, leftovers of `run`.
+    Daemon,
+    /// Wrap a command: pass its output through, parse it, report its state.
+    Run {
+        #[command(flatten)]
+        id: RunIdOpts,
+        /// The command and its arguments (after `--`).
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, value_name = "CMD")]
+        cmd: Vec<String>,
+    },
+    /// Watch files in the foreground (without a daemon).
+    Watch {
+        /// Files or globs. New files matching a glob are picked up.
+        #[arg(required = true)]
+        paths: Vec<String>,
+        #[arg(long, default_value = "watch")]
+        source: String,
+        /// Run name template: {stem} {file} {parent_dir} {date} {host}.
+        #[arg(long, default_value = "{stem}")]
+        run: String,
+        #[arg(long, value_name = "S/R")]
+        owner: Option<String>,
+        #[arg(long, value_enum, default_value = "auto")]
+        format: Format,
+        /// Lines may set source/run themselves.
+        #[arg(long)]
+        allow_override: bool,
+        /// Skip what is already in files seen for the first time.
+        #[arg(long)]
+        from_end: bool,
+        /// Polling interval (in addition to file notifications).
+        #[arg(long, default_value = "1s", value_parser = parse_duration)]
+        poll: Duration,
+    },
+    /// Send one record: `dash relay send step=10 loss=0.3 msg="saved ckpt"`.
+    Send {
+        /// Run (source/run). Default: $DASH_RUN.
+        #[arg(long, value_name = "S/R")]
+        run: Option<String>,
+        #[arg(long, value_name = "S/R")]
+        owner: Option<String>,
+        /// Level, overriding level=… and prefix words.
+        #[arg(long)]
+        level: Option<String>,
+        /// key=value pairs and words (words become the message).
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Hold a lease on a resource while a command runs.
+    Lock {
+        #[command(flatten)]
+        lease: LeaseOpts,
+        /// Run the command without the lease if dash can't be reached.
+        #[arg(long)]
+        fail_open: bool,
+        #[command(flatten)]
+        id: RunIdOpts,
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true, value_name = "CMD")]
+        cmd: Vec<String>,
+    },
+    /// Acquire a lease and print its id (for agents; release it with `release`).
+    Acquire {
+        #[command(flatten)]
+        lease: LeaseOpts,
+        /// Holder run (source/run). Default: $DASH_RUN, then $DASH_OWNER.
+        #[arg(long, value_name = "S/R")]
+        holder: Option<String>,
+    },
+    /// Renew a lease by id (leases expire after their ttl without renewal).
+    Renew { lease: u64 },
+    /// Release a lease (or cancel a queued request) by id.
+    Release { lease: u64 },
+    /// Claude Code hook entry point: reads the hook JSON on stdin. Never fails.
+    Hook {
+        /// The hook event name, e.g. PreToolUse.
+        event: String,
+    },
+    /// Add the dash hooks to Claude Code's settings.json (shows a diff; writes with --yes).
+    InstallHooks {
+        /// Project directory (its .claude/settings.json). Default: the current directory.
+        #[arg(long, conflicts_with = "user")]
+        project: Option<PathBuf>,
+        /// ~/.claude/settings.json instead.
+        #[arg(long)]
+        user: bool,
+        /// Write the change.
+        #[arg(long)]
+        yes: bool,
+        /// Command prefix for the hook entries. Default: this executable's path.
+        #[arg(long)]
+        command: Option<String>,
+    },
+}
+
+fn run_ref_for(id: &RunIdOpts, cmd: &[String]) -> RunRef {
+    let source = id.source.clone().unwrap_or_else(|| wrap::default_source(cmd));
+    let name = id.run.clone().unwrap_or_else(wrap::default_run_name);
+    ident::run_ref(&source, &name)
+}
+
+fn exec_opts(id: &RunIdOpts, cmd: Vec<String>, relay_id: String, stop: Option<tokio::sync::watch::Receiver<Option<String>>>) -> wrap::ExecOpts {
+    wrap::ExecOpts { cmd, expect: id.expect, parse: ParseOpts { format: id.format, ..Default::default() }, relay_id, stop }
+}
+
+async fn cmd_run(ctx: &Ctx, env: &dyn Env, id: RunIdOpts, cmd: Vec<String>) -> anyhow::Result<i32> {
+    let owner = config::resolve_owner(id.owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
+    let run = run_ref_for(&id, &cmd);
+    let session = Session::start(ctx, run, owner)?;
+    wrap::announce(&session, &cmd, id.expect, Attrs::new()).await;
+    let relay_id = session.pipeline.relay_id().to_owned();
+    let code = wrap::exec(&session, exec_opts(&id, cmd, relay_id, None)).await?;
+    session.finish(id.flush_timeout).await;
+    Ok(code)
+}
+
+fn acquire_req(l: &LeaseOpts, holder: RunRef, note: Option<String>) -> anyhow::Result<AcquireReq> {
+    Ok(AcquireReq {
+        resource: ResourceName::new(l.resource.clone()).with_context(|| format!("resource {:?}", l.resource))?,
+        mode: if l.exclusive { LockMode::Exclusive } else { LockMode::Shared },
+        holder,
+        ttl: l.ttl.map(WireDuration::from),
+        wait: Some(WireDuration::from(l.timeout)),
+        priority: l.priority,
+        note: l.note.clone().or(note),
+    })
+}
+
+fn event(name: &str, msg: String, attrs: Attrs) -> Body {
+    Body::Event(Event { name: Some(name.into()), msg: Some(msg), attrs })
+}
+
+async fn cmd_lock(ctx: &Ctx, env: &dyn Env, l: LeaseOpts, fail_open: bool, id: RunIdOpts, cmd: Vec<String>) -> anyhow::Result<i32> {
+    let owner = config::resolve_owner(id.owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
+    let run = run_ref_for(&id, &cmd);
+    let client = ctx.client()?;
+    let session = Session::start(ctx, run.clone(), owner)?;
+    let mut extra = Attrs::new();
+    extra.insert("lock".into(), l.resource.clone().into());
+    wrap::announce(&session, &cmd, id.expect, extra).await;
+    let req = acquire_req(&l, run.clone(), Some(cmd.join(" ")))?;
+    let mut a = Attrs::new();
+    a.insert("resource".into(), l.resource.clone().into());
+    session.push(Level::Info, event("lock_wait", format!("waiting for {}", l.resource), a.clone()));
+    let ttl = l.ttl.unwrap_or(DEFAULT_LEASE_TTL.as_std());
+    let (lease, keeper) = match lock::acquire(&client, req).await {
+        Ok(lease) => {
+            let mut a = a.clone();
+            a.insert("lease".into(), lease.id.into());
+            if let Some(f) = lock::fence(&lease) {
+                a.insert("fence".into(), f.into());
+            }
+            session.push(Level::Info, event("lock_granted", format!("holding {}", l.resource), a));
+            let (task, rx) = lock::keep_alive(client.clone(), lease.clone(), ttl);
+            (Some(lease), Some((task, rx)))
+        }
+        Err(lock::AcquireError::Unreachable(e)) if fail_open => {
+            eprintln!("dash relay: {e}; running without the {} lock (--fail-open)", l.resource);
+            session.push(Level::Warn, event("lock_skipped", format!("ran without {}: {e}", l.resource), a));
+            (None, None)
+        }
+        Err(e) => {
+            let reason = match &e {
+                lock::AcquireError::TimedOut => format!("timed out after {} waiting for {}", humantime::format_duration(l.timeout), l.resource),
+                other => format!("couldn't lock {}: {other}", l.resource),
+            };
+            eprintln!("dash relay: {reason}");
+            session.push(Level::Error, Body::State(StateChange { state: ReportedState::Error, reason: Some(reason) }));
+            session.finish(id.flush_timeout).await;
+            return Ok(1);
+        }
+    };
+    let relay_id = session.pipeline.relay_id().to_owned();
+    let stop = keeper.as_ref().map(|(_, rx)| rx.clone());
+    let code = wrap::exec(&session, exec_opts(&id, cmd, relay_id, stop)).await;
+    if let Some((task, _)) = keeper {
+        task.abort();
     }
+    if let Some(lease) = lease
+        && let Err(e) = lock::release(&client, lease.id).await
+    {
+        eprintln!("dash relay: releasing lease {}: {e}", lease.id);
+    }
+    session.finish(id.flush_timeout).await;
+    code
+}
+
+fn holder_from(flag: Option<&str>, env: &dyn Env) -> anyhow::Result<RunRef> {
+    let h = flag.map(str::to_owned).or_else(|| env.var("DASH_RUN")).or_else(|| env.var("DASH_OWNER"));
+    let Some(h) = h else { bail!("no holder: pass --holder source/run, or run under DASH_RUN / DASH_OWNER") };
+    h.parse().with_context(|| format!("holder {h:?} is not \"source/run\""))
+}
+
+/// Runs a relay command and returns the process exit code.
+pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
+    let g = args.global;
+    if let RelayCmd::Hook { event } = &args.cmd {
+        // Never fail the hook, not even on a bug.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook::hook(&g, event, &mut std::io::stdin().lock())));
+        return Ok(0);
+    }
+    let ctx = Ctx::load(&g, env)?;
+    match args.cmd {
+        RelayCmd::Hook { .. } => Ok(0),
+        RelayCmd::Daemon => daemon::daemon(&ctx, env, None).await.map(|_| 0),
+        RelayCmd::Run { id, cmd } => cmd_run(&ctx, env, id, cmd).await,
+        RelayCmd::Watch { paths, source, run, owner, format, allow_override, from_end, poll } => {
+            let owner = config::resolve_owner(owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
+            let specs = paths
+                .iter()
+                .map(|p| watch::WatchSpec {
+                    pattern: watch::normalize_pattern(p),
+                    source: source.clone(),
+                    run: run.clone(),
+                    owner: owner.clone(),
+                    opts: ParseOpts { format, ..Default::default() },
+                    allow_override,
+                    start: if from_end { config::StartAt::End } else { config::StartAt::Beginning },
+                })
+                .collect();
+            watch_foreground(&ctx, specs, poll, None).await.map(|_| 0)
+        }
+        RelayCmd::Send { run, owner, level, args } => {
+            let run = run.or_else(|| env.var("DASH_RUN"));
+            let Some(run) = run else { bail!("no run: pass --run source/run or set DASH_RUN") };
+            let run: RunRef = run.parse().with_context(|| format!("run {run:?} is not \"source/run\""))?;
+            let owner = config::resolve_owner(owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
+            let level = level.map(|l| level::parse_level(&l).with_context(|| format!("unknown level {l:?}"))).transpose()?;
+            if args.is_empty() {
+                bail!("nothing to send: give key=value pairs and/or words");
+            }
+            let m = send::build_record(&args, run, owner, level);
+            send::deliver(&ctx, &[m]).await?;
+            Ok(0)
+        }
+        RelayCmd::Lock { lease, fail_open, id, cmd } => cmd_lock(&ctx, env, lease, fail_open, id, cmd).await,
+        RelayCmd::Acquire { lease, holder } => {
+            let holder = holder_from(holder.as_deref(), env)?;
+            let req = acquire_req(&lease, holder, None)?;
+            match lock::acquire(&ctx.client()?, req).await {
+                Ok(l) => {
+                    println!("{}", l.id);
+                    eprintln!(
+                        "dash relay: lease {} on {} granted (fence {:?}); it expires after {} unless renewed",
+                        l.id,
+                        l.resource,
+                        lock::fence(&l),
+                        humantime::format_duration(lease.ttl.unwrap_or(DEFAULT_LEASE_TTL.as_std()))
+                    );
+                    Ok(0)
+                }
+                Err(e) => {
+                    eprintln!("dash relay: {e}");
+                    Ok(1)
+                }
+            }
+        }
+        RelayCmd::Renew { lease } => {
+            let l = lock::renew(&ctx.client()?, lease, Duration::from_secs(30)).await?;
+            println!("{}", serde_json::to_string(&l.state)?);
+            Ok(if lock::fence(&l).is_some() { 0 } else { 1 })
+        }
+        RelayCmd::Release { lease } => {
+            lock::release(&ctx.client()?, lease).await?;
+            Ok(0)
+        }
+        RelayCmd::InstallHooks { project, user, yes, command } => {
+            install::install(project.as_deref(), user, yes, command.as_deref())?;
+            Ok(0)
+        }
+    }
+}
+
+/// `dash relay watch`: its own spool and shipper, cursors in the state dir.
+pub async fn watch_foreground(ctx: &Ctx, specs: Vec<watch::WatchSpec>, poll: Duration, stop: Option<tokio::sync::watch::Receiver<bool>>) -> anyhow::Result<()> {
+    let id = format!("{}.watch", ctx.relay_id()?);
+    let dir = ctx.state_dir.join("watch-spool");
+    let spool = spool::Spool::open(&dir, &id, ctx.spool_max()).context("is another `dash relay watch` running on this state dir?")?;
+    let pipeline = ship::Pipeline::new(spool);
+    let errors = std::sync::Arc::new(input::ErrorReporter::new());
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let ship_task = pipeline.start(ctx.client()?, rx.clone());
+    let fw = watch::FileWatcher::new(specs, &ctx.state_dir.join("watch-cursors.json"), errors.clone());
+    let watcher = tokio::spawn(watch::run_watcher(fw, pipeline.clone(), poll, rx));
+    match stop {
+        Some(mut s) => ship::wait_stop(&mut s).await,
+        None => {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    let _ = tx.send(true);
+    let _ = watcher.await;
+    pipeline.push_all(errors.report());
+    pipeline.drain(Duration::from_secs(3)).await;
+    let _ = ship_task.await;
+    Ok(())
+}
+
+/// `dash relay …` from the `dash` binary. Exits with the wrapped command's
+/// code for `run` and `lock`.
+pub async fn run(args: RelayArgs) -> anyhow::Result<()> {
+    let code = execute(args, &ProcessEnv).await?;
+    if code != 0 {
+        std::process::exit(code);
+    }
+    Ok(())
 }

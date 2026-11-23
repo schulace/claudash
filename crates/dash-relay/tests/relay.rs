@@ -1,0 +1,524 @@
+//! End-to-end tests of the relay commands against a fake server.
+//!
+//! Wrapped child processes are this test binary itself: the `child_*`
+//! tests do nothing in a normal run and act as a child program when
+//! `DASH_RELAY` is set (which `dash relay run` / `lock` export).
+
+mod common;
+
+use clap::Parser;
+use common::{Fake, TestEnv, for_run, is_kind, summarize};
+use dash_proto::api::{Command, Request};
+use dash_proto::ingest::{Body, Level, Message, ReportedState, Scalar, StreamKind};
+use dash_proto::FieldName;
+use dash_relay::{GlobalOpts, RelayArgs};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[derive(Parser)]
+struct Cli {
+    #[command(flatten)]
+    relay: RelayArgs,
+}
+
+fn global(state: &Path, server: &str) -> GlobalOpts {
+    GlobalOpts { server: Some(server.into()), config: Some(state.join("relay.toml")), state_dir: Some(state.to_owned()) }
+}
+
+fn args(state: &Path, server: &str, rest: &[&str]) -> RelayArgs {
+    let cfg = state.join("relay.toml").display().to_string();
+    let st = state.display().to_string();
+    let mut v = vec!["relay", "--server", server, "--state-dir", st.as_str(), "--config", cfg.as_str()];
+    v.extend_from_slice(rest);
+    Cli::parse_from(v).relay
+}
+
+fn exe() -> String {
+    std::env::current_exe().unwrap().display().to_string()
+}
+
+/// The command line that runs one `child_*` test as a child program.
+fn child(name: &str) -> Vec<String> {
+    vec![exe(), name.into(), "--exact".into(), "--nocapture".into(), "--test-threads=1".into(), "-q".into()]
+}
+
+fn under_relay() -> bool {
+    std::env::var_os("DASH_RELAY").is_some()
+}
+
+fn field<'a>(m: &'a Message, k: &str) -> Option<&'a Scalar> {
+    match &m.body {
+        Body::Record(r) => r.fields.get(&FieldName::new(k).unwrap()),
+        _ => None,
+    }
+}
+
+fn states(msgs: &[&Message]) -> Vec<ReportedState> {
+    msgs.iter()
+        .filter_map(|m| match &m.body {
+            Body::State(s) => Some(s.state),
+            _ => None,
+        })
+        .collect()
+}
+
+fn dead_url() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    drop(l);
+    url
+}
+
+// ---------------------------------------------------------------- children
+
+#[test]
+fn child_run_demo() {
+    if !under_relay() {
+        return;
+    }
+    let mut out = std::io::stdout();
+    let mut err = std::io::stderr();
+    // libtest may have printed "test … " without a newline.
+    writeln!(out).unwrap();
+    writeln!(out, "step=1 loss=0.5 owner_env={}", std::env::var("DASH_OWNER").unwrap_or_default()).unwrap();
+    out.flush().unwrap();
+    for i in 1..=10 {
+        write!(err, "\rtrain: {:3}%|{:<10}| {i}/10 [00:00<00:01, 9.5it/s]", i * 10, "#".repeat(i)).unwrap();
+        err.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    writeln!(err).unwrap();
+    writeln!(err, "ERROR boom").unwrap();
+    writeln!(out, "done=true").unwrap();
+    out.flush().unwrap();
+    err.flush().unwrap();
+    std::process::exit(3);
+}
+
+#[test]
+fn child_lock_hold() {
+    if !under_relay() {
+        return;
+    }
+    println!();
+    println!("phase=start");
+    std::thread::sleep(Duration::from_millis(400));
+    println!("phase=end");
+    std::process::exit(0);
+}
+
+#[test]
+fn child_sleep_long() {
+    if !under_relay() {
+        return;
+    }
+    println!();
+    println!("phase=start");
+    std::thread::sleep(Duration::from_secs(20));
+    std::process::exit(0);
+}
+
+// ---------------------------------------------------------------- tests
+
+#[tokio::test]
+async fn send_goes_straight_to_the_server() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let env = TestEnv::new(&[("DASH_OWNER", "claude-code/s9")]);
+    let code = dash_relay::execute(args(d.path(), &fake.url, &["send", "--run", "t/a", "step=10", "loss=0.3", "msg=saved ckpt"]), &env).await.unwrap();
+    assert_eq!(code, 0);
+    let msgs = fake.accepted();
+    assert_eq!(msgs.len(), 1, "{:#?}", summarize(&msgs));
+    let m = &msgs[0];
+    assert_eq!(m.run.to_string(), "t/a");
+    assert_eq!(m.owner.as_ref().unwrap().to_string(), "claude-code/s9");
+    assert_eq!(field(m, "step"), Some(&Scalar::Num(10.0)));
+    let Body::Record(r) = &m.body else { panic!() };
+    assert_eq!(r.msg.as_deref(), Some("saved ckpt"));
+    assert_eq!(r.stream, Some(StreamKind::Cli));
+    let reqs = fake.state.lock().unwrap().requests.clone();
+    let Request::Command(Command::Ingest(b)) = &reqs[0] else { panic!() };
+    assert!(b.origin.as_ref().unwrap().relay.ends_with(".direct"));
+    assert_eq!(b.messages[0].seq, None, "one-shot sends carry no seq");
+    // default run from DASH_RUN; missing run is an error
+    let env = TestEnv::new(&[("DASH_RUN", "t/b")]);
+    dash_relay::execute(args(d.path(), &fake.url, &["send", "hello"]), &env).await.unwrap();
+    assert_eq!(fake.accepted()[1].run.to_string(), "t/b");
+    assert!(dash_relay::execute(args(d.path(), &fake.url, &["send", "x=1"]), &TestEnv::new(&[])).await.is_err());
+}
+
+#[tokio::test]
+async fn run_wraps_a_child() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "r1", "--owner", "claude-code/s1", "--expect", "1s", "--flush-timeout", "20s", "--"];
+    let cmd = child("child_run_demo");
+    rest.extend(cmd.iter().map(String::as_str));
+    let code = dash_relay::execute(args(d.path(), &fake.url, &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 3, "the child's exit code");
+    let all = fake.accepted();
+    let msgs = for_run(&all, "demo/r1");
+    let dump = || summarize(&all);
+    assert!(msgs.iter().all(|m| m.owner.as_ref().map(|o| o.to_string()).as_deref() == Some("claude-code/s1")), "{:#?}", dump());
+    // run meta
+    let Body::Run(meta) = &msgs[0].body else { panic!("first is run meta: {:#?}", dump()) };
+    assert_eq!(meta.attrs["cmdline"][0], exe());
+    assert!(meta.attrs.contains_key("cwd") && meta.attrs.contains_key("host"));
+    assert_eq!(states(&msgs), vec![ReportedState::Running, ReportedState::Error]);
+    // stdout logfmt
+    let step = msgs.iter().find(|m| field(m, "step").is_some()).expect("step record");
+    assert_eq!(step.level, Level::Info);
+    assert_eq!(field(step, "owner_env"), Some(&Scalar::Str("demo/r1".into())), "DASH_OWNER exported to the child");
+    let Body::Record(r) = &step.body else { panic!() };
+    assert_eq!(r.stream, Some(StreamKind::Stdout));
+    // tqdm on stderr, throttled, ending at 10/10
+    let bars: Vec<f64> = msgs
+        .iter()
+        .filter_map(|m| match field(m, "train.n") {
+            Some(Scalar::Num(n)) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert!(!bars.is_empty() && bars.len() < 10, "throttled updates: {bars:?}");
+    assert_eq!(*bars.last().unwrap(), 10.0);
+    let bar = msgs.iter().find(|m| field(m, "train.n").is_some()).unwrap();
+    assert_eq!(bar.level, Level::Trace);
+    assert_eq!(field(bar, "train.total"), Some(&Scalar::Num(10.0)));
+    // ERROR prefix on stderr
+    let boom = msgs.iter().find(|m| matches!(&m.body, Body::Record(r) if r.msg.as_deref() == Some("ERROR boom"))).expect("boom");
+    assert_eq!(boom.level, Level::Error);
+    // exit event with the stderr tail
+    let exit = msgs.iter().find(|m| matches!(&m.body, Body::Event(e) if e.name.as_deref() == Some("exit"))).expect("exit event");
+    let Body::Event(ev) = &exit.body else { panic!() };
+    assert_eq!(ev.attrs["code"], 3);
+    assert!(ev.attrs["stderr_tail"].as_array().unwrap().iter().any(|l| l == "ERROR boom"), "{:?}", ev.attrs);
+    assert_eq!(exit.level, Level::Error);
+    // heartbeats, the last with alive=false
+    let hb: Vec<_> = msgs.iter().filter(|m| is_kind(m, "heartbeat")).collect();
+    assert!(matches!(&hb.last().unwrap().body, Body::Heartbeat(h) if h.alive == Some(false)));
+    // seqs strictly increasing; spool cleaned up
+    let seqs: Vec<u64> = msgs.iter().map(|m| m.seq.unwrap()).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+    let left = std::fs::read_dir(d.path().join("spools")).map(|r| r.count()).unwrap_or(0);
+    assert_eq!(left, 0, "delivered spool removed");
+}
+
+#[tokio::test]
+async fn retries_and_duplicates() {
+    let fake = Fake::start().await;
+    {
+        let mut s = fake.state.lock().unwrap();
+        s.fail_next = 2;
+        s.fail_after_accept = 1;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "retry", "--flush-timeout", "30s", "--"];
+    let cmd = child("child_run_demo");
+    rest.extend(cmd.iter().map(String::as_str));
+    let code = dash_relay::execute(args(d.path(), &fake.url, &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 3);
+    let s = fake.state.lock().unwrap();
+    assert!(s.duplicates > 0, "the batch whose answer was lost came again and was dropped");
+    let seqs: Vec<u64> = s.accepted.iter().filter_map(|m| m.seq).collect();
+    assert_eq!(seqs, (1..=seqs.len() as u64).collect::<Vec<_>>(), "every seq exactly once, in order");
+    assert!(states(&s.accepted.iter().collect::<Vec<_>>()).contains(&ReportedState::Error));
+    assert!(s.requests.len() >= 4);
+}
+
+#[tokio::test]
+async fn run_without_a_server_leaves_a_spool() {
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "offline", "--flush-timeout", "300ms", "--"];
+    let cmd = child("child_lock_hold");
+    rest.extend(cmd.iter().map(String::as_str));
+    let t = Instant::now();
+    let code = dash_relay::execute(args(d.path(), &dead_url(), &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 0, "works without a server");
+    assert!(t.elapsed() < Duration::from_millis(1800), "a dead server doesn't hold up the exit: {:?}", t.elapsed());
+    let spools: Vec<PathBuf> = std::fs::read_dir(d.path().join("spools")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(spools.len(), 1, "undelivered messages kept for the daemon");
+}
+
+#[tokio::test]
+async fn watch_follows_a_growing_file() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let logdir = d.path().join("runs").join("seg-a");
+    std::fs::create_dir_all(&logdir).unwrap();
+    let log = logdir.join("metrics.log");
+    std::fs::write(&log, "step=1 loss=0.9\n").unwrap();
+    let ctx = dash_relay::context::Ctx::load(&global(d.path(), &fake.url), &TestEnv::new(&[])).unwrap();
+    let spec = dash_relay::watch::WatchSpec {
+        pattern: dash_relay::watch::normalize_pattern(&format!("{}/runs/*/metrics.log", d.path().display())),
+        source: "train-seg".into(),
+        run: "{parent_dir}".into(),
+        owner: None,
+        opts: Default::default(),
+        allow_override: false,
+        start: dash_relay::config::StartAt::Beginning,
+    };
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move { dash_relay::watch_foreground(&ctx, vec![spec], Duration::from_millis(200), Some(rx)).await });
+    let has_step = |n: f64| move |m: &[Message]| m.iter().any(|m| field(m, "step") == Some(&Scalar::Num(n)));
+    fake.wait_for("first line", Duration::from_secs(10), has_step(1.0)).await;
+    let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    write!(f, "step=2 loss=0.8\nstep=3 lo").unwrap();
+    f.flush().unwrap();
+    fake.wait_for("appended line", Duration::from_secs(10), has_step(2.0)).await;
+    writeln!(f, "ss=0.7").unwrap();
+    f.flush().unwrap();
+    let msgs = fake.wait_for("completed partial line", Duration::from_secs(10), has_step(3.0)).await;
+    let three = msgs.iter().find(|m| field(m, "step") == Some(&Scalar::Num(3.0))).unwrap();
+    assert_eq!(field(three, "loss"), Some(&Scalar::Num(0.7)));
+    assert_eq!(three.run.to_string(), "train-seg/seg-a");
+    // a new file matching the glob
+    let other = d.path().join("runs").join("seg-b");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("metrics.log"), "step=100\n").unwrap();
+    let msgs = fake.wait_for("new file", Duration::from_secs(10), has_step(100.0)).await;
+    assert!(msgs.iter().any(|m| m.run.to_string() == "train-seg/seg-b"));
+    // truncation: starts over
+    drop(f);
+    std::fs::write(&log, "step=4\n").unwrap();
+    fake.wait_for("after truncation", Duration::from_secs(10), has_step(4.0)).await;
+    tx.send(true).unwrap();
+    task.await.unwrap().unwrap();
+    let cursors = std::fs::read_to_string(d.path().join("watch-cursors.json")).unwrap();
+    assert!(cursors.contains("seg-a") && cursors.contains("seg-b"), "{cursors}");
+    // no line twice
+    let steps: Vec<_> = fake.accepted().iter().filter_map(|m| field(m, "step").cloned()).collect();
+    assert_eq!(steps.len(), 5, "{steps:?}");
+}
+
+async fn lock_run(d: PathBuf, url: String, name: &'static str) -> i32 {
+    let mut rest = vec!["lock", "gpu0", "--exclusive", "--timeout", "30s", "--source", "bench", "--run", name, "--"];
+    let cmd = child("child_lock_hold");
+    rest.extend(cmd.iter().map(String::as_str));
+    dash_relay::execute(args(&d, &url, &rest), &TestEnv::new(&[])).await.unwrap()
+}
+
+#[tokio::test]
+async fn lock_takes_turns() {
+    let fake = Fake::start().await;
+    let d1 = tempfile::tempdir().unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    let (a, b) = tokio::join!(
+        lock_run(d1.path().to_owned(), fake.url.clone(), "a"),
+        lock_run(d2.path().to_owned(), fake.url.clone(), "b")
+    );
+    assert_eq!((a, b), (0, 0));
+    let s = fake.state.lock().unwrap();
+    // grants alternate with releases: never two holders at once
+    let mut held = None;
+    for (id, res, what) in &s.leases.log {
+        assert_eq!(res, "gpu0");
+        match *what {
+            "granted" => {
+                assert!(held.is_none(), "{:?}", s.leases.log);
+                held = Some(*id);
+            }
+            "released" if held == Some(*id) => held = None,
+            _ => {}
+        }
+    }
+    assert_eq!(s.leases.log.iter().filter(|e| e.2 == "granted").count(), 2);
+    // and the commands' own output agrees
+    let phase = |run: &str, p: &str| {
+        s.accepted
+            .iter()
+            .find(|m| m.run.to_string() == run && field(m, "phase") == Some(&Scalar::Str(p.into())))
+            .and_then(|m| m.ts)
+            .unwrap_or_else(|| panic!("{run} {p}"))
+    };
+    let (a0, a1, b0, b1) = (phase("bench/a", "start"), phase("bench/a", "end"), phase("bench/b", "start"), phase("bench/b", "end"));
+    assert!(a1 <= b0 || b1 <= a0, "overlap: a {a0}..{a1}, b {b0}..{b1}");
+    // holder is the wrapped run
+    let holders: Vec<String> = s.leases.all.values().map(|l| l.holder.to_string()).collect();
+    assert!(holders.contains(&"bench/a".to_string()) && holders.contains(&"bench/b".to_string()));
+}
+
+#[tokio::test]
+async fn lock_lost_stops_the_command() {
+    let fake = Fake::start().await;
+    fake.state.lock().unwrap().expire_on_renew = true;
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["lock", "gpu1", "--exclusive", "--ttl", "900ms", "--source", "bench", "--run", "lost", "--"];
+    let cmd = child("child_sleep_long");
+    rest.extend(cmd.iter().map(String::as_str));
+    let t = Instant::now();
+    let code = dash_relay::execute(args(d.path(), &fake.url, &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_ne!(code, 0);
+    assert!(t.elapsed() < Duration::from_secs(10), "stopped early: {:?}", t.elapsed());
+    let msgs = fake.accepted();
+    let last_state = for_run(&msgs, "bench/lost")
+        .into_iter()
+        .rev()
+        .find_map(|m| match &m.body {
+            Body::State(s) => Some(s.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(last_state.state, ReportedState::Error);
+    assert!(last_state.reason.unwrap().contains("lease"));
+}
+
+#[tokio::test]
+async fn lock_fails_clearly_or_opens() {
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["lock", "gpu0", "--flush-timeout", "100ms", "--"];
+    let cmd = child("child_lock_hold");
+    rest.extend(cmd.iter().map(String::as_str));
+    let code = dash_relay::execute(args(d.path(), &dead_url(), &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 1, "no server, no lock, no run");
+    let mut rest = vec!["lock", "gpu0", "--fail-open", "--flush-timeout", "100ms", "--"];
+    rest.extend(cmd.iter().map(String::as_str));
+    let code = dash_relay::execute(args(d.path(), &dead_url(), &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 0, "--fail-open runs anyway");
+}
+
+#[tokio::test]
+async fn acquire_and_release() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let env = TestEnv::new(&[("DASH_OWNER", "claude-code/s1")]);
+    let code = dash_relay::execute(args(d.path(), &fake.url, &["acquire", "gpu0", "--exclusive"]), &env).await.unwrap();
+    assert_eq!(code, 0);
+    let id = *fake.state.lock().unwrap().leases.all.keys().next().unwrap();
+    assert_eq!(fake.state.lock().unwrap().leases.all[&id].holder.to_string(), "claude-code/s1");
+    // a second acquire times out while the first holds it
+    let code = dash_relay::execute(args(d.path(), &fake.url, &["acquire", "gpu0", "--timeout", "200ms"]), &env).await.unwrap();
+    assert_eq!(code, 1);
+    let code = dash_relay::execute(args(d.path(), &fake.url, &["release", &id.to_string()]), &env).await.unwrap();
+    assert_eq!(code, 0);
+    assert!(fake.state.lock().unwrap().leases.log.iter().any(|e| e.0 == id && e.2 == "released"));
+    assert!(dash_relay::execute(args(d.path(), &fake.url, &["acquire", "gpu0"]), &TestEnv::new(&[])).await.is_err(), "needs a holder");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hook_posts_directly_and_fast() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let env_file = d.path().join("claude-env");
+    let env = TestEnv::new(&[("CLAUDE_ENV_FILE", env_file.to_str().unwrap())]);
+    let g = global(d.path(), &fake.url);
+    let start = r#"{"session_id":"abc","transcript_path":"/t.jsonl","cwd":"/w","hook_event_name":"SessionStart","source":"startup","model":"claude-opus-5"}"#;
+    // warm up (first use creates the relay id and state dirs)
+    dash_relay::hook::hook_with(&g, "SessionStart", &env, &mut start.as_bytes());
+    let t = Instant::now();
+    dash_relay::hook::hook_with(&g, "SessionStart", &env, &mut start.as_bytes());
+    let took = t.elapsed();
+    eprintln!("hook took {took:?}");
+    assert!(took < Duration::from_millis(200), "hook took {took:?}");
+    let todo = r#"{"session_id":"abc","hook_event_name":"PostToolUse","tool_name":"TodoWrite","tool_input":{"todos":[
+        {"content":"a","status":"completed","activeForm":"Doing a"},{"content":"b","status":"in_progress","activeForm":"Doing b"}]},"tool_response":{}}"#;
+    dash_relay::hook::hook_with(&g, "PostToolUse", &env, &mut todo.as_bytes());
+    let msgs = fake.accepted();
+    let run = for_run(&msgs, "claude-code/abc");
+    assert!(states(&run).contains(&ReportedState::Running));
+    let t = run.iter().find(|m| field(m, "todo.total").is_some()).expect("todo record");
+    assert_eq!(field(t, "todo.done"), Some(&Scalar::Num(1.0)));
+    assert_eq!(field(t, "todo.current"), Some(&Scalar::Str("Doing b".into())));
+    let envs = std::fs::read_to_string(&env_file).unwrap();
+    assert_eq!(envs, "export DASH_OWNER=claude-code/abc\n");
+    // garbage in: still fine, logged
+    dash_relay::hook::hook_with(&g, "Stop", &env, &mut "not json".as_bytes());
+    assert!(std::fs::read_to_string(d.path().join("hook-errors.log")).unwrap().contains("Stop"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn daemon_takes_queue_http_udp_and_leftover_spools() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("relay.toml"), "udp = \"127.0.0.1:0\"\nhttp = \"127.0.0.1:0\"\n").unwrap();
+    // Before the daemon: a send and a hook with the server down are queued,
+    // and a `run` left a spool behind.
+    let down = dead_url();
+    dash_relay::execute(args(d.path(), &down, &["send", "--run", "q/send", "n=1"]), &TestEnv::new(&[])).await.unwrap();
+    let hook_in = r#"{"session_id":"queued","hook_event_name":"Stop"}"#;
+    dash_relay::hook::hook_with(&global(d.path(), &down), "Stop", &TestEnv::new(&[]), &mut hook_in.as_bytes());
+    assert_eq!(dash_relay::context::queued_files(&d.path().join("queue")).len(), 2);
+    {
+        let dir = d.path().join("spools").join("r-old.1234");
+        let mut s = dash_relay::spool::Spool::open(&dir, "r-old.1234", 1 << 30).unwrap();
+        let m = dash_relay::ident::message("left/over".parse().unwrap(), None, Level::Info, Body::State(dash_proto::ingest::StateChange { state: ReportedState::Done, reason: None }));
+        s.append(vec![m]).unwrap();
+    }
+    let ctx = dash_relay::context::Ctx::load(&global(d.path(), &fake.url), &TestEnv::new(&[])).unwrap();
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move { dash_relay::daemon::daemon(&ctx, &TestEnv::new(&[]), Some(rx)).await });
+    // wait for daemon.json with the bound ports
+    let info_path = d.path().join("daemon.json");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let info: serde_json::Value = loop {
+        if let Ok(t) = std::fs::read_to_string(&info_path)
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&t)
+        {
+            break v;
+        }
+        assert!(Instant::now() < deadline, "daemon didn't start");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // a second daemon refuses
+    let ctx2 = dash_relay::context::Ctx::load(&global(d.path(), &fake.url), &TestEnv::new(&[])).unwrap();
+    let err = dash_relay::daemon::daemon(&ctx2, &TestEnv::new(&[]), Some(tokio::sync::watch::channel(true).1)).await.unwrap_err();
+    assert!(err.to_string().contains("already running"), "{err}");
+    // HTTP and UDP
+    let http = info["http"].as_str().unwrap().to_owned();
+    let resp = reqwest::Client::new().post(format!("http://{http}/ingest")).body("run=net/http step=5\nno run here\n").send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["accepted"], 1);
+    assert_eq!(body["rejected"][0]["line"], 2);
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.send_to(b"run=net/udp step=6", info["udp"].as_str().unwrap()).unwrap();
+    // a hook while the daemon runs goes through its queue
+    let live = r#"{"session_id":"live","hook_event_name":"UserPromptSubmit","prompt":"hi"}"#;
+    dash_relay::hook::hook_with(&global(d.path(), &fake.url), "UserPromptSubmit", &TestEnv::new(&[]), &mut live.as_bytes());
+    let want = ["q/send", "claude-code/queued", "left/over", "net/http", "net/udp", "claude-code/live"];
+    let msgs = fake
+        .wait_for("daemon inputs", Duration::from_secs(15), |m| want.iter().all(|r| m.iter().any(|x| x.run.to_string() == *r)))
+        .await;
+    assert_eq!(field(for_run(&msgs, "net/udp")[0], "step"), Some(&Scalar::Num(6.0)));
+    assert!(matches!(&for_run(&msgs, "claude-code/queued")[0].body, Body::State(s) if s.state == ReportedState::Idle));
+    // the leftover spool went out under its own relay id, then was removed
+    let reqs = fake.state.lock().unwrap().requests.clone();
+    assert!(reqs.iter().any(|r| matches!(r, Request::Command(Command::Ingest(b)) if b.origin.as_ref().unwrap().relay == "r-old.1234")));
+    let leftover = d.path().join("spools").join("r-old.1234");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while leftover.exists() && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tx.send(true).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(std::fs::read_dir(d.path().join("queue")).unwrap().filter(|e| e.as_ref().unwrap().path().extension().is_some_and(|x| x == "ndjson")).count(), 0);
+    assert!(!d.path().join("spools").join("r-old.1234").exists());
+    // the relay's own run
+    let msgs = fake.accepted();
+    assert!(msgs.iter().any(|m| m.run.source.as_str() == "dash-relay" && is_kind(m, "run")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hooks_send_their_backlog_first() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let env = TestEnv::new(&[]);
+    let down = dead_url();
+    let perm = r#"{"session_id":"o","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm x"}}"#;
+    dash_relay::hook::hook_with(&global(d.path(), &down), "PermissionRequest", &env, &mut perm.as_bytes());
+    assert!(d.path().join("direct-down").exists());
+    // within the memo window: queued without trying the server
+    let t = Instant::now();
+    let pre = r#"{"session_id":"o","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm x"}}"#;
+    dash_relay::hook::hook_with(&global(d.path(), &fake.url), "PreToolUse", &env, &mut pre.as_bytes());
+    assert!(t.elapsed() < Duration::from_millis(100));
+    assert!(fake.accepted().is_empty());
+    assert_eq!(dash_relay::context::queued_files(&d.path().join("queue")).len(), 2);
+    // memo expired (simulated): the next hook sends the backlog first, in order
+    std::fs::remove_file(d.path().join("direct-down")).unwrap();
+    let stop = r#"{"session_id":"o","hook_event_name":"Stop"}"#;
+    dash_relay::hook::hook_with(&global(d.path(), &fake.url), "Stop", &env, &mut stop.as_bytes());
+    let msgs = fake.accepted();
+    assert_eq!(states(&for_run(&msgs, "claude-code/o")), vec![ReportedState::NeedsInput, ReportedState::Running, ReportedState::Idle]);
+    assert!(dash_relay::context::queued_files(&d.path().join("queue")).is_empty());
+}
