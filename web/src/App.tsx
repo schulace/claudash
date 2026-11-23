@@ -1,6 +1,6 @@
 import { NavLink, Route, Routes } from "react-router-dom";
 import { useClient, useConnState, useWatch } from "./api/hooks";
-import { setTheme, useThemeChoice } from "./lib/theme";
+import { nextTheme, setTheme, useThemeChoice } from "./lib/theme";
 import { Overview } from "./pages/Overview";
 import { RunPage } from "./pages/Run";
 import { FieldsPage } from "./pages/Fields";
@@ -11,14 +11,35 @@ import { LogsPage } from "./pages/Logs";
 import { Login } from "./pages/Login";
 import { Notifier } from "./components/Notifier";
 import { Empty } from "./components/bits";
+import type { ConnState } from "./api/ws";
 
 function ConnDot() {
+  // ConnState = "connecting" | "open" | "reconnecting" | "unauthorized";
   const s = useConnState();
-  const color = s === "open" ? "green" : s === "unauthorized" ? "red" : "yellow";
-  const label = s === "open" ? "live" : s === "connecting" ? "connecting" : s === "reconnecting" ? "reconnecting…" : "logged out";
+  const connColors: Record<ConnState, string> = {
+    open: "green",
+    unauthorized: "red",
+    reconnecting: "yellow",
+    connecting: "yellow",
+  };
+
+  const connLabels: Record<ConnState, string> = {
+    open: "live",
+    connecting: "connecting",
+    reconnecting: "reconnecting...",
+    unauthorized: "logged out",
+  };
+
+  const [color, label] = [connColors[s], connLabels[s]];
   return (
-    <span className="flex items-center gap-1 text-xs text-muted" title={`live connection: ${s}`}>
-      <span className={`inline-block size-2 rounded-full ${s === "open" ? "" : "animate-pulse"}`} style={{ background: `rgb(var(--ctp-${color}))` }} />
+    <span
+      className="flex items-center gap-1 text-xs text-muted"
+      title={`live connection: ${s}`}
+    >
+      <span
+        className={`inline-block size-2 rounded-full ${s === "open" ? "" : "animate-pulse"}`}
+        style={{ background: `rgb(var(--ctp-${color}))` }}
+      />
       <span className="hidden sm:inline">{label}</span>
     </span>
   );
@@ -26,10 +47,14 @@ function ConnDot() {
 
 function ThemeButton() {
   const t = useThemeChoice();
-  const next = t === "auto" ? "frappe" : t === "frappe" ? "latte" : "auto";
-  const icon = t === "auto" ? "◐" : t === "frappe" ? "☾" : "☀";
+  const [next, icon] = nextTheme(t);
   return (
-    <button className="btn px-2 text-sm" onClick={() => setTheme(next)} title={`theme: ${t} (click for ${next})`} aria-label={`theme ${t}, switch to ${next}`}>
+    <button
+      className="btn px-2 text-sm"
+      onClick={() => setTheme(next)}
+      title={`theme: ${t} (click for ${next})`}
+      aria-label={`theme ${t}, switch to ${next}`}
+    >
       {icon}
     </button>
   );
@@ -37,10 +62,15 @@ function ThemeButton() {
 
 function AlertCount() {
   const w = useWatch({ q: "alerts", open_only: true });
-  const n = (w.data?.alerts ?? []).filter((a) => a.state === "firing" && !a.acked).length;
+  const n = (w.data?.alerts ?? []).filter(
+    (a) => a.state === "firing" && !a.acked,
+  ).length;
   if (!n) return null;
   return (
-    <span className="ml-1 rounded-full px-1.5 text-[11px] font-semibold" style={{ background: "rgb(var(--ctp-red))", color: "rgb(var(--on-red))" }}>
+    <span
+      className="ml-1 rounded-full px-1.5 text-[11px] font-semibold"
+      style={{ background: "rgb(var(--ctp-red))", color: "rgb(var(--on-red))" }}
+    >
       {n}
     </span>
   );
@@ -86,7 +116,8 @@ function Nav() {
 export function App() {
   const state = useConnState();
   const client = useClient();
-  if (state === "unauthorized") return <Login onDone={() => client.reconnectNow()} />;
+  if (state === "unauthorized")
+    return <Login onDone={() => client.reconnectNow()} />;
   return (
     <div className="min-h-dvh bg-base">
       <Nav />

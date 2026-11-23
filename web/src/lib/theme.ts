@@ -42,8 +42,22 @@ export function useThemeChoice(): ThemeChoice {
   );
 }
 
+export function nextTheme(tc: ThemeChoice): [ThemeChoice, string] {
+  const themes: Array<[ThemeChoice, string]> = [
+    ["auto", "◐"],
+    ["frappe", "☾"],
+    ["latte", "☀"],
+  ];
+  const curr = themes.findIndex((v) => v[0] === tc);
+  //TODO find a nice way around this cast
+  return themes[(curr + 1) % 3] as [ThemeChoice, string];
+}
+
 function systemDark(): boolean {
-  return typeof matchMedia !== "undefined" && matchMedia("(prefers-color-scheme: dark)").matches;
+  return (
+    typeof matchMedia !== "undefined" &&
+    matchMedia("(prefers-color-scheme: dark)").matches
+  );
 }
 
 /** The flavor actually shown. */
@@ -61,15 +75,39 @@ export function useFlavor(): Flavor {
 
 /** A palette color as CSS `rgb(...)`, read from the live CSS variables. */
 export function ctp(name: string, alpha?: number): string {
-  const raw = getComputedStyle(document.documentElement).getPropertyValue(`--ctp-${name}`).trim();
+  const raw = getComputedStyle(document.documentElement)
+    .getPropertyValue(`--ctp-${name}`)
+    .trim();
   if (!raw) return alpha === undefined ? "gray" : `rgba(128,128,128,${alpha})`;
   return alpha === undefined ? `rgb(${raw})` : `rgb(${raw} / ${alpha})`;
 }
 
 /** Chart series colors per flavor, ordered for distinctness and contrast on `base`. */
 export const SERIES_ACCENTS: { [F in Flavor]: string[] } = {
-  frappe: ["blue", "peach", "green", "mauve", "teal", "red", "yellow", "pink", "sky", "lavender"],
-  latte: ["blue", "red", "green", "mauve", "teal", "peach", "maroon", "sapphire", "pink", "lavender"],
+  frappe: [
+    "blue",
+    "peach",
+    "green",
+    "mauve",
+    "teal",
+    "red",
+    "yellow",
+    "pink",
+    "sky",
+    "lavender",
+  ],
+  latte: [
+    "blue",
+    "red",
+    "green",
+    "mauve",
+    "teal",
+    "peach",
+    "maroon",
+    "sapphire",
+    "pink",
+    "lavender",
+  ],
 };
 
 export function seriesColor(flavor: Flavor, i: number): string {
