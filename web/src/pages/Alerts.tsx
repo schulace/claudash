@@ -1,9 +1,10 @@
 import { useState } from "react";
 import type { AlertView } from "../gen/AlertView";
 import type { MuteTarget } from "../gen/MuteTarget";
-import { useCommand, useWatch } from "../api/hooks";
+import { useCall, useCommand, useWatch } from "../api/hooks";
+import { muteTargetKey } from "../api/reducers";
 import { splitRunRef } from "../lib/glob";
-import { formatClock, parseTs } from "../lib/time";
+import { formatClock, formatDuration, parseTs } from "../lib/time";
 import { useNow } from "../lib/hooks";
 import { Empty, ErrorNote, Loading, RunLink, Section, Since } from "../components/bits";
 
@@ -55,6 +56,7 @@ export function AlertsPage() {
   };
   const list = by[tab];
   return (
+    <>
     <Section title="Alerts">
       <div className="mb-3 flex gap-1" role="tablist">
         {(["firing", "pending", "history"] as Tab[]).map((t) => (
@@ -81,6 +83,7 @@ export function AlertsPage() {
                   {a.state === "resolved" ? `at ${formatClock(parseTs(a.since), now)}` : <>for <Since ts={a.since} /></>}
                 </span>
                 {a.acked && <span className="rounded border border-surface2 px-1 text-xs text-muted">acked</span>}
+                <Channels notify={a.notify} />
               </div>
               <div className="text-sm text-subtext1">{a.message}</div>
               {a.state !== "resolved" && (
@@ -103,7 +106,83 @@ export function AlertsPage() {
           ))}
         </ul>
       )}
-      <p className="mt-3 text-xs text-muted">Alert rules live in the server's TOML config and are read-only here. Mutes aren't listed: the API has no query for them yet.</p>
+      </Section>
+      <MutesSection />
+      <RulesSection />
+    </>
+  );
+}
+
+function targetText(t: MuteTarget): string {
+  return t.mute === "run" ? `run ${t.run}` : t.mute === "source" ? `source ${t.source}` : `rule "${t.rule}"`;
+}
+
+function MutesSection() {
+  const w = useWatch({ q: "mutes" });
+  const cmd = useCommand();
+  const now = useNow(1000);
+  const mutes = (w.data?.mutes ?? []).filter((m) => parseTs(m.until) > now).sort((a, b) => parseTs(a.until) - parseTs(b.until));
+  return (
+    <Section title={`Mutes (${mutes.length})`}>
+      <ErrorNote error={w.error ?? cmd.error} />
+      {mutes.length === 0 ? (
+        <Empty>Nothing is muted.</Empty>
+      ) : (
+        <ul className="m-0 list-none p-0">
+          {mutes.map((m) => (
+            <li key={muteTargetKey(m.target)} className="flex min-w-0 flex-wrap items-center gap-2 border-b border-surface0 py-1.5 text-sm">
+              <span className="min-w-0 truncate" title={targetText(m.target)}>
+                {targetText(m.target)}
+              </span>
+              <span className="text-xs tabular-nums text-muted" title={new Date(parseTs(m.until)).toLocaleString()}>
+                {formatDuration(parseTs(m.until) - now)} left
+              </span>
+              <button className="btn ml-auto px-2 text-xs" disabled={cmd.pending} onClick={() => void cmd.run({ cmd: "unmute", target: m.target })}>
+                unmute
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </Section>
+  );
+}
+
+function RulesSection() {
+  const r = useCall({ q: "alert_rules" });
+  const rules = r.data?.rules ?? [];
+  return (
+    <Section title={`Rules (${rules.length})`}>
+      <p className="mt-0 text-xs text-muted">Read-only: rules live in the server's TOML config, which it reloads when the file changes.</p>
+      <ErrorNote error={r.error} />
+      <ul className="m-0 list-none p-0">
+        {rules.map((x) => (
+          <li key={x.name} className="border-b border-surface0 py-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="font-medium">{x.name}</span>
+              {x.priority && <span className="rounded bg-surface0 px-1 text-xs">{x.priority}</span>}
+              <Channels notify={x.notify} />
+            </div>
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted">rule</summary>
+              <pre className="m-0 whitespace-pre-wrap break-all font-mono">{JSON.stringify(x.rule, null, 2)}</pre>
+            </details>
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
+function Channels({ notify }: { notify: string[] }) {
+  if (notify.length === 0) return null;
+  return (
+    <span className="flex flex-wrap gap-1">
+      {notify.map((c) => (
+        <span key={c} className="rounded border border-surface1 px-1 text-[11px] text-muted">
+          {c}
+        </span>
+      ))}
+    </span>
   );
 }

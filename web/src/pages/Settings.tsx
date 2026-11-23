@@ -89,13 +89,12 @@ function ServerCard() {
 
 function AttrIndexCard() {
   const cmd = useCommand();
+  const list = useCall({ q: "attr_indexes" });
   const [path, setPath] = useState("");
-  const [done, setDone] = useState<string[]>([]);
   const p = parseAttrPath(path);
-  const run = (kind: "create_attr_index" | "drop_attr_index") => {
-    if (!p) return;
-    void cmd.run({ cmd: kind, path: p }).then(() => setDone((d) => [`${kind === "create_attr_index" ? "created" : "dropped"} ${p.join(".")}`, ...d].slice(0, 5)));
-  };
+  const paths = list.data?.paths ?? [];
+  const exists = p !== null && paths.some((x) => JSON.stringify(x) === JSON.stringify(p));
+  const show = (x: string[]) => (x.every((k) => /^[\w-]+$/.test(k)) ? x.join(".") : JSON.stringify(x));
   return (
     <Card>
       <div className="mb-1 font-semibold">Attr indexes</div>
@@ -104,23 +103,35 @@ function AttrIndexCard() {
       </p>
       <div className="flex flex-wrap gap-2">
         <input className="field min-w-0 flex-1" placeholder="attr path" value={path} onChange={(e) => setPath(e.target.value)} aria-label="attr path" />
-        <button className="btn btn-primary text-sm" disabled={!p || cmd.pending} onClick={() => run("create_attr_index")}>
+        <button
+          className="btn btn-primary text-sm"
+          disabled={!p || exists || cmd.pending}
+          onClick={() => p && void cmd.run({ cmd: "create_attr_index", path: p }).then(() => setPath(""))}
+        >
           create
-        </button>
-        <button className="btn text-sm" disabled={!p || cmd.pending} onClick={() => run("drop_attr_index")}>
-          drop
         </button>
       </div>
       {path && !p && <div className="mt-1 text-xs text-red">Not a valid path.</div>}
-      <ErrorNote error={cmd.error} />
-      {done.length > 0 && (
-        <ul className="m-0 mt-2 list-none p-0 text-xs text-muted">
-          {done.map((d, i) => (
-            <li key={i}>{d}</li>
+      {exists && <div className="mt-1 text-xs text-muted">Already indexed.</div>}
+      <ErrorNote error={cmd.error ?? list.error} />
+      {paths.length === 0 ? (
+        <p className="mb-0 mt-2 text-xs text-muted">{list.isLoading ? "Loading…" : "No attr indexes yet."}</p>
+      ) : (
+        <ul className="m-0 mt-2 list-none p-0 text-sm">
+          {paths.map((x) => (
+            <li key={JSON.stringify(x)} className="flex items-center gap-2 border-b border-surface0 py-1">
+              <code className="min-w-0 flex-1 truncate">{show(x)}</code>
+              <button
+                className="btn px-2 text-xs"
+                disabled={cmd.pending}
+                onClick={() => confirm(`Drop the index on ${show(x)}?`) && void cmd.run({ cmd: "drop_attr_index", path: x })}
+              >
+                drop
+              </button>
+            </li>
           ))}
         </ul>
       )}
-      <p className="mb-0 mt-2 text-xs text-muted">The API has no query listing existing indexes yet, so they aren't shown here.</p>
     </Card>
   );
 }

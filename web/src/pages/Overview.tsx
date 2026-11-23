@@ -117,7 +117,7 @@ function FinishedRow({ n, depth }: { n: RunNode; depth: number }) {
 export function Overview() {
   const active = useWatch({ q: "runs", active: true });
   const [after] = useState(() => toRfc3339(Math.floor((Date.now() - FINISHED_WINDOW_MS) / 3_600_000) * 3_600_000));
-  const finished = useWatch({ q: "runs", status: ["done", "error"], started_after: after, limit: 200 });
+  const finished = useWatch({ q: "runs", status: ["done", "error"], last_seen_after: after, limit: 200 });
   const runs = useMemo(() => {
     const m = new Map<number, RunSummary>();
     for (const r of finished.data?.runs ?? []) m.set(r.id, r);
@@ -149,7 +149,7 @@ export function Overview() {
       {finishedRoots.length > 0 && (
         <details className="mb-6">
           <summary className="cursor-pointer text-[15px] font-semibold">
-            Finished <span className="text-sm font-normal text-muted">(started in the last 48 h, {countTree(finishedRoots)})</span>
+            Finished <span className="text-sm font-normal text-muted">(active in the last 48 h, {countTree(finishedRoots)})</span>
           </summary>
           <div className="mt-2">
             {finishedRoots.map((n) => (

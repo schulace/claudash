@@ -60,7 +60,7 @@ export function Since({ ts, suffix = "" }: { ts: string; suffix?: string }) {
 export function RunLink({ run, title, className = "" }: { run: RunRef; title?: string | null; className?: string }) {
   const { source, name } = splitRunRef(run);
   return (
-    <Link to={runPath(run)} className={`min-w-0 no-underline hover:underline ${className}`} style={{ color: "inherit" }} title={run}>
+    <Link to={runPath(run)} className={`min-w-0 no-underline hover:underline ${className}`} style={{ color: "inherit" }} title={title ? `${title}\n${run}` : run}>
       {title ? (
         <span className="font-medium">{title}</span>
       ) : (

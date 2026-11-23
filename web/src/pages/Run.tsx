@@ -7,6 +7,8 @@ import type { Level } from "../gen/Level";
 import type { RunStatus } from "../gen/RunStatus";
 import type { JsonValue } from "../gen/serde_json/JsonValue";
 import type { ProgressDef } from "../gen/ProgressDef";
+import type { EventView } from "../gen/EventView";
+import { describeEvent } from "../lib/events";
 import { useCommand, useWatch } from "../api/hooks";
 import { useNow, useProgress, useResolvedView, useViews } from "../lib/hooks";
 import { findView, seriesViewOf, type ResolvedView } from "../lib/views";
@@ -80,7 +82,7 @@ function Header({ d }: { d: RunDetail }) {
       )}
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge status={r.status} />
-        <h1 className="m-0 min-w-0 break-words text-lg font-semibold">{r.title ?? r.run}</h1>
+        <h1 className="m-0 min-w-0 flex-1 truncate text-lg font-semibold" title={r.title ? `${r.title}\n${r.run}` : r.run}>{r.title ?? r.run}</h1>
       </div>
       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
         {r.title && <span className="break-all">{r.run}</span>}
@@ -429,23 +431,32 @@ function Events({ run }: { run: string }) {
       ) : (
         <ul className="m-0 list-none p-0 text-sm">
           {events.map((e, i) => (
-            <li key={`${e.ts}-${i}`} className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-b border-surface0 py-1">
-              <span className="w-[5.5rem] shrink-0 tabular-nums text-xs text-muted" title={e.ts}>
-                {formatClock(parseTs(e.ts), now, true)}
-              </span>
-              <LevelBadge level={e.level} />
-              {e.name && <span className="font-mono text-xs text-mauve">{e.name}</span>}
-              <span className="min-w-0 flex-1 break-words">{e.msg}</span>
-              {e.attrs && Object.keys(e.attrs).length > 0 && (
-                <details className="w-full pl-[5.5rem] text-xs">
-                  <summary className="cursor-pointer text-muted">attrs</summary>
-                  <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-all font-mono">{JSON.stringify(e.attrs, null, 2)}</pre>
-                </details>
-              )}
-            </li>
+            <EventRow key={`${e.ts}-${i}`} e={e} now={now} />
           ))}
         </ul>
       )}
     </Section>
+  );
+}
+
+function EventRow({ e, now }: { e: EventView; now: number }) {
+  const d = describeEvent(e);
+  return (
+    <li className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-b border-surface0 py-1">
+      <span className="w-[5.5rem] shrink-0 tabular-nums text-xs text-muted" title={e.ts}>
+        {formatClock(parseTs(e.ts), now, true)}
+      </span>
+      <LevelBadge level={e.level} />
+      {d.tag && <span className="font-mono text-xs text-mauve">{d.tag}</span>}
+      {d.status && <StatusBadge status={d.status} />}
+      <span className="min-w-0 flex-1 break-words">{d.text}</span>
+      {d.block && <pre className="m-0 mt-1 max-h-60 w-full overflow-auto whitespace-pre-wrap break-all rounded bg-crust/40 p-2 font-mono text-xs">{d.block}</pre>}
+      {d.rest && (
+        <details className="w-full pl-[5.5rem] text-xs">
+          <summary className="cursor-pointer text-muted">attrs</summary>
+          <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-all font-mono">{JSON.stringify(d.rest, null, 2)}</pre>
+        </details>
+      )}
+    </li>
   );
 }

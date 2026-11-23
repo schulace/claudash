@@ -50,7 +50,7 @@ test("silent and lost are derived from timing; status changes are events", () =>
   send({ kind: "record", fields: { x: 1 } });
   expect(s.getRun("train/a")?.status).toBe("running");
   const ev = s.query({ q: "events", run: "train/a", name: "status", limit: 10 });
-  expect("ok" in ev && ev.ok.reply === "events" && ev.ok.events.map((e) => e.attrs?.status)).toEqual(["running", "lost", "silent"]);
+  expect("ok" in ev && ev.ok.reply === "events" && ev.ok.events.map((e) => e.attrs?.status)).toEqual(["running", "lost", "silent", "running"]); // newest first; the first one has from: null
 });
 
 test("leases: exclusive queue, grant on release, release when the holder finishes", () => {
@@ -77,4 +77,33 @@ test("watches: runs filter adds and removes; series watch gets points", () => {
   expect(ups).toContain("run");
   expect(ups[ups.length - 1]).toBe("run_removed");
   expect(changes.map((c) => updateFor(sw, c, s)).filter(Boolean).map((u) => u!.update)).toEqual(["points"]);
+});
+
+test("mutes: mute, list, unmute and expiry send mute / unmuted; delete_view sends view_removed", () => {
+  const { s, set } = mk();
+  const changes: Change[] = [];
+  s.onChange((c) => changes.push(c));
+  const mw = newWatch({ q: "mutes" }, s);
+  const vw = newWatch({ q: "views", scope: null }, s);
+  s.command({ cmd: "mute", target: { mute: "rule", rule: "x" }, for: "1m" });
+  s.command({ cmd: "mute", target: { mute: "run", run: "train/a" }, for: "1h" });
+  const m = s.query({ q: "mutes" });
+  expect("ok" in m && m.ok.reply === "mutes" && m.ok.mutes.length).toBe(2);
+  s.command({ cmd: "unmute", target: { mute: "run", run: "train/a" } });
+  set(T0 + 61_000);
+  s.tick();
+  const ups = changes.map((c) => updateFor(mw, c, s)).filter(Boolean).map((u) => u!.update);
+  expect(ups).toEqual(["mute", "mute", "unmuted", "unmuted"]);
+  s.command({ cmd: "put_view", scope: { scope: "source", source: "train" }, x_axis: { x: "n" } });
+  s.command({ cmd: "delete_view", scope: { scope: "source", source: "train" } });
+  expect(changes.map((c) => updateFor(vw, c, s)).filter(Boolean).map((u) => u!.update)).toEqual(["view", "view_removed"]);
+});
+
+test("new queries: alert rules (with channels), attr indexes", () => {
+  const { s } = mk();
+  const r = s.query({ q: "alert_rules" });
+  expect("ok" in r && r.ok.reply === "alert_rules" && r.ok.rules.find((x) => x.name === "agent needs me")?.browser).toBe(true);
+  s.command({ cmd: "create_attr_index", path: ["opt", "lr"] });
+  const a = s.query({ q: "attr_indexes" });
+  expect("ok" in a && a.ok.reply === "attr_indexes" && a.ok.paths).toEqual([["opt", "lr"]]);
 });

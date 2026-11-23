@@ -35,10 +35,12 @@ import type { ViewScope } from "../src/gen/ViewScope";
 import type { JsonValue } from "../src/gen/serde_json/JsonValue";
 import type { AttrFilter } from "../src/gen/AttrFilter";
 import type { ServerInfo } from "../src/gen/ServerInfo";
+import type { MuteView } from "../src/gen/MuteView";
+import type { AlertRuleView } from "../src/gen/AlertRuleView";
 import { parseDuration, parseTs, toRfc3339 } from "../src/lib/time";
 import { cleanFieldName } from "../src/lib/views";
 import { globMatch, splitRunRef } from "../src/lib/glob";
-import { viewScopeKey } from "../src/api/reducers";
+import { muteTargetKey, viewScopeKey } from "../src/api/reducers";
 
 export type Change =
   | { kind: "run"; run: RunSummary }
@@ -50,7 +52,10 @@ export type Change =
   | { kind: "resource"; resource: ResourceView }
   | { kind: "lease"; lease: LeaseView }
   | { kind: "field"; field: FieldInfo }
-  | { kind: "view"; view: View };
+  | { kind: "view"; view: View }
+  | { kind: "view_removed"; scope: ViewScope }
+  | { kind: "mute"; mute: MuteView }
+  | { kind: "unmuted"; target: MuteTarget };
 
 interface SeriesRec {
   ts_us: number[];
@@ -89,6 +94,7 @@ interface AlertRule {
   nanMetric?: string;
   waitingForMs?: number;
   forMs: number;
+  notify: string[];
   message: (r: RunRec) => string;
 }
 
@@ -99,12 +105,24 @@ const DEFAULT_TTL_MS = 5 * 60_000;
 const BUCKET_WIDTHS_S = [3600, 60, 10];
 
 const RULES: AlertRule[] = [
-  { name: "agent needs me", source: "claude-code", states: ["needs_input"], forMs: 30_000, message: (r) => `needs input: ${r.s.reason ?? ""}`.trim() },
-  { name: "agent finished its turn", source: "claude-code", states: ["idle"], forMs: 30_000, message: () => "idle: finished its turn" },
-  { name: "run went quiet", states: ["silent", "lost"], forMs: 0, message: (r) => `${r.s.status}` },
-  { name: "loss blew up", source: "train-*", nanMetric: "loss*", forMs: 0, message: () => "loss is NaN" },
-  { name: "stuck waiting for a lock", waitingForMs: 20 * 60_000, forMs: 0, message: () => "queued for a lock for over 20 min" },
+  { name: "agent needs me", source: "claude-code", states: ["needs_input"], forMs: 30_000, notify: ["phone", "browser"], message: (r) => `needs input: ${r.s.reason ?? ""}`.trim() },
+  { name: "agent finished its turn", source: "claude-code", states: ["idle"], forMs: 30_000, notify: ["phone", "browser"], message: () => "idle: finished its turn" },
+  { name: "run went quiet", states: ["silent", "lost"], forMs: 0, notify: ["phone"], message: (r) => `${r.s.status}` },
+  { name: "loss blew up", source: "train-*", nanMetric: "loss*", forMs: 0, notify: ["phone"], message: () => "loss is NaN" },
+  { name: "stuck waiting for a lock", waitingForMs: 20 * 60_000, forMs: 0, notify: ["browser"], message: () => "queued for a lock for over 20 min" },
 ];
+
+/** The rule as the server would show it (TOML shape, as JSON). */
+function ruleView(r: AlertRule): AlertRuleView {
+  const when: { [k: string]: JsonValue } = {};
+  if (r.states) when.state = r.states;
+  if (r.nanMetric) Object.assign(when, { metric: r.nanMetric, nan: true });
+  if (r.waitingForMs) when.waiting_for = `${r.waitingForMs / 60_000}m`;
+  const rule: { [k: string]: JsonValue } = { name: r.name, when, notify: r.notify };
+  if (r.source) rule.match = { source: r.source };
+  if (r.forMs) rule.for = `${r.forMs / 1000}s`;
+  return { name: r.name, notify: r.notify, browser: r.notify.includes("browser"), priority: r.name === "agent needs me" ? "high" : null, rule };
+}
 
 function err(code: "bad_request" | "not_found" | "conflict" | "internal", message: string): Response {
   return { error: { code, message } };
@@ -173,7 +191,7 @@ export class Store {
   private openAlert = new Map<string, number>(); // `${rule}|${run}` → alert id
   private condSince = new Map<string, number>();
   private nextAlertId = 1;
-  private mutes: { target: MuteTarget; until: number }[] = [];
+  private mutes: MuteView[] = [];
   private resources = new Map<string, ResourceRec>();
   private nextLeaseId = 1;
   private fence = 100;
@@ -256,6 +274,7 @@ export class Store {
         alive: null,
       };
       this.runs.set(ref, r);
+      this.addEvent(r, { ts, level: "info", name: "status", msg: "→ running", attrs: { status: "running", from: null, reason: null } });
     }
     return r;
   }
@@ -277,7 +296,7 @@ export class Store {
         level: status === "error" ? "error" : status === "needs_input" || status === "lost" || status === "silent" ? "warn" : "info",
         name: "status",
         msg: reason ? `${from} → ${status}: ${reason}` : `${from} → ${status}`,
-        attrs: { status, from, ...(reason ? { reason } : {}) },
+        attrs: { status, from, reason },
       });
       if (status === "done" || status === "error" || status === "lost") this.releaseHeldBy(r.s.run, at);
     }
@@ -354,13 +373,13 @@ export class Store {
     if (m.owner) {
       if (!r.s.owner && m.owner !== m.run) r.s = { ...r.s, owner: m.owner };
       else if (r.s.owner && r.s.owner !== m.owner)
-        this.addEvent(r, { ts: toRfc3339(at), level: "warn", name: "owner_changed", msg: `owner ${m.owner} (kept ${r.s.owner})` });
+        this.addEvent(r, { ts: toRfc3339(at), level: "warn", name: "owner_conflict", msg: `owner ${m.owner} (kept ${r.s.owner})`, attrs: { owner: m.owner, kept: r.s.owner } });
     }
     r.lastAny = Math.max(r.lastAny, at);
     if (m.kind !== "heartbeat") r.lastActivity = Math.max(r.lastActivity, at);
     const final = r.s.status === "done" || r.s.status === "error";
     if (final && m.kind !== "state" && m.kind !== "heartbeat") {
-      this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "reopened", msg: "a message arrived after the run ended" });
+      this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "reopened", msg: "a message arrived after the run ended", attrs: { from: r.s.status } });
       r.reported = "running";
     }
     switch (m.kind) {
@@ -416,7 +435,7 @@ export class Store {
         }
         if (Object.keys(attrs).length) this.patchAttrs(r, attrs, at);
         this.addPoints(r, at, step, values);
-        if (msg) this.addEvent(r, { ts: toRfc3339(at), level, msg, ...(m.stream ? { attrs: { stream: m.stream } } : {}) });
+        if (msg) this.addEvent(r, { ts: toRfc3339(at), level, name: "log", msg, ...(m.stream ? { attrs: { stream: m.stream } } : {}) });
         if (state) r.reported = state;
         break;
       }
@@ -451,7 +470,7 @@ export class Store {
     const after = mergePatch(before, patch);
     for (const k of Object.keys(patch)) {
       if (JSON.stringify(before[k]) !== JSON.stringify(after[k]) && before[k] !== undefined)
-        this.addEvent(r, { ts: toRfc3339(at), level: "debug", name: "attr_changed", msg: `${k} = ${JSON.stringify(after[k] ?? null)}`, attrs: { key: k } });
+        this.addEvent(r, { ts: toRfc3339(at), level: "debug", name: "attr_changed", attrs: { key: k, from: before[k] ?? null, to: after[k] ?? null } });
     }
     r.s = { ...r.s, attrs: after };
   }
@@ -483,7 +502,8 @@ export class Store {
     for (const r of this.runs.values()) if (this.derive(r, now)) this.emit({ kind: "run", run: r.s });
     this.expireLeases(now);
     this.evalAlerts(now);
-    this.mutes = this.mutes.filter((m) => m.until > now);
+    for (const m of this.mutes.filter((m) => parseTs(m.until) <= now)) this.emit({ kind: "unmuted", target: m.target });
+    this.mutes = this.mutes.filter((m) => parseTs(m.until) > now);
   }
 
   private evalAlerts(now: number) {
@@ -517,7 +537,7 @@ export class Store {
           const state: AlertState = now - since >= rule.forMs ? "firing" : "pending";
           const cur = openId !== undefined ? this.alerts.get(openId) : undefined;
           if (!cur) {
-            const a: AlertView = { id: this.nextAlertId++, rule: rule.name, run: r.s.run, state, since: toRfc3339(since), acked: false, message: rule.message(r) };
+            const a: AlertView = { id: this.nextAlertId++, rule: rule.name, run: r.s.run, state, since: toRfc3339(since), acked: false, message: rule.message(r), notify: rule.notify, browser: rule.notify.includes("browser") };
             this.alerts.set(a.id, a);
             this.openAlert.set(key, a.id);
             this.emit({ kind: "alert", alert: a });
@@ -822,6 +842,12 @@ export class Store {
       }
       case "server":
         return { ok: { reply: "server", ...this.serverInfo() } };
+      case "alert_rules":
+        return { ok: { reply: "alert_rules", rules: RULES.map(ruleView) } };
+      case "mutes":
+        return { ok: { reply: "mutes", mutes: this.mutes.filter((m) => parseTs(m.until) > this.now()) } };
+      case "attr_indexes":
+        return { ok: { reply: "attr_indexes", paths: this.attrIndexes } };
     }
   }
 
@@ -843,7 +869,16 @@ export class Store {
       case "mute": {
         const ms = parseDuration(c.for);
         if (!Number.isFinite(ms)) return err("bad_request", `bad duration ${c.for}`);
-        this.mutes.push({ target: c.target, until: this.now() + ms });
+        const mv: MuteView = { target: c.target, until: toRfc3339(this.now() + ms) };
+        this.mutes = [...this.mutes.filter((m) => muteTargetKey(m.target) !== muteTargetKey(c.target)), mv];
+        this.emit({ kind: "mute", mute: mv });
+        return ok;
+      }
+      case "unmute": {
+        const k = muteTargetKey(c.target);
+        if (!this.mutes.some((m) => muteTargetKey(m.target) === k)) return err("not_found", "not muted");
+        this.mutes = this.mutes.filter((m) => muteTargetKey(m.target) !== k);
+        this.emit({ kind: "unmuted", target: c.target });
         return ok;
       }
       case "acquire": {
@@ -879,8 +914,7 @@ export class Store {
         const v = this.views.get(k);
         if (!v) return err("not_found", "no such view");
         this.views.delete(k);
-        // No "view removed" update exists; send an empty view for the scope.
-        this.emit({ kind: "view", view: { scope: c.scope, x_axis: { x: "time" } } });
+        this.emit({ kind: "view_removed", scope: c.scope });
         return ok;
       }
       case "create_attr_index":

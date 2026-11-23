@@ -61,11 +61,21 @@ export function updateFor(w: WatchState, c: Change, store: Store): Update | null
     case "fields":
       return c.kind === "field" && c.field.source === q.source ? { update: "field", ...c.field } : null;
     case "views":
+      if (c.kind === "view_removed") {
+        if (q.scope && viewScopeKey(q.scope) !== viewScopeKey(c.scope)) return null;
+        return { update: "view_removed", scope: c.scope };
+      }
       if (c.kind !== "view") return null;
       if (q.scope && viewScopeKey(q.scope) !== viewScopeKey(c.view.scope)) return null;
       return { update: "view", ...c.view };
+    case "mutes":
+      if (c.kind === "mute") return { update: "mute", ...c.mute };
+      if (c.kind === "unmuted") return { update: "unmuted", target: c.target };
+      return null;
     case "ingest_rules":
     case "server":
+    case "alert_rules":
+    case "attr_indexes":
       return null;
   }
 }

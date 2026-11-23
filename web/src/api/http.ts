@@ -51,8 +51,32 @@ export async function login(token: string): Promise<void> {
   if (!res.ok) throw new DashError("internal", `login failed: HTTP ${res.status}`);
 }
 
-/** Used by the WebSocket client when a connection fails before `hello`. */
+/** `GET /api/v1/session` (no auth): whether this browser is logged in. */
+export const SESSION_PATH = "/api/v1/session";
+
+export interface SessionInfo {
+  authenticated: boolean;
+  auth_disabled: boolean;
+}
+
+function isSessionInfo(x: unknown): x is SessionInfo {
+  return typeof x === "object" && x !== null && typeof (x as SessionInfo).authenticated === "boolean";
+}
+
+/**
+ * Do we need the login page? Asks `/api/v1/session`; if that endpoint is
+ * missing or odd, falls back to whether `/rpc` answers 401.
+ */
 export async function probeAuth(): Promise<"ok" | "unauthorized" | "down"> {
+  try {
+    const res = await fetch(SESSION_PATH, { credentials: "same-origin", headers: { accept: "application/json" } });
+    if (res.ok) {
+      const body: unknown = await res.json().catch(() => null);
+      if (isSessionInfo(body)) return body.authenticated || body.auth_disabled ? "ok" : "unauthorized";
+    }
+  } catch {
+    return "down";
+  }
   try {
     const r = await rpc({ query: { q: "server" } });
     if ("error" in r && r.error.code === "unauthorized") return "unauthorized";

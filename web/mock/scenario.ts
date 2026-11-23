@@ -24,6 +24,13 @@ class Producer {
     if (r.rejected.length) console.warn("mock ingest rejected", r.rejected);
   }
   state(now: number, state: ReportedState, reason?: string) {
+    // What `dash relay run` sends when the wrapped process exits.
+    const exit = reason ? /^exit (\d+)(?::\s*(.*))?$/.exec(reason) : null;
+    if (exit) {
+      const code = Number(exit[1]);
+      const tail = code === 0 ? "" : `Traceback (most recent call last):\n  File "train.py", line 212, in step\n${exit[2] ?? "error"}`;
+      this.send(now, code === 0 ? "info" : "error", { kind: "event", name: "exit", msg: null, attrs: { code, stderr_tail: tail } });
+    }
     const level: Level = state === "error" ? "error" : state === "needs_input" ? "warn" : "info";
     this.send(now, level, { kind: "state", state, ...(reason ? { reason } : {}) });
   }

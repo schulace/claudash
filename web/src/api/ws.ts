@@ -129,6 +129,11 @@ export class WsClient {
     this.sock = null;
   }
 
+  /** Show the login page without trying to connect (the session check said so). */
+  markUnauthorized(): void {
+    this.setState("unauthorized");
+  }
+
   /** Reconnect now (after login, or when the tab comes back online). */
   reconnectNow(): void {
     if (this.stopped) return;

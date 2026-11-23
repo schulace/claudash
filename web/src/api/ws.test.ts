@@ -204,7 +204,7 @@ describe("reducers", () => {
     const ev = (ts: string) => ({ run: "s/r", ts, level: "info" as const, msg: ts });
     const r = applyUpdate(qe, { reply: "events", events: [ev("2026-01-02T00:00:00Z"), ev("2026-01-01T00:00:00Z")] }, { update: "event", ...ev("2026-01-03T00:00:00Z") });
     expect(r !== "resync" && r.reply === "events" && r.events.map((e) => e.msg)).toEqual(["2026-01-03T00:00:00Z", "2026-01-02T00:00:00Z"]);
-    const a = { id: 1, rule: "x", run: "s/r", state: "firing" as const, since: "t", acked: false, message: "" };
+    const a = { id: 1, rule: "x", run: "s/r", state: "firing" as const, since: "t", acked: false, message: "", notify: [], browser: false };
     const r2 = applyUpdate({ q: "alerts", open_only: true }, { reply: "alerts", alerts: [a] }, { update: "alert", ...a, state: "resolved" });
     expect(r2 !== "resync" && r2.reply === "alerts" && r2.alerts.length).toBe(0);
   });
@@ -213,5 +213,20 @@ describe("reducers", () => {
     const r = applyUpdate({ q: "views", scope: null }, { reply: "views", views: [v] }, { update: "view", ...v, x_axis: { x: "n" } });
     expect(r !== "resync" && r.reply === "views" && r.views).toEqual([{ ...v, x_axis: { x: "n" } }]);
     expect(applyUpdate(q, { reply: "runs", runs: [] }, { update: "resync" })).toBe("resync");
+  });
+});
+
+describe("new updates", () => {
+  test("view_removed drops the view; mute / unmuted keep the mutes list", () => {
+    const v = { scope: { scope: "source" as const, source: "a" }, x_axis: { x: "time" as const } };
+    const r = applyUpdate({ q: "views", scope: null }, { reply: "views", views: [v] }, { update: "view_removed", scope: v.scope });
+    expect(r !== "resync" && r.reply === "views" && r.views).toEqual([]);
+    const qm: Query = { q: "mutes" };
+    const t = { mute: "rule" as const, rule: "x" };
+    let m = applyUpdate(qm, { reply: "mutes", mutes: [] }, { update: "mute", target: t, until: "2026-11-23T11:00:00Z" });
+    m = applyUpdate(qm, m as Exclude<typeof m, "resync">, { update: "mute", target: t, until: "2026-11-23T12:00:00Z" });
+    expect(m !== "resync" && m.reply === "mutes" && m.mutes.map((x) => x.until)).toEqual(["2026-11-23T12:00:00Z"]);
+    m = applyUpdate(qm, m as Exclude<typeof m, "resync">, { update: "unmuted", target: t });
+    expect(m !== "resync" && m.reply === "mutes" && m.mutes.length).toBe(0);
   });
 });

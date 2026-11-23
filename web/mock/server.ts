@@ -1,10 +1,13 @@
 // Mock dash server (Bun.serve) for UI development: `/api/v1/rpc`,
 // `/api/v1/ws` (hello, call/watch/cancel, ping), `/api/v1/ingest` (NDJSON),
-// `/api/v1/login`, `/api/health`, with live fake data.
+// `/api/v1/login`, `/api/v1/session`, `/api/health`, with live fake data.
 //
 //   MOCK_PORT=7799    port (default 7799)
 //   MOCK_TOKEN=secret require login with this UI token (default: no auth)
 //   MOCK_CHAOS=1      drop connections and send resyncs now and then
+//
+// `acquire` with `wait` answers at once with the lease as it is (granted
+// or queued), which is what the real server returns when a wait runs out.
 import type { ServerWebSocket } from "bun";
 import type { ClientFrame } from "../src/gen/ClientFrame";
 import type { ServerFrame } from "../src/gen/ServerFrame";
@@ -95,12 +98,13 @@ const server = Bun.serve<Conn, never>({
     const url = new URL(req.url);
     const path = url.pathname;
     if (path === "/api/health") return json({ app: "dash", version: "0.0.0-mock", instance_id: store.instanceId, data_dir: "(mock)" });
+    if (path === "/api/v1/session") return json({ authenticated: authed(req), auth_disabled: !TOKEN });
     if (path === "/api/v1/login" && req.method === "POST") {
       const body = (await req.json().catch(() => null)) as { token?: unknown } | null;
       if (TOKEN && body?.token !== TOKEN) return json({ error: { code: "unauthorized", message: "wrong token" } }, 401);
       const sid = crypto.randomUUID();
       sessions.add(sid);
-      return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/` });
+      return new Response(null, { status: 204, headers: { "set-cookie": `${COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/` } });
     }
     if (!authed(req)) return json({ error: { code: "unauthorized", message: "log in first" } }, 401);
     if (path === "/api/v1/ws") {

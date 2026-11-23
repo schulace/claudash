@@ -8,6 +8,7 @@ import type { RunSummary } from "../gen/RunSummary";
 import type { EventView } from "../gen/EventView";
 import type { View } from "../gen/View";
 import type { ViewScope } from "../gen/ViewScope";
+import type { MuteTarget } from "../gen/MuteTarget";
 import type { RunFilter } from "../gen/RunFilter";
 import { globMatch } from "../lib/glob";
 
@@ -16,6 +17,10 @@ export const MAX_LIVE_POINTS = 20_000;
 
 export function viewScopeKey(s: ViewScope): string {
   return s.scope === "source" ? `source:${s.source}` : `run:${s.run}`;
+}
+
+export function muteTargetKey(t: MuteTarget): string {
+  return t.mute === "run" ? `run:${t.run}` : t.mute === "source" ? `source:${t.source}` : `rule:${t.rule}`;
 }
 
 function upsertBy<T>(list: readonly T[], item: T, same: (a: T) => boolean): T[] {
@@ -39,6 +44,7 @@ function runMatchesLocally(f: RunFilter, r: RunSummary): boolean {
   if (f.owner && r.owner !== f.owner) return false;
   if (f.status && f.status.length > 0 && !f.status.includes(r.status)) return false;
   if (f.active && (r.status === "done" || r.status === "error")) return false;
+  if (f.last_seen_after && Date.parse(r.last_seen.replace(/(\.\d{3})\d+/, "$1")) < Date.parse(f.last_seen_after)) return false;
   return true;
 }
 
@@ -163,10 +169,26 @@ export function applyUpdate(query: Query, reply: Reply, update: Update): Reply |
       return { ...reply, fields: upsertBy(reply.fields, f, (x) => x.field === f.field) };
     }
     case "views": {
+      if (update.update === "view_removed") {
+        const k = viewScopeKey(update.scope);
+        return { ...reply, views: reply.views.filter((x) => viewScopeKey(x.scope) !== k) };
+      }
       if (update.update !== "view") return reply;
       const v = stripTag(update) as View;
       const k = viewScopeKey(v.scope);
       return { ...reply, views: upsertBy(reply.views, v, (x) => viewScopeKey(x.scope) === k) };
+    }
+    case "mutes": {
+      if (update.update === "mute") {
+        const m = stripTag(update);
+        const k = muteTargetKey(m.target);
+        return { ...reply, mutes: upsertBy(reply.mutes, m, (x) => muteTargetKey(x.target) === k) };
+      }
+      if (update.update === "unmuted") {
+        const k = muteTargetKey(update.target);
+        return { ...reply, mutes: reply.mutes.filter((x) => muteTargetKey(x.target) !== k) };
+      }
+      return reply;
     }
     default:
       return reply;

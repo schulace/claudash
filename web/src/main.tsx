@@ -8,8 +8,14 @@ import { ClientContext } from "./api/hooks";
 import { WsClient, defaultWsUrl } from "./api/ws";
 import { probeAuth } from "./api/http";
 
+// Same-origin, relative URLs only (works from any host on the LAN).
 const client = new WsClient({ url: defaultWsUrl(), probeAuth });
-client.start();
+// Ask whether we're logged in before opening the socket, so a logged-out
+// browser goes straight to the login page.
+void probeAuth().then((r) => {
+  if (r === "unauthorized") client.markUnauthorized();
+  else client.start();
+});
 // Come back quickly after sleep / network changes instead of waiting out the backoff.
 window.addEventListener("online", () => client.reconnectNow());
 document.addEventListener("visibilitychange", () => {

@@ -28,7 +28,8 @@ export function Notifier() {
   useEffect(() => {
     const alerts = w.data?.alerts;
     if (!alerts) return;
-    const firing = alerts.filter((a) => a.state === "firing");
+    // Only alerts whose rule has a `browser` channel raise a notification.
+    const firing = alerts.filter((a) => a.state === "firing" && a.browser);
     if (seen.current === null) {
       seen.current = new Set(firing.map((a) => a.id)); // don't notify for what was already firing
       return;
