@@ -349,6 +349,19 @@ tokens):
 A session with neither link (a plain CLI with Remote Control off) gets the
 resume command in the UI.
 
+**Archive follows the Claude app (one way).** The desktop app keeps its
+Code sessions in `<data>/claude-code-sessions/<account>/<org>/`
+(undocumented): `archived-sessions.idx` lists archived sessions by the
+app's `local_…` id, and each `local_<id>.json` has `cliSessionId`. On every
+hook the relay stats the index. When it changed, the relay reads it and,
+for sessions not yet mirrored, their `cliSessionId` (only that field), and
+sends `archive_run` for `claude-code/<cliSessionId>`: at most 5 per hook,
+stopping at the first failure, and remembered in `<state>/app-archive.json`.
+An ingest token may archive (never unarchive) runs in its scope for this.
+Unarchiving in the app isn't mirrored, and a session that sends a state
+again reopens and unarchives its run as usual. Archives made while no session
+runs are picked up by the next hook of any session.
+
 **Subagents.** Claude Code doesn't send SubagentStart/SubagentStop for an
 agent spawned by another agent. The relay reads each agent's
 `<session>/subagents/agent-<id>.meta.json` (undocumented) the first time it

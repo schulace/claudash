@@ -6,6 +6,7 @@
 //! for the daemon.
 
 pub mod client;
+pub mod appsync;
 pub mod config;
 pub mod context;
 pub mod daemon;

@@ -121,6 +121,9 @@ pub fn check_access(access: &Access, req: &Request) -> Result<(), ApiError> {
         Request::Command(Command::Ingest(_)) => true,
         Request::Command(Command::Acquire(a)) => scope_allows(sources, &a.holder),
         Request::Command(Command::Renew { .. } | Command::Release { .. }) => true,
+        // Archiving (never unarchiving) runs it may write: the relay mirrors a
+        // chat archived in the Claude app.
+        Request::Command(Command::ArchiveRun { run, archived: true }) => scope_allows(sources, run),
         Request::Query(Query::Lease { .. } | Query::Resources | Query::Server) => true,
         _ => false,
     };
@@ -546,6 +549,10 @@ mod tests {
         };
         assert!(check_access(&a, &acq("train-seg/a")).is_ok());
         assert!(check_access(&a, &acq("other/a")).is_err());
+        let archive = |run: &str, archived: bool| Request::Command(Command::ArchiveRun { run: run.parse().unwrap(), archived });
+        assert!(check_access(&a, &archive("train-seg/a", true)).is_ok(), "archive what it may write");
+        assert!(check_access(&a, &archive("train-seg/a", false)).is_err(), "never unarchive");
+        assert!(check_access(&a, &archive("other/a", true)).is_err(), "only in its scope");
         assert!(check_access(&Access::Full, &Request::Query(Query::Runs(RunFilter::default()))).is_ok());
     }
 }

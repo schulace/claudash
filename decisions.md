@@ -183,3 +183,8 @@ After the first build (2026-11-23):
   - `subagents/agent-<id>.meta.json` gives a subagent's parent, description
     and `finished`, since nested agents get no stop hook.
   - The owner falls back to `CLAUDE_CODE_SESSION_ID`.
+- **2026-11-23: Archiving a chat in the Claude app archives its run** (one
+  way, the user's request). The relay reads the app's
+  `archived-sessions.idx` and the archived sessions' `cliSessionId`, from
+  hooks, gated on the index's mtime. Ingest tokens may now archive runs in
+  their scope, but never unarchive.

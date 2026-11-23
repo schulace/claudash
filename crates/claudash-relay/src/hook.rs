@@ -941,6 +941,10 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
         println!("{}", session_start_output(&exe));
     }
     deliver_quick(ctx, &out.messages, DIRECT_BUDGET)?;
+    // Chats archived in the Claude app: archived on the dashboard too.
+    if let Err(e) = crate::appsync::sync(ctx, dirs::data_local_dir().as_deref(), dirs::data_dir().as_deref()) {
+        log_error(&ctx.state_dir, "app archive sync", &e);
+    }
     if event == "SessionEnd" {
         let _ = fs::remove_file(state_path(&ctx.state_dir, &session));
         let _ = fs::remove_file(state_path(&ctx.state_dir, &session).with_extension("lock"));
