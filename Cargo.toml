@@ -13,3 +13,4 @@ serde_json = "1"
 jiff = { version = "0.2", features = ["serde"] }
 humantime = "2"
 thiserror = "2"
+regex = "1"

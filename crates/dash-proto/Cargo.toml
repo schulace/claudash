@@ -11,3 +11,4 @@ serde_json.workspace = true
 jiff.workspace = true
 humantime.workspace = true
 thiserror.workspace = true
+regex.workspace = true

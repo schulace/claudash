@@ -1,12 +1,15 @@
 # dash — design
 
 A self-hosted dashboard for coding agents and the programs they spawn. Agents
-and processes push small JSON messages (stats, state changes, logs). dash
-stores them, graphs every metric over time, tracks each run's state, and
-alerts a human when something needs attention: an agent waiting for input, a
-run that went silent, a training loss that turned NaN.
+and processes push small messages (stats, state changes, logs) through a
+relay. dash stores them, graphs every metric over time, tracks each run's
+state and its owner, hands out locks on shared resources such as the GPU,
+and alerts a human when something needs attention: an agent waiting for
+input or done with its turn, a run that went silent, a loss that turned NaN.
 
-Status: draft v0.2, 2026-11-23. Wire types: `crates/dash-proto` (source of truth).
+Status: draft v0.3, 2026-11-23.
+**Wire types: `crates/dash-proto` is the source of truth.** This document
+summarizes them and must follow the code.
 
 ---
 
@@ -15,33 +18,34 @@ Status: draft v0.2, 2026-11-23. Wire types: `crates/dash-proto` (source of truth
 **Goals**
 - One binary, one Docker image, runnable anywhere. No OS-specific APIs. The
   same binary runs natively on Windows, macOS and Linux.
-- A **simple, strictly typed JSON protocol**, defined in Rust
-  (`crates/dash-proto`), that a bash one-liner can still speak. Every metric
-  sample is kept, not aggregated away. Times are never ambiguous numbers.
-- **Runs and state come first**: each agent session or job is a run with a
-  state (running, idle, needs_input, error, done), and the server works out
-  silent and lost runs.
-- Graphs over time *or* over step, live updates over WebSocket, comparing
-  runs, **progress bars with projected finish times**.
-- Every run knows its **owner** (the agent or job that launched it), and
-  "everything spawned by X" is an indexed query.
-- Alerts to a phone (ntfy), webhooks and the browser, with debounce, dedupe
-  and acknowledgement.
-- A **relay** (same binary) between scripts and the server. It watches files,
-  reads stdin and UDP, wraps processes, and handles Claude Code hooks.
-  Batching, retries and an on-disk queue live there, so scripts never touch
-  the network.
-- **OTLP as an optional input** (a later milestone), mapped into our model at
-  the edge.
+- **Scripts don't need JSON.** The relay reads logfmt (`step=3 loss=0.2`),
+  plain text, progress bars or JSON from files, pipes and wrapped processes.
+- **Strictly typed wire**, defined in Rust: timestamps and durations are
+  never ambiguous numbers, every message has a level and an owner.
+- **The person at the dashboard has the final say** on what a field means:
+  ingest rules (server-side, applied to new data) and views (client-side,
+  applied to everything shown), with sensible defaults.
+- Runs and state come first: running, idle, needs_input, error, done, plus
+  `silent` and `lost` worked out by the server.
+- Charts over time, step, message count or any other field; progress bars
+  with ETAs computed in the browser; comparing runs.
+- **Indexed queries** over runs: by owner or subtree, source, status, time
+  and any attr path.
+- **Locks and leases** on named resources (`gpu0`), so agents can get
+  exclusive access for benchmarks.
+- **One API, two transports**: the same typed requests over HTTP and
+  WebSocket, with live updates on WebSocket.
+- Alerts to a phone (ntfy), webhooks and the browser.
+- SQLite storage using only features Postgres also has, so a Postgres
+  backend is possible later.
+- OTLP as an optional input (milestone M5).
 
 **Non-goals (v1)**
-- Controlling agents (answering prompts, sending messages). The design leaves
-  room for it (§13).
-- Multiple users or tenants, RBAC, SSO.
-- General-purpose observability: high-cardinality labels, distributed
-  tracing, PromQL.
-- Clustering and high availability. One server process owns one data
-  directory.
+- Controlling agents (answering prompts). Room is left for it (§14).
+- Re-interpreting data already stored at the server (a "migrate" feature
+  may come later; views cover display).
+- Multiple users, RBAC, SSO. Clustering and high availability.
+- General-purpose observability (high-cardinality labels, tracing, PromQL).
 
 ---
 
@@ -49,390 +53,412 @@ Status: draft v0.2, 2026-11-23. Wire types: `crates/dash-proto` (source of truth
 
 | Term | Meaning |
 |---|---|
-| **source** | A stable name for a kind of producer: `claude-code`, `train-seg`, `render-farm`. |
-| **run** | One instance of a source: an agent session, a training run, a process invocation. Identified by `(source, run)`. Has a state, schemaless `attrs` (a JSON object, merged on update), optional `owner` (parent) run, timestamps and an expected heartbeat interval. |
-| **series** | One metric within one run: `(source, run, name)`, for example `train-seg / seg-2026-11-23a / loss.train`. Points are `(ts, n, step, f64)`, where `n` is the run's metric-message counter (§3.4). |
-| **event** | A timestamped JSON document attached to a run: a log line, a tool call, a state change, an alert. Schemaless. |
-| **state** | The run's current lifecycle state (§6). |
-| **progress** | A named bar in a run (`epoch 15/30`), with a server-estimated rate and ETA (§6a). |
-| **rule / alert** | A rule matches runs and a condition. An alert is one rule firing for one run (§7). |
+| **source** | A stable name for a kind of producer: `claude-code`, `train-seg`. |
+| **run** | One instance of a source, identified by `source/run`: an agent session, a training run, a process invocation. Has a status, schemaless `attrs`, an optional **owner** (the run that launched it), timestamps, and a **message counter `n`**. |
+| **record** | A bag of raw fields from one line the relay read. Interpreted by ingest rules, then discarded. |
+| **series** | One metric in one run: `(run, name)`. Points are `(ts, n, step?, value)`. All points from one message share `n`, which lets views plot any series against any other. |
+| **event** | A timestamped JSON document on a run: a log line, a tool call, a state change, an alert. |
+| **ingest rule** | Server-side, per source and field: how incoming fields are stored. Applies to new data only. |
+| **view** | Client-side, per source or run: how stored series are displayed (time formats, x-axis, units, progress bars). Applies to all data. |
+| **resource / lease** | A named lockable thing (`gpu0`) and one run's hold on it or place in its queue. |
+| **rule / alert** | An alert rule matches runs and a condition; an alert is one rule firing for one run. |
 
-**Deliberate choice: attributes attach to runs and events, not to series.**
-There are no per-point labels. A series is just a metric name inside a run.
-This sidesteps the cardinality problem completely (no exploding label sets)
-and matches how runs are looked at: "this run's loss", compared across runs
-that share attrs such as `lr=3e-4`. Per-point labels can come later if a real
-need shows up.
+**Attrs attach to runs and events, not to series.** No per-point labels,
+so no cardinality blow-up.
 
 ---
 
-## 3. Wire protocol v1
+## 3. Ingest messages
 
-**The source of truth is Rust code: [`crates/dash-proto`](../crates/dash-proto/src/lib.rs).**
-`ingest.rs` defines what producers send, `live.rs` the WebSocket API,
-`names.rs` and `time.rs` the identifiers and time types. This section is a
-readable summary and must follow the code. A JSON Schema can be generated
-from the types later for people writing producers in other languages.
+Types: [`dash-proto/src/ingest.rs`](../crates/dash-proto/src/ingest.rs).
+Encoding is JSON. RON was considered for its types, but it has no date or
+duration type either and almost nothing outside Rust can write it.
 
-Encoding is JSON. RON was considered for its type system, but it has **no
-built-in date or duration type either**, and almost nothing outside Rust can
-write it, which would rule out `echo`/`printf` from bash. JSON with strict
-types for time solves the actual problem:
-
-- **Timestamps are always RFC 3339 strings with an offset**:
-  `"2026-11-23T10:00:00.123Z"`. Numbers and strings with no offset are
-  rejected. No guessing of seconds vs milliseconds, ever. Missing → the time
-  the server received the message.
-- **Durations are always strings with units**: `"250ms"`, `"30s"`,
-  `"1h 30m"`. Bare numbers are rejected.
-- Unknown fields are rejected (typos fail loudly). Unknown `kind`s are
-  rejected.
-- NaN and infinities, which JSON can't carry, are the strings `"NaN"`,
-  `"Inf"`, `"-Inf"`.
+- **Timestamps are RFC 3339 strings with an offset** (`"2026-11-23T10:00:00.123Z"`).
+  Numbers and strings without an offset are rejected. Raw unix numbers can
+  still arrive as *record fields* (§5), where an ingest rule says how to read
+  them.
+- **Durations are strings with units** (`"30s"`, `"1h 30m"`).
+- Unknown fields and unknown `kind`s are rejected. NaN and infinities are
+  the strings `"NaN"`, `"Inf"`, `"-Inf"`.
 
 ### 3.1 Message
 
 ```jsonc
 {
-  "kind": "metric",                // metric | state | event | heartbeat | run | progress
-  "run": "train-seg/seg-2026-11-23a", // "source/run"; source is [A-Za-z0-9._-]{1,64}
-  "owner": "claude-code/8c1e…",    // the run that launched this producer (see 3.3); null/missing = a person
-  "ts": "2026-11-23T10:00:00.123Z",  // optional
-  "seq": 1042,                     // optional; set by the relay, used to drop duplicates
+  "kind": "record",                    // record | metric | state | event | heartbeat | run
+  "run": "train-seg/seg-2026-11-23a",  // "source/run"
+  "level": "info",                     // required: trace | debug | info | warn | error
+  "owner": "claude-code/8c1e…",        // the run that launched this producer; missing = a person
+  "ts": "2026-11-23T10:00:00.123Z",    // optional; missing = time received
+  "seq": 1042,                         // optional; set by the relay, used to drop duplicates
   // ...fields for the kind
 }
 ```
 
-The request body of `POST /api/v1/ingest` is a `Batch`
-(`{"v":1, "origin":{relay, host, pid, version}, "messages":[…]}`), a single
-message, or NDJSON (one message per line).
+Sent as `Command::Ingest(Batch)` through the API (§4), where a `Batch` is
+`{"v":1, "origin":{relay, host, pid, version}, "messages":[…]}`, or as NDJSON
+to `POST /api/v1/ingest`, which only decodes into the same command.
 
 ### 3.2 Kinds
 
-| kind | fields | example |
+| kind | fields | for |
 |---|---|---|
-| `metric` | `step?`, `values: {name: number \| bool \| "NaN"…}` | `{"kind":"metric","run":"t/a","step":4200,"values":{"loss.train":0.31,"lr":3e-4}}` |
-| `state` | `state: running \| idle \| needs_input \| error \| done`, `reason?` | `{"kind":"state","run":"claude-code/x","state":"needs_input","reason":"Permission: Bash(cargo build)"}` |
-| `event` | `level?` (trace…error, default info), `name?`, `msg?`, `attrs?` (any JSON) | `{"kind":"event","run":"claude-code/x","name":"tool_use","msg":"Edit src/main.rs","attrs":{"tool":"Edit"}}` |
-| `heartbeat` | `expect?: duration`, `alive?: bool` | `{"kind":"heartbeat","run":"t/a","expect":"30s","alive":true}` |
-| `run` | `title?`, `attrs?` (JSON Merge Patch, `null` deletes), `expect?`, `silent_after?` | `{"kind":"run","run":"t/a","attrs":{"lr":3e-4,"git":"80090b7"}}` |
-| `progress` | `name`, `current`, `total?`, `unit?`, `within?` | `{"kind":"progress","run":"t/a","name":"epoch","current":15,"total":30}` |
+| `record` | `stream?` (stdout, stderr, file, cli, …), `msg?`, `fields: {name: number \| bool \| string \| "NaN"}` | what the relay sends for lines it reads; interpreted by ingest rules (§5) |
+| `metric` | `step?`, `values: {name: number \| bool \| "NaN"}` | producers that want exact control |
+| `state` | `state: running \| idle \| needs_input \| error \| done`, `reason?` | lifecycle |
+| `event` | `name?`, `msg?`, `attrs?` | structured events (tool calls, …) |
+| `heartbeat` | `expect?: duration`, `alive?: bool` | liveness |
+| `run` | `title?`, `attrs?` (JSON Merge Patch), `expect?`, `silent_after?` | metadata |
 
-Metric names are dotted (`loss.train`), with segments of `[A-Za-z0-9_-]`. On
-the wire, values are flat: nesting is a loose-mode convenience (§5.5).
+There is no progress kind: progress bars are views over ordinary series (§7).
 
-### 3.3 Owner (parent)
+### 3.3 Level
 
-Every message carries `owner`: the run that launched the producer, or
-nothing if a person did. **The relay decides it once, when it starts**, and
-stamps it on everything it sends. In priority order:
+Every message has a level. The relay always sets one:
 
-1. `--owner source/run` on the command line;
-2. `DASH_OWNER`, inherited from the environment;
+| Input | Level |
+|---|---|
+| plain text, stdout, no prefix | `trace` |
+| plain text, stderr, no prefix | `warn` |
+| text with a level prefix (`ERROR …`, `[warn] …`, any case) | the prefix |
+| structured line (logfmt or JSON) with a `level` field | that field; aliases `warning`, `err`, `critical`, `fatal` are normalized |
+| structured line without `level` | `info` |
+| relay lifecycle: heartbeat / state / `needs_input`, `error` state | `trace` / `info` / `warn`, `error` |
+
+These defaults can be set per input in the relay config, and an ingest rule
+can make any field the level (`FieldUse::Level`).
+
+### 3.4 Owner
+
+Every message carries `owner`. **The relay decides it once, when it starts**
+and stamps it on everything it sends. In priority order:
+1. `--owner source/run`;
+2. the `DASH_OWNER` environment variable, inherited;
 3. `owner` in the relay config, or for a watched path, in that path's config;
 4. otherwise none.
 
 `dash relay run` exports `DASH_OWNER=<its own run>` to the process it wraps,
-so anything that process starts through the relay chains correctly:
-agent → training script → its eval subprocess. For Claude Code, the
+so chains nest: agent → script → subprocess. For Claude Code, the
 `SessionStart` hook appends `export DASH_OWNER=claude-code/<session_id>` to
-`$CLAUDE_ENV_FILE`, which Claude Code sources before each Bash command (to
-verify), so every program an agent starts knows its owner without the agent
-having to do anything.
+`$CLAUDE_ENV_FILE`, which should reach every Bash command the agent runs
+(to verify, §15).
 
-The server takes **the first owner seen for a run as its parent**. A
-different owner arriving later is recorded as an event, and the parent stays.
+The **first owner seen for a run becomes its parent**. A later, different
+owner is recorded as an event and the parent stays.
 
-### 3.4 Step
+### 3.5 Message counter `n` and step
 
-A metric message's `step` is the x-value for step-axis charts. **When it is
-missing, the server uses `n`, the count of metric messages received for that
-run so far** (0, 1, 2, …). So every point has a step, and it only ever
-increases. `n` is always stored alongside an explicit step, so both axes are
-available. Notes:
-- `n` is counted **per run**, not per source, so each run's chart starts at 0.
-- Only `metric` messages count. Events and heartbeats would otherwise make
-  the step jump.
-- Messages dropped before reaching the server (§5.3: queue full) leave no
-  gap in `n`; the relay reports drops as an event instead.
+Each run counts its `record` and `metric` messages: `n = 0, 1, 2, …` in the
+order the server receives them. Every point stores `n`; all points from one
+message share it. `step` is stored only if a message provides one (an
+explicit `step`, or a field with an ingest rule `step`). Views choose the
+x-axis: time, `n`, step (falling back to `n`), or any series (§7).
+Messages dropped before reaching the server (relay queue full) leave no gap
+in `n`; the relay reports drops as an event.
 
-### 3.5 Delivery
+### 3.6 Delivery
 
 At-least-once. The relay numbers messages per relay instance (`seq`) and
-sends batches in order. The server keeps a **high-water mark per
-`origin.relay`** and drops any message at or below it, so relay traffic is
-deduplicated exactly. Messages without `seq` are never deduplicated.
+sends batches in order. The server keeps a high-water mark per
+`origin.relay` and drops anything at or below it.
 
 ---
 
-## 4. Server HTTP API
+## 4. API: one request type, two transports
 
-All under `/api/v1`. JSON responses. Auth in §10.
+Types: [`dash-proto/src/api.rs`](../crates/dash-proto/src/api.rs) and
+[`ws.rs`](../crates/dash-proto/src/ws.rs).
 
-| Method & path | Purpose |
+```rust
+enum Request { Query(Query), Command(Command) }
+```
+
+- **`Query`** (read): `runs`, `run`, `series`, `events`, `alerts`,
+  `resources`, `lease`, `fields`, `ingest_rules`, `views`, `server`.
+- **`Command`** (write): `ingest`, `ack_alert`, `mute`, `acquire`, `renew`,
+  `release`, `put_ingest_rules`, `put_view`, `delete_view`,
+  `create_attr_index`, `drop_attr_index`, `delete_run`.
+- Answers are a `Response`: `{"ok": Reply}` or `{"error": {code, message}}`.
+
+**Each query is implemented exactly once** on the server, as two functions:
+`run(query) -> Reply`, and `watch(query) -> stream of Update`, which starts
+from the same point in the data as the `run` result, so nothing is missed in
+between. The transports have no data logic:
+
+| Transport | Use |
 |---|---|
-| `POST /ingest` | Ingest a `Batch`, a single message, or NDJSON. Returns `{accepted, rejected:[{index, error}]}`. One bad message does not fail the batch. |
-| `GET /runs?source=&state=&active=&owner=&descendants_of=` | List runs with their current state, last-seen time, attrs and progress. `owner` = direct children, `descendants_of` = the whole subtree; both use the owner index (§8.2). |
-| `GET /runs/{run_id}` | One run, including children and series names. |
-| `GET /runs/{run_id}/events?from=&to=&level=&name=&limit=` | Events, newest first, paged. |
-| `GET /query?series=ID,ID&from=&to=&x=time\|step&points=1500` | Chart data in columns (uPlot-friendly): `{x:[], series:[{id, min:[], max:[], avg:[], last:[]}]}`. The server picks raw points or a pre-computed rollup so each series returns about `points` buckets. |
-| `GET /ws` | **WebSocket live API** (types in `dash-proto/src/live.rs`). The client sends `subscribe`/`unsubscribe` with a topic: `runs` (with a filter), `run`, `series`, `alerts`. The server answers with a `snapshot`, then pushes `run`, `event`, `points` and `alert` updates, with no polling. Also `ack_alert` and `ping`. Browser auth uses the session cookie; other clients send `Authorization`. Tokens never go in the URL. |
-| `GET /rules`, `GET /alerts?state=`, `POST /alerts/{id}/ack`, `POST /runs/{id}/mute` | Alerts (§7). |
-| `GET /api/health` | `{app:"dash", version, instance_id, data_dir, uptime}`. Used by the single-instance check, Docker's healthcheck and the relay. No auth. |
-| `POST /v1/metrics`, `POST /v1/logs` (root, not under `/api/v1`) | OTLP/HTTP ingest (milestone M5, §11). |
+| `POST /api/v1/rpc` | body `Request`, answer `Response`. Curl-friendly. |
+| `GET /api/v1/ws` | frames per `ws.rs`: `call` (a `Request` → `reply`), `watch` (a `Query` → `reply`, then `update`s), `cancel` (→ `ended`), `ping`. |
+| `POST /api/v1/ingest` | NDJSON of messages, decoded into `Command::Ingest`. |
+| `GET /api/health` | `{app, version, instance_id, data_dir}`. No auth; for Docker, the single-instance check and the relay. |
+| `POST /v1/metrics`, `/v1/logs` | OTLP/HTTP (M5), decoded into `Command::Ingest`. |
 
-Internally a run is identified by a `run_id` (u64). In the API and UI the
-readable `source/run` pair also works.
+```text
+→ {"op":"watch","id":1,"query":{"q":"runs","descendants_of":"claude-code/8c1e","active":true}}
+← {"type":"reply","id":1,"response":{"ok":{"reply":"runs","runs":[…]}}}
+← {"type":"update","id":1,"update":{"update":"run", …}}
+```
 
-WebSocket rather than SSE: subscriptions change as the user navigates
-(open a run, add a chart) without reconnecting, acks travel on the same
-connection, and it is the channel the relay will later use for streaming
-ingest and control (§13). The server sends a ping every 20 s and drops slow
-clients (bounded per-connection queue; a dropped client re-subscribes and
-gets a fresh snapshot).
+- **TypeScript types are generated from `dash-proto` with ts-rs** (M1), so
+  the React app uses exactly the same shapes, with no handwritten client
+  types.
+- Slow WebSocket clients: each connection has a bounded queue. When it
+  fills, the server sends `update: resync` for the affected watch, and the
+  client watches again to get a fresh first reply.
+- Ping every 20 s. Browser auth uses the session cookie; other clients send
+  `Authorization`. Tokens never go in URLs.
+- Chart data comes in columns (`SeriesData::Raw` / `Buckets`), with times as
+  integer microseconds in fields named `*_us`. Integers for bulk data, but
+  the field name always states the unit.
+
+Why our own enums and not jsonrpsee or GraphQL: one exhaustively matched
+`Request` type, TS generated for everything from one place, no framework
+error and batching conventions, and the reply-then-updates pattern isn't
+built into GraphQL. jsonrpsee was the runner-up.
 
 ---
 
-## 5. Relay
+## 5. Field interpretation
 
-`dash relay …` sits between producers and the server. Its job is that
-**producers write a line to a file or a pipe and never think about the
-network**.
+### 5.1 Ingest rules (server-side, new data only)
 
-### 5.1 Modes
+Types: [`dash-proto/src/rules.rs`](../crates/dash-proto/src/rules.rs) (`IngestRules`).
+One document per source maps field names to a use:
+
+| use | effect |
+|---|---|
+| `default` | numbers and bools → metric; strings → attr; a `ts`/`time`/`timestamp` string that parses as RFC 3339 → the timestamp |
+| `metric` | numeric series (numeric strings accepted; other strings dropped and counted) |
+| `attr` | latest value merged into run attrs; changes recorded as `attr_changed` events |
+| `timestamp {unit}` | the message time: `rfc3339`, `unix_s`, `unix_ms`, `unix_us`, `unix_ns` |
+| `step` | the message step |
+| `level`, `message`, `state` | the message's level, text, or reported state |
+| `ignore` | dropped |
+
+Plus an optional `rename` to a metric name. Field names are cleaned into
+metric names by default: `/` → `.`, other invalid characters → `_`.
+
+A rule applies from the moment it's saved. Stored data stays as it was.
+
+### 5.2 Field catalog and suggestions
+
+The server tracks every field of every source (`Query::Fields`): kinds
+seen with counts, first and last seen, a few sample values, the rule in
+effect, and a **suggestion**. Example: a numeric `time` field whose values
+are close to the current unix time in seconds is suggested as
+`timestamp unix_s`. Suggestions are never applied automatically. The UI
+shows new or unruled fields with "store as …" and "display as …" controls,
+and shows defaults as guesses.
+
+### 5.3 Views (client-side, all data)
+
+`View` documents per source (or per run, overriding its source) are stored
+on the server so they follow you between devices, but they are applied in
+the browser and change nothing stored:
+- **display** per series: number, timestamp (with unit), duration (with
+  unit), bytes, percent; plus unit label, scale, label, hidden, log scale;
+- **x-axis**: time, `n`, step, or any series, matched up by `n`;
+- **progress bars** (§7);
+- the **pinned** series for the overview sparkline.
+
+So "this integer field that keeps arriving is a timestamp" works on old data
+right away (a view), and an ingest rule can also make it the real message
+time from now on.
+
+**What's lost:** a field stored as an attr string can't later be charted as
+a number, and server-side buckets don't know that a number was really a
+time. Accepted for v1.
+
+---
+
+## 6. Relay
+
+`dash relay …`. Producers write a line; the relay handles parsing, level,
+owner, batching, retries and the on-disk queue.
+
+### 6.1 Modes
 
 | Command | What it does |
 |---|---|
-| `dash relay daemon` | Long-running relay for one machine. Watches the paths in its config, listens on UDP `127.0.0.1:7701` and a local HTTP port `127.0.0.1:7702`, collects queued hook messages, and sends everything to the server. One per machine, protected by its own lock. |
-| `dash relay run [--source S] [--run R] [--owner O] [--expect 30s] [--parse-stdout] -- <cmd…>` | Wraps a process. Sends `run` with the command line, cwd, host and git commit if present, then `state: running`. Heartbeats with `alive` from watching the child. On exit: `done` (exit 0) or `error`, with the exit code and the last ~50 lines of stderr as an event. With `--parse-stdout`, stdout lines are read in loose mode (§5.5) and still passed through to the terminal; stderr is always scanned for progress bars. Exports `DASH_OWNER=<this run>` and `DASH_RELAY=<relay address>` to the child, so whatever it starts through the relay gets this run as its owner (§3.3). Works without a daemon (it sends on its own) or through one if present. |
-| `dash relay watch <path…>` | Watch files or directories of JSONL in the foreground, without a daemon. |
-| `dash relay send [--run S/R] [--metric k=v…] [--progress name=cur/total] [--state S] [--msg …] [--step N]` | Send one message from a shell: `dash relay send --run t/a --metric loss=0.3 --step 10`. Picks up `DASH_OWNER`. |
-| `dash relay hook <EventName>` | Claude Code hook entry point. Reads the hook's JSON from stdin, turns it into messages (§5.4), and **returns in under 50 ms**: it writes to the daemon's queue, or tries a direct POST with a short timeout and falls back to the queue. It never blocks the agent and never fails the hook. |
-| `dash relay install-hooks [--project DIR \| --user]` | Writes the Claude Code hook entries into `settings.json`, showing a diff before it does. |
+| `dash relay daemon` | One per machine (own lock). Watches configured paths, listens on UDP `127.0.0.1:7701` and HTTP `127.0.0.1:7702`, drains queued hook messages, sends everything to the server. |
+| `dash relay run [--source S] [--run R] [--owner O] [--expect 30s] -- <cmd…>` | Wraps a process: sends `run` (command line, cwd, host, git commit if present), `state: running`, heartbeats with `alive`; on exit `done` or `error` with the exit code and the last ~50 lines of stderr. Reads stdout and stderr through loose parsing (§6.5) while passing them through to the terminal unchanged. Exports `DASH_OWNER=<this run>` and `DASH_RELAY` to the child. Works with or without a daemon. |
+| `dash relay watch <path…>` | Watch files in the foreground, without a daemon. |
+| `dash relay send [--run S/R] key=value… [words…]` | One record from a shell, in logfmt: `dash relay send step=10 loss=0.3 msg="saved ckpt"`. Bare words become the message. Picks up `DASH_OWNER`, and `DASH_RUN` as the default run. |
+| `dash relay lock <resource> [--exclusive] [--timeout 30m] [--fail-open] -- <cmd…>` | Acquire a lease, run the command, release (§8). |
+| `dash relay acquire` / `release` | The same, as separate steps, for agents. |
+| `dash relay hook <EventName>` | Claude Code hook entry point (§6.4). Returns in under 50 ms and never fails the hook. |
+| `dash relay install-hooks [--project DIR \| --user]` | Adds the hook entries to `settings.json`, showing a diff first. |
 
-### 5.2 File watching
+### 6.2 File watching
 
-- Uses the `notify` crate (inotify, FSEvents, ReadDirectoryChangesW behind one
-  API), plus a polling fallback for network filesystems and Docker bind mounts
-  where change events don't arrive.
-- For each file it remembers **a cursor**: a file identity (inode or file ID
-  plus a hash of the first 256 bytes), a byte offset and a partial-line
-  buffer. Cursors are saved atomically after each batch is accepted, so a
-  restart neither loses nor repeats lines.
-- Rotation (renamed or replaced file) and truncation are detected through the
-  identity check and offset > size.
-- Each path gets its own settings (source, run template, owner, format):
-  see §5.5.
+The `notify` crate, plus a polling fallback for network filesystems and
+Docker bind mounts. For each file it keeps a cursor (file identity plus a
+hash of the first 256 bytes, a byte offset, and a partial-line buffer),
+saved atomically after each accepted batch. Detects rotation and
+truncation. Settings per path in §6.5.
 
-### 5.3 Spool and shipping
+### 6.3 Spool and shipping
 
-- Everything read goes into an **on-disk queue**: append-only segment files in
-  `<state_dir>/spool/`, flushed to disk per batch. Sending is a separate task:
-  batches of up to 1000 messages or 256 KB, sent every 250 ms or sooner when a
-  batch fills. Retries back off exponentially with jitter, up to 30 s. A
-  segment is deleted once the server has accepted all of it.
-- The queue's maximum size can be set (default 512 MB). When full, the oldest
-  **metric** segments are dropped first; state messages are kept. Drops are
-  reported as a relay event once the server is reachable again.
-- The relay reports its own stats (queue depth, send latency, drops) as the
-  run `dash-relay/<host>`.
+An on-disk queue of append-only segments, flushed per batch. Sent in batches
+of up to 1000 messages or 256 KB every 250 ms, with exponential backoff and
+jitter up to 30 s. A segment is deleted when the server has accepted all of
+it. The queue size is capped (default 512 MB); when full, the oldest
+`record`/`metric` segments are dropped first and state messages are kept.
+Drops are reported later. The relay reports its own stats as the run
+`dash-relay/<host>`.
 
-### 5.4 Claude Code hook mapping
+### 6.4 Claude Code hooks
 
 | Hook event | Messages |
 |---|---|
-| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: cwd, model if present, transcript path), `state: running`; appends `export DASH_OWNER=claude-code/<session_id>` to `$CLAUDE_ENV_FILE` (§3.3). Owner of the session itself = `DASH_OWNER` if Claude Code was launched under another run |
+| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: cwd, model, transcript path), `state: running`; writes `DASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `DASH_OWNER` if Claude Code was started under another run. |
 | `UserPromptSubmit` | `state: running` |
-| `PreToolUse` / `PostToolUse` | `event` (name `tool_use`, the tool's name, a short summary of its input, duration if known); metric `tools.calls` (counter); `state: running` if not already |
-| `PermissionRequest`, `Notification` (permission prompt) | `state: needs_input`, reason = the notification message |
-| `Notification` (idle prompt) | `state: idle`, reason = message |
-| `Stop` | `state: idle` (the agent finished its turn and is waiting for you) |
-| `SubagentStart` / `SubagentStop` | a child run (`owner` = session), `running` → `done` |
+| `PreToolUse` / `PostToolUse` | `event` `tool_use` (tool name, a short input summary, duration); a record with `tools.calls`; `state: running` |
+| **Task list updates** (`PostToolUse` for the todo or task tool) | record with `todo.total`, `todo.done`, `todo.in_progress`, and `todo.current` (the active item's text → attr). The default `claude-code` view turns this into a progress bar: "step 3 of 7: Write the migration" (§7) |
+| `PermissionRequest`, `Notification` (permission) | `state: needs_input`, reason = the message, level `warn` |
+| `Notification` (idle), `Stop` | `state: idle` |
+| `SubagentStart` / `SubagentStop` | a child run (owner = the session), `running` → `done` |
 | `SessionEnd` | `state: done` |
 
-Exact event names, the Notification `type` values and `CLAUDE_ENV_FILE`
-behaviour need checking against the current hooks reference when
-implementing.
+Event names, the Notification `type` values, the todo or task tool's name
+and input shape, and `CLAUDE_ENV_FILE` behaviour need checking against the
+current Claude Code version when implementing.
 
-### 5.5 Loose mode
+### 6.5 Loose parsing
 
-Loose mode turns lines that programs already write (JSON, `key=value`,
-plain text, progress bars) into protocol messages, so most scripts need no
-changes and no library. It applies to watched files, `relay run` stdout and
-stderr, and stdin. Configured per input:
+The relay **only parses structure and sets the level**. All decisions about
+what a field means are ingest rules on the server (§5). Settings per input:
 
 ```toml
 [[relay.watch]]
-path     = "~/prog/adfucker/runs/*/metrics.jsonl"   # glob; new files are picked up
+path     = "~/prog/adfucker/runs/*/metrics.log"   # glob; new files are picked up
 source   = "train-seg"
 run      = "{parent_dir}"     # template: {stem} {file} {parent_dir} {date} {host}
-owner    = "claude-code/…"    # optional; usually comes from DASH_OWNER instead (§3.3)
-format   = "auto"             # json | logfmt | text | tqdm | auto
-ts_field = "ts"               # default aliases: ts, time, timestamp
-ts_unit  = "s"                # ONLY for files with numeric timestamps: s | ms | us | ns. No guessing.
-step_field = "step"           # default aliases: step, global_step, iter, iteration
-strings  = "attrs"            # what plain string fields become: attrs | event | ignore
+format   = "auto"             # logfmt | json | text | tqdm | auto
+level    = { plain = "trace", structured = "info" }   # optional overrides
 allow_override = false        # let lines set "source"/"run" themselves (one file, many runs)
 
-[[relay.watch.progress]]      # explicit progress pairs, on top of the automatic X / X_total rule
-name = "epoch"; current = "epoch"; total = "epochs"
-
-[[relay.watch.extract]]       # for text lines: named groups become fields
-regex = 'Epoch (?P<epoch>\d+)/(?P<epochs>\d+)'
+[[relay.watch.extract]]       # optional, for text lines: named groups become fields
+regex = 'Epoch (?P<epoch>\d+)/(?P<epoch_total>\d+)'
 ```
 
-#### Formats
-
-| format | a line looks like | how it is read |
+| format | a line looks like | parsed into |
 |---|---|---|
-| `json` | `{"step":10,"loss":0.31,"phase":"warmup"}` | one JSON object per line; types as written |
-| `logfmt` | `step=10 loss=0.31 phase=warmup msg="saved ckpt"` | `key=value` pairs, quotes allowed. logfmt has no types, so values that parse as numbers or `true`/`false` become numbers or bools; everything else is a string |
-| `text` | `ERROR cuda out of memory` | becomes an event with `msg` = the line. A leading `TRACE`/`DEBUG`/`INFO`/`WARN`/`WARNING`/`ERROR` word (any case, optionally in brackets) sets the level. `extract` regexes are tried; their named groups become fields, read as in logfmt |
-| `tqdm` | `train:  45%\|████▌     \| 450/1000 [00:10<00:12, 42.1it/s]` | built-in parser for tqdm and similar bars: progress with name = the description before `:` (or `progress`), current 450, total 1000, unit `it` |
-| `auto` (default) | any of the above | per line: starts with `{` → json; matches the tqdm shape → tqdm; is entirely `key=value` pairs → logfmt; otherwise text |
+| `logfmt` (**the format to write by hand**) | `step=10 loss=0.31 phase=warmup msg="saved ckpt"` | fields; values that parse as numbers or `true`/`false` become numbers or bools; `msg` and `level` taken out |
+| `json` | `{"step":10,"loss":{"train":0.31}}` | fields with JSON types kept; nesting flattened with `.`; arrays of up to 16 numbers → `name.0`…; `null` ignored |
+| `text` | `ERROR cuda out of memory` | `msg` = the line, level from a prefix (§3.3); `extract` regexes add fields |
+| `tqdm` | `train:  45%\|████▌ \| 450/1000 [00:10<00:12, 42.1it/s]` | fields `train.n = 450`, `train.total = 1000`, `train.rate = 42.1`; level `trace` |
+| `auto` (default) | any | per line: `{` → json; tqdm shape → tqdm; all `key=value` pairs → logfmt; otherwise text |
 
-On stderr (`relay run`), `\r` also ends a line, so progress bars that redraw
-in place are read on every update, and only the last update in each 250 ms
-window is kept.
+- On stderr, `\r` also ends a line (progress bars that redraw in place). For
+  those, only the last update in each 250 ms window is sent.
+- Raw unix timestamps are fine: a `time=1795428000` field arrives as a
+  number, and the dashboard decides what it means (§5).
+- Errors (lines that can't be parsed, lines over 1 MiB) are counted per
+  input and reported, with up to 3 sample lines per minute, as `warn` events
+  on `dash-relay/<host>`. A bad line never stops the input.
 
-#### Turning fields into messages
-
-After parsing, a line is a flat or nested set of fields. Fields are used in
-this order:
-
-1. **Reserved fields** (names configurable, defaults above): `ts`, `step`,
-   `state` (+ `reason`), `msg` (+ `level`), and `source`/`run` only if
-   `allow_override`. They are taken out before anything else.
-2. **Timestamp**: an RFC 3339 string is used as is. A number is used only if
-   `ts_unit` is set; otherwise the field is ignored, the read time is used,
-   and a warning is counted. A missing timestamp means the time the line
-   was read.
-3. **Numbers** → metric values. **Bools** → 0/1. Strings `NaN`/`nan`/`inf`/
-   `-inf` → non-finite values. In JSON, numeric-looking strings (`"0.31"`)
-   stay strings, because JSON has real types; in logfmt and regex captures
-   they become numbers.
-4. **Nesting** is flattened with `.`: `{"loss":{"train":0.3}}` → `loss.train`.
-   Arrays of numbers → `name.0` … `name.15`; longer arrays and other arrays
-   are ignored (and counted). `null` is ignored.
-5. **Names** are cleaned up to valid metric names: `/` → `.` (so
-   TensorBoard-style `val/loss` keeps its hierarchy), other invalid
-   characters → `_`, repeated dots collapsed.
-6. **Strings**, per `strings`:
-   - `attrs` (default): merged into the run's attrs. A value that changes
-     (`phase: warmup → train`) is also recorded as an `attr_changed` event,
-     so it shows on the run's timeline.
-   - `event`: the line becomes an event with the strings as its attrs.
-   - `ignore`: dropped (counted).
-7. **Progress**: a numeric field `X` together with `X_total` or `total_X`
-   becomes a progress bar `X` (`{"epoch":15,"epoch_total":30}`). So do the
-   explicit `[[progress]]` pairs. Both fields are still recorded as metrics
-   too.
-
-One line produces up to five messages, all with the same `ts`, in this
-order: `run` (attrs), `state`, `metric`, `progress`, `event`.
-
-| line | messages |
-|---|---|
-| `{"step":10,"loss":0.31}` | metric `{step:10, values:{loss:0.31}}` |
-| `step=10 loss=0.31 phase=warmup` | run `{attrs:{phase:"warmup"}}`, metric `{step:10, values:{loss:0.31}}` |
-| `{"epoch":15,"epoch_total":30,"val":{"loss":0.42}}` | metric `{values:{epoch:15, epoch_total:30, val.loss:0.42}}`, progress `{name:epoch, current:15, total:30}` |
-| `{"state":"error","msg":"OOM"}` | state `error` (reason `OOM`), event `{level:error, msg:"OOM"}` |
-| `WARN lr schedule clipped` | event `{level:warn, msg:"WARN lr schedule clipped"}` |
-| `eval: 12%\|█  \| 120/1000 [..]` | progress `{name:eval, current:120, total:1000, unit:it}` |
-
-#### Errors
-
-Lines that can't be parsed, ignored fields and dropped values are counted per
-input. The relay reports the counts, plus up to 3 sample lines per input per
-minute, as `warn` events on its own run `dash-relay/<host>`. Lines over 1 MiB
-are cut off at 1 MiB and recorded as an error. A bad line never stops the
-input.
+Writing from bash:
+```bash
+echo "step=$i loss=$loss phase=warmup"           # stdout under `dash relay run`, or a watched file
+dash relay send epoch=$e epoch_total=30          # or one record at a time
+```
 
 ---
 
-## 6. Run state machine
+## 7. Progress bars (computed in the browser)
 
-**States the producer reports:** `running`, `idle`, `needs_input`, `error`,
-`done`.
+A progress bar is a `ProgressDef` in a view: `current` (a series), `total`
+(a series or a constant), optionally `within` another bar, and
+`zero_based`. **Defaults suggested by the UI:** a series `X` alongside
+`X_total` or `total_X`; tqdm fields `X.n` / `X.total`; `todo.done` /
+`todo.total` for Claude Code.
 
-**States the server works out** (shown in the UI, used by alerts, never sent
-by producers):
-- `silent`: the run is `running`, its process is known to be alive (the
-  relay's heartbeat says `alive: true`), but no metric, event or state message
-  has arrived for longer than `silent_after` (default 5 min, can be set per
-  run or rule). Means **"alive but stuck"**.
-- `lost`: nothing at all, not even a heartbeat, for `expect × 3` (or 2 min by
-  default when no `expect` is declared). Means **"the process or the relay is
-  gone"**: a crash, the host went to sleep, a network partition.
+The browser computes everything from series it already has:
+- **fraction** = current / total, with nested bars refining their outer
+  bar: `(epoch − 1 + batch / batches) / epochs` (1-based) or
+  `(epoch + batch / batches) / epochs` (0-based);
+- **rate**: a weighted linear fit over recent `(time, fraction)` points
+  (the last 10 minutes or 20 points, whichever covers more, recent points
+  weighted more);
+- **ETA** = now + (1 − fraction) / rate, with a ± spread from the fit's
+  residuals. No ETA with fewer than 3 points or a rate ≤ 0. If `current`
+  goes down on an outer bar, history restarts.
 
-`done` and `error` are final. A later message reopens the run (state
-`running`) and records a `reopened` event, because people resume sessions.
+UI: overview cards show the main bar (`epoch 15/30 · 52% · ~42 min (±5) ·
+done ≈ 14:20`). On the run page each bar gets a chart with a dashed
+projection to 100% and a band for the spread. Metric charts can show the
+projected finish time as a vertical marker. `RunSummary.latest` carries the
+latest value of every series, so overview bars need no extra query.
 
-A timer wheel inside the server re-checks open runs (roughly every 1 s against
-each run's deadline), so the derived states change within seconds of their
-threshold. Every state change is stored as an event, which gives the state
-timeline in the UI for free.
-
----
-
-## 6a. Progress and projected finish times
-
-A run can have any number of named progress bars, from `progress` messages
-or picked up in loose mode (`X` + `X_total` fields, `[[progress]]` pairs,
-tqdm-style bars on stderr). Each bar's `current` is also stored as the
-series `progress.<name>`, so it can be charted like any metric.
-
-**Estimating the rate.** The server keeps the last ~50 `(time, current)`
-updates per bar and fits a weighted linear regression over the most recent
-window (the last 10 minutes or 20 updates, whichever covers more), with
-more recent updates weighted more. This follows a run that speeds up or
-slows down without jumping around on every update.
-- `rate` = the slope (units per second).
-- `eta = now + (total - current) / rate`.
-- `eta_spread` comes from the residuals of the fit: the ETA is likely within
-  `eta ± eta_spread`.
-- No ETA while there are fewer than 3 updates, the rate is <= 0, or there is
-  no `total`.
-
-**Nested bars.** A bar with `within = "epoch"` (for example `batch`)
-refines its outer bar: the outer fraction becomes
-`(epoch - 1 + batch / batches) / epochs`, assuming 1-based counting; a
-`zero_based` flag on the bar switches that. The inner bar resets every
-epoch, so its rate is estimated per outer step, and the overall ETA comes
-from the outer bar's fraction-based rate.
-
-**Resets.** If `current` goes down on a bar that has no `within` relation,
-it is treated as a new pass: history is cleared and an event is recorded.
-
-**In the UI:**
-- Overview cards show the main bar (the first one declared, or the outermost
-  one): `epoch 15/30 · 52% · ~42 min (±5) · done ≈ 14:20`.
-- On the run page, each bar gets a chart of `current` over time with a
-  **dashed projection line to `total`** and a shaded band for `eta_spread`.
-  Metric charts can show the projected finish time as a vertical marker, so
-  you can see where the loss curve is heading relative to the end.
-- ETAs update live over the WebSocket.
-
-**Alerts** can use progress: `flat_for` on `progress.epoch` covers "no
-progress for 10 minutes". An `eta_after` condition ("projected finish later
-than 06:00") is a later addition.
+Alerting on progress uses ordinary series rules (`flat_for` on `epoch`).
 
 ---
 
-## 7. Alerting
+## 8. Resources and locks
 
-### 7.1 Rules
+Agents and scripts ask dash for **leases** on named resources, so that, for
+example, a benchmark gets the GPU to itself.
 
-Rules live in the TOML config (`[[rules]]`), are reloaded when the file
-changes, and are shown in the UI. Editing them in the UI is a later milestone.
-The rules below ship as defaults, including **idle alerts for agents**.
+- **Resources** (`gpu0`, `bench`, `disk-heavy`) are declared in config with a
+  capacity, or created on first use with capacity 1.
+- **Modes:** `shared` (counts 1 against capacity) or `exclusive` (needs no
+  other holders).
+- **Queue:** higher `priority` first, then first come, first served. An
+  exclusive request waiting at the front blocks later shared ones, so
+  exclusive requests can't be starved.
+- **Leases expire** (default ttl 60 s) unless renewed. The relay renews with
+  its heartbeat. A lease is also released when its holder run finishes,
+  errors or goes `lost`, so a crashed agent can't hold the GPU forever.
+- **Fencing:** every grant of a resource gets an increasing `fence` number,
+  so a holder that lost its lease (for example after a long pause) can tell.
+- **API:** `Command::Acquire` returns a lease that is either granted or
+  queued with its position. Over HTTP, `wait` blocks up to that long for a
+  grant. Over WebSocket, the client watches `Query::Lease` and is pushed the
+  grant. `Renew`, `Release`, and `Query::Resources` for the UI.
+- **Relay:** `dash relay lock gpu0 --exclusive --timeout 30m -- cargo bench`
+  acquires (holder = this run), renews while the command runs, and releases
+  on exit. If dash can't be reached it fails with a clear error, unless
+  `--fail-open` is given.
+- **Durable:** leases and queues are stored, so a server restart doesn't
+  drop them. On restart, expiry clocks continue from the stored times.
+- **UI:** a Resources page shows holders, the queue, and wait times. An alert
+  rule condition `waiting_for` ("queued longer than N") is available.
+- **Limits:** only programs that ask for the lock are coordinated.
+- Later, other "resources" could use the same mechanism: handing out free
+  ports for dev servers, or a scratch directory per agent.
+
+---
+
+## 9. Run state machine
+
+Reported: `running`, `idle`, `needs_input`, `error`, `done`. Worked out by
+the server:
+- `silent`: running and alive (relay heartbeat `alive: true`), but no record,
+  metric, event or state message for `silent_after` (default 5 min). Alive
+  but stuck.
+- `lost`: nothing at all, not even a heartbeat, for 3× `expect` (default
+  2 min). The process or the relay is gone.
+
+`done` and `error` are final, but a later message reopens the run and
+records a `reopened` event, because people resume sessions. A timer wheel
+re-checks open runs about every second. Every status change is stored as an
+event, which gives the UI its state timeline.
+
+---
+
+## 10. Alerting
+
+Rules in TOML (`[[rules]]`), reloaded when the file changes, shown read-only
+in the UI. Defaults shipped:
 
 ```toml
 [[rules]]
 name = "agent needs me"
-match = { source = "claude-code" }       # glob on source; also run = "...", attrs.key = "value"
+match = { source = "claude-code" }     # glob on source; also run = "...", attrs.key = "value"
 when  = { state = ["needs_input"] }
-for   = "30s"                            # debounce: answer within 30 s and no ping
+for   = "30s"                          # debounce: answer within 30 s and there's no ping
 notify = ["phone", "browser"]
 priority = "high"
 
@@ -440,317 +466,225 @@ priority = "high"
 name = "agent finished its turn"
 match = { source = "claude-code" }
 when  = { state = ["idle"] }
-for   = "30s"                            # same debounce: if you reply quickly there's no ping
+for   = "30s"
 notify = ["phone", "browser"]
 
 [[rules]]
 name = "run went quiet"
 when = { state = ["silent", "lost"] }
-for  = "0s"
 notify = ["phone"]
 
 [[rules]]
 name = "loss blew up"
 match = { source = "train-*" }
-when  = { metric = "loss.*", nan = true }
+when  = { metric = "loss*", nan = true }
 notify = ["phone"]
 
 [[rules]]
-name = "training stalled"
-when  = { metric = "step", flat_for = "10m" }   # no change for 10 min
-notify = ["phone"]
-
-[[rules]]
-name = "vram near full"
-when  = { metric = "gpu_mem_gb", op = ">", value = 23.0, for = "2m" }
+name = "stuck waiting for a lock"
+when  = { waiting_for = "20m" }
 notify = ["browser"]
 ```
 
-Condition types: **state** (in a set, for at least a duration), **threshold**
-(`op`/`value`/`for`), **nan** (any non-finite value), **flat_for** (the value
-hasn't changed by more than `epsilon` in the window), **absent** (no point for
-the metric in the window). Metric conditions are checked when points arrive
-and by the timer wheel, against a small in-memory window per series. They
-never query storage.
+Conditions: `state` (in a set, for a duration), `threshold`
+(`op`/`value`/`for`), `nan`, `flat_for`, `absent`, `waiting_for` (a queued
+lease). Metric conditions are checked as points arrive and by the timer
+wheel, against small in-memory windows; they never query storage.
 
-### 7.2 Alert lifecycle
+Lifecycle: `pending` (inside `for`) → `firing` (notify) → `resolved`. At
+most one open alert per `(rule, run)`; optional `repeat`; ack stops repeats;
+mute per run, source or rule for a duration. Every transition is an event
+and an `Update::Alert`.
 
-`pending` (condition true, still inside `for`) → `firing` (notify) →
-`resolved` (condition false; a resolve notice is optional per rule).
-- **Dedupe:** at most one open alert per `(rule, run)`.
-- **Repeat:** re-notify every `repeat` (default off; for example `30m` for
-  needs_input).
-- **Ack:** acknowledging stops repeats until the alert resolves.
-- **Mute:** per run or per source, for a duration.
-- Every transition is stored as an event and pushed over the WebSocket.
-
-### 7.3 Channels
-
-```toml
-[channels.phone]
-type = "ntfy"
-url = "https://ntfy.sh"           # or a self-hosted ntfy
-topic = "dash-<random>"
-token = "env:NTFY_TOKEN"          # values can point to environment variables
-
-[channels.slack]
-type = "webhook"
-url = "env:SLACK_WEBHOOK_URL"
-body = "slack"                     # built-in templates: json | slack | discord; or a custom template
-
-[channels.browser]
-type = "browser"                   # WebSocket + the browser Notification API while a tab is open
-```
-
-ntfy messages carry a title, priority, tags and a **click URL** that opens the
-run's page. Sends retry (3 attempts with backoff), and failures are recorded
-as events. Web Push for closed tabs is a later milestone.
+Channels: `ntfy` (title, priority, tags, a click URL to the run page),
+`webhook` (templates: json, slack, discord, or custom), `browser`
+(WebSocket plus the browser Notification API while a tab is open). Three
+retries with backoff; failures are recorded as events. Web Push later.
+Secrets can be given as `env:NAME` or `file:/path`.
 
 ---
 
-## 8. Storage
+## 11. Storage
 
-### 8.1 Engine
+### 11.1 Engine and portability
 
-**fjall** (an embedded key-value store in pure Rust, optimized for heavy
-writes) behind a `Store` trait, so it can be swapped (redb, SQLite) without
-touching the rest of the code. JSON documents for anything without a fixed
-shape; fixed binary keys only where reads need to be fast.
+**SQLite** (WAL mode) through `sqlx`, behind a `Store` trait, with all SQL
+inside the store module. **Only features with a Postgres equivalent are
+used**, so a Postgres backend is a second `Dialect` plus the same tests:
 
-**What fjall indexes.** fjall is an LSM tree: keys are kept **sorted**, so
-looking up a key and scanning a key range or prefix are both efficient. The
-key is, in effect, a primary index. There are **no secondary indexes**:
-fjall doesn't look inside values. So we design keys for the queries we need
-and keep secondary indexes as extra keyspaces, written in the **same atomic
-write batch** as the main record so they can't drift. "All runs spawned by
-X" is a prefix scan of `runs_by_owner` on X's ID, and "the whole subtree
-under X" is a breadth-first walk of that same index. Neither reads anything
-outside the answer.
+| Allowed | Notes |
+|---|---|
+| `doc -> 'a' ->> 'b'` | Single key names, chained. SQLite made these operators Postgres-compatible on purpose. No `'$.a.b'` paths. |
+| `doc -> 'k' IS NOT NULL` | Checking that a field exists. |
+| Expression indexes on `doc ->> 'k'` | The dialect adds the double parentheses Postgres needs. |
+| `CAST(x AS <float>)` | The dialect picks `REAL` (SQLite) or `double precision` (Postgres's `REAL` is 32-bit). |
+| `INSERT … ON CONFLICT … DO UPDATE`, `RETURNING` | Never `INSERT OR REPLACE`. |
+| `WITH RECURSIVE` | Owner subtrees. |
+| Documents: SQLite `jsonb(?)` into a BLOB / Postgres `jsonb` | DDL and binding only. |
+| Integers and timestamps as i64 microseconds | No native date types. |
 
-### 8.2 Keyspaces
+**Not allowed:** `json_set`, `json_remove`, `json_patch`, `json_each` /
+`json_tree`, containment operators such as `@>`, `INSERT OR REPLACE`, and
+SQLite date functions. **Changes to a document's contents happen in Rust**
+and the whole document is written back. The database stores, extracts
+and indexes.
 
-All integers are big-endian so keys sort correctly.
+**Non-finite values:** SQLite stores NaN as NULL, so points carry a small
+`kind` column (finite, NaN, +Inf, −Inf) next to `value`.
 
-| Keyspace | Key | Value |
+### 11.2 Tables
+
+| Table | Key / columns | Notes |
 |---|---|---|
-| `meta` | name | storage schema version, ID counters, instance_id |
-| `runs` | `run_id u64` | JSON: source, run, title, owner, attrs, status, status_since, reason, first_seen, last_seen, last_msg_recv, expect, silent_after, metric counter `n`, progress bars |
-| `run_names` | `source \0 run` | `run_id` |
-| `runs_by_owner` | `owner_run_id \| first_seen \| run_id` | (empty): index for children and subtrees |
-| `runs_by_source` | `source \0 first_seen \| run_id` | (empty): index for listing a source's runs newest first |
-| `series` | `series_id u64` | JSON: run_id, name, first/last ts, count, last value |
-| `series_names` | `run_id \| name` | `series_id` |
-| `points` | `series_id \| ts i64` | `n u64`, `f64` value, explicit step `f64` if sent (16 or 24 bytes) |
-| `roll_10s`, `roll_1m`, `roll_1h` | `series_id \| bucket_ts` | count, sum, min, max, first, last, first_step, last_step |
-| `events` | `run_id \| ts \| seq u32` | JSON document |
-| `alerts` | `alert_id` | JSON |
-| `relay_hwm` | `relay_id` | last seq accepted |
+| `meta` | `key` → `doc` | schema version, instance_id, created attr indexes |
+| `runs` | `id`, `source`, `name`, `owner_id`, `status`, `first_seen_us`, `last_seen_us`, `doc` | unique `(source, name)`; indexes on `owner_id`, `(source, first_seen_us)`, `status`; **attr indexes added on request** (`Command::CreateAttrIndex` → an expression index on `doc -> 'attrs' ->> …`) |
+| `series` | `id`, `run_id`, `name`, `doc` | unique `(run_id, name)` |
+| `points` | PK `(series_id, ts_us, n)`, `step`, `value`, `kind` | `WITHOUT ROWID` on SQLite (DDL only) |
+| `buckets` | PK `(series_id, width_s, start_us)`, `count`, `sum`, `min`, `max`, `last`, `last_n`, `nonfinite` | pre-computed 10 s, 1 min and 1 h buckets |
+| `events` | `id`, `run_id`, `ts_us`, `level`, `name`, `doc` | indexes `(run_id, ts_us)`, `(level, ts_us)` |
+| `fields` | PK `(source, field)`, `doc` | field catalog (§5.2) |
+| `rules` | PK `(kind, scope)`, `doc` | ingest rules and views |
+| `alerts` | `id`, `rule`, `run_id`, `state`, `since_us`, `doc` | |
+| `resources` | PK `name`, `doc` | |
+| `leases` | `id`, `resource`, `holder_run_id`, `state`, `fence`, `requested_us`, `expires_us`, `doc` | index `(resource, state, priority, requested_us)` |
+| `relay_hwm` | PK `relay`, `seq` | |
 
-Runs that aren't finished are also kept in memory (state machine, timer
-wheel, progress estimates), so the overview and "Needs you" never touch
-disk. Filters on attrs (`lr = 3e-4`) narrow the candidates by index first
-(source, owner), then check attrs in memory. That's fine up to around 100k
-runs; an attr index can be added if that's ever too slow.
+"All runs spawned by X" uses `owner_id`, and the subtree under X is a
+**recursive CTE** (`WITH RECURSIVE`, the same in both databases). Attr
+filters use an expression index if one exists, otherwise they check attrs
+on rows already narrowed by the other conditions. Open runs are also held in
+memory (state machine, timers), so the overview never waits on disk.
 
-When two points in one series share a timestamp, the later one is moved
-forward 1 µs.
+### 11.3 Writes, buckets, retention
 
-### 8.3 Rollups
-
-Updated as points are written: the bucket currently being filled is kept in
-memory per series and resolution, and flushed when it closes or every 5 s. On
-startup the open buckets are rebuilt from raw points. A query picks the
-coarsest resolution that still gives at least `points` buckets across the
-requested range, so a chart covering a month reads about 720 one-hour buckets,
-not millions of points.
-
-**Step-axis queries** read raw points and bucket them by step range on the fly
-(min/max/avg). That's fine up to a few million points per series. Step-indexed
-rollups can be added if it becomes slow (benchmarked with criterion).
-
-### 8.4 Retention
-
-Settings per keyspace: raw points 30 days, 10 s rollups 30 days, 1 min
-rollups 180 days, 1 h rollups and events: keep. Runs are never deleted
-automatically; there's an explicit delete in the UI and API. A background task
-removes expired data in small key-range batches, gently on disk.
-
-### 8.5 Backup
-
-`dash backup <dest>` takes a consistent snapshot while the server is running.
-Copying the data directory while the server is stopped also works.
+- **Writes:** one writer task with batched transactions; readers use a
+  pool. Ingest gets the writer's acknowledgement before the relay's batch
+  is confirmed, so an accepted message is on disk.
+- **Buckets** are updated as points are written: the currently open bucket
+  per series and width is kept in memory and flushed when it closes or every
+  5 s, then rebuilt from points on startup. A series query picks the
+  coarsest width that still gives at least `max_points` buckets.
+  Step-axis and series-axis views use raw points; step-based buckets are a
+  later optimization if that's slow (measured with criterion).
+- **Retention:** raw points 30 days, 10 s buckets 30 days, 1 min buckets
+  180 days, 1 h buckets and events kept, runs kept until deleted. A
+  background task deletes in small batches, gently on disk.
+- **Backup:** `dash backup <dest>` uses `VACUUM INTO` (SQLite; `pg_dump` for
+  Postgres).
 
 ---
 
-## 9. Single instance
+## 12. Single instance, config, auth
 
-On `dash serve`:
-1. Take an **exclusive OS-level lock** (`fs4`) on `<data_dir>/dash.lock`. The
-   OS releases it if the process dies, so there are no stale locks. Then write
-   `{pid, port, started, version, instance_id}` into it.
-2. If the lock is already held: read the file and exit with
-   `dash is already running on this data dir (pid 1234, port 7700, since …)`.
-3. Before binding the port: `GET http://<bind>:<port>/api/health`. If a dash
-   answers (a different data directory, same port), exit with its
-   `instance_id` and `data_dir`. If something else holds the port, report the
-   bind error clearly.
-
-`dash relay daemon` does the same with `<state_dir>/relay.lock`.
-
----
-
-## 10. Config and auth
-
-One TOML file (`dash.toml`; path from `--config` or `DASH_CONFIG`), with every
-key also settable through environment variables `DASH_<SECTION>__<KEY>`
-(figment). Secrets can be written as `env:NAME` or `file:/run/secrets/x`.
-
-```toml
-[server]
-bind = "127.0.0.1:7700"
-data_dir = "./data"
-public_url = "http://pc.tailnet:7700"     # used in alert click links
-
-[auth]
-# tokens are generated on first start if missing, saved in data_dir/tokens.toml, and printed once
-ingest_tokens = ["env:DASH_INGEST_TOKEN"]
-ui_token = "env:DASH_UI_TOKEN"
-
-[retention]
-points_raw = "30d"
-```
-
-- **Ingest** needs `Authorization: Bearer <ingest token>`. A token can be
-  limited to source globs.
-- **UI and API reads**: a login page swaps the UI token for an HttpOnly
-  cookie. The API also accepts the bearer token.
-- If the server binds only to loopback with `auth.disabled = true`, no auth
-  is needed (for local development). On any non-loopback bind, including
-  inside Docker, auth is mandatory, and tokens are generated if missing.
-- No TLS built in: put it behind a reverse proxy or Tailscale. Documented,
-  not built.
+- **Single instance:** `dash serve` takes an exclusive OS lock (`fs4`) on
+  `<data_dir>/dash.lock` and writes `{pid, port, started, version,
+  instance_id}` into it. If the lock is held, it exits with
+  `dash is already running on this data dir (pid 1234, port 7700, since …)`.
+  Before binding the port it checks `/api/health` there, to catch a dash
+  using a different data directory on the same port. The relay daemon does
+  the same with `relay.lock`.
+- **Config:** `dash.toml` plus `DASH_<SECTION>__<KEY>` environment
+  variables (figment). Secrets as `env:` or `file:`.
+- **Auth:** ingest tokens (can be limited to source globs) and a UI token
+  that a login page swaps for an HttpOnly cookie. With `auth.disabled =
+  true`, no auth on loopback only; on any other bind, including Docker,
+  auth is mandatory, and tokens are generated and printed on first start if
+  missing. No built-in TLS: use a reverse proxy or Tailscale.
 
 ---
 
-## 11. OTLP input (milestone M5, optional)
+## 13. OTLP input (M5, optional)
 
-`POST /v1/metrics` and `POST /v1/logs` (OTLP/HTTP, protobuf and JSON). gRPC on
-4317 behind a cargo feature flag. Only the proto types from
-`opentelemetry-proto` are used, not the SDK.
-
-Mapping at the edge:
-- **Run** = resource attributes. `service.name` → source. `session.id`, then
-  `service.instance.id`, then a hash of the resource → run. All resource
-  attributes go into run attrs.
-- **Gauge** → one point per data point. **Sum**: cumulative sums are turned
-  into per-interval increases with reset detection and stored as both
-  `<name>` (running total) and `<name>.rate`. Delta sums are stored directly.
-  **Histograms**: store `count`, `sum`, and p50/p90/p99 estimated from the
-  buckets as separate series.
-- **Data point attributes**: series name = `name{k=v,…}` with sorted keys,
-  capped at 64 series per run per metric name. Anything over the cap is
-  combined into `name{_overflow}` and a warning event is recorded.
-- **Log records** → events (body → `msg`, attributes → `attrs`, severity →
-  `level`). A log record with `event.name = "agent.state"` and a `state`
-  attribute becomes a state message.
-- **Claude Code** built-in telemetry (`claude_code.*` metrics and events) is
-  matched to the hook-created run through `session.id`, so tokens and cost
-  appear next to the hook-driven state.
+`POST /v1/metrics` and `/v1/logs` (OTLP/HTTP, protobuf and JSON), decoded
+into `Command::Ingest`; gRPC behind a cargo feature flag. Resource
+attributes give the run (`service.name` → source; `session.id` or
+`service.instance.id` → run). Gauges become points. Cumulative sums become
+increases with reset detection. Histograms become count, sum and estimated
+percentiles. Data-point attributes become `name{k=v}`, capped per run. Log
+records become events, with severity → level. Claude Code's built-in
+`claude_code.*` telemetry joins its hook-created run through `session.id`.
 
 ---
 
-## 12. UI
+## 14. UI and future control
 
-React + Vite + TypeScript, TanStack Query for data fetching, uPlot through a
-thin wrapper, Tailwind. Built into the binary with `rust-embed`. Live updates
-over one WebSocket connection. Usable on a phone.
+React + Vite + TypeScript, TanStack Query, uPlot, Tailwind, built into the
+binary with `rust-embed`. All live data comes over one WebSocket using the
+same queries as HTTP. Works on a phone.
 
-- **Overview**: a **"Needs you"** strip at the top (needs_input, error,
-  silent, lost; oldest first, with how long it has been waiting). Below it,
-  active runs grouped by source and nested under their owner: a state badge,
-  how long in that state, last seen, the main progress bar with ETA (§6a),
-  and a sparkline of one pinned metric. Finished runs are collapsed.
-- **Run page**: attrs, a state timeline bar, the owner chain and child tree,
-  progress bars with projection charts, a grid of
-  charts for every series (time or step axis, EMA smoothing slider, log
-  scale, zoom and pan with linked crosshairs), an event log with filters, and
-  alerts for this run.
-- **Compare**: pick runs (filter by source and attrs) and overlay a metric.
-- **Alerts**: firing, pending and history, with ack and mute.
-- **Settings**: tokens (show and rotate), rules (read-only in v1), channels
-  (send a test notification), relay stats.
+- **Overview:** a "Needs you" strip at the top (needs_input, idle agents,
+  error, silent, lost), then active runs nested under their owner: status,
+  time in that status, progress bar with ETA, a sparkline.
+- **Run page:** attrs, state timeline, owner chain and children, progress
+  charts with projections, a grid of series charts (choice of x-axis,
+  smoothing, log scale, linked crosshairs, finish-time marker), events by
+  level, held and waiting leases.
+- **Fields page (per source):** the field catalog with suggestions and the
+  "store as" (ingest rule) and "display as" (view) controls.
+- **Compare**, **Resources**, **Alerts**, **Settings** (tokens, rules,
+  channels with a test send, relay stats, attr indexes).
 
----
-
-## 13. Leaving room for control (not v1)
-
-To answer prompts from the dashboard later: the relay daemon keeps a
-long-lived WebSocket to the server (also used for streaming ingest) and
-receives commands for runs it owns. `relay run` would write them to the child's stdin;
-Claude Code would need a hook or channel that accepts input. The protocol
-already records which relay sends for a run (`origin.relay`), so nothing in
-v1 needs to change.
+**Control later:** the relay daemon keeps a WebSocket to the server (also
+usable for streaming ingest) and receives commands for runs it sends for
+(`origin.relay`). New `Command` variants; no v1 changes needed.
 
 ---
 
-## 14. Open questions
+## 15. Open questions
 
-1. Check that `$CLAUDE_ENV_FILE` written by a `SessionStart` hook reaches
-   every Bash command Claude Code runs (including subagents, and resumed
-   sessions), and the exact `Notification` type values. Fallback if not: the
-   hook writes `cwd -> session` to a file the relay looks up.
-2. `n` counts metric messages **per run**. Is per run right, or did you mean
-   per source (counting across runs)?
-3. Is fjall acceptable given that its file format may still change between
-   major versions? (We control upgrades with `dash backup` plus a schema
-   version in `meta`.)
-4. Should the default `idle` debounce for agents be 30 s, the same as
-   `needs_input`?
+1. Check `$CLAUDE_ENV_FILE` from a `SessionStart` hook: does it reach every
+   Bash command (subagents, resumed sessions)? Also the Notification type
+   values and the todo/task tool's name and input shape. Fallback: the hook
+   writes `cwd → session` to a file the relay looks up.
+2. Is the default 30 s debounce right for `idle`?
+3. Default lease ttl (60 s) and renewal (every ttl/3)? Too short and a
+   paused laptop loses the GPU lease; too long and a crash holds it.
 
-Settled: rules stay in TOML for v1; no Python client (write JSONL or
-logfmt, or use `dash relay send`); idle alerts are on by default.
+Settled: alert rules in TOML for v1; no Python client; idle alerts on by
+default; our own API enums; two-layer interpretation; `n` counted per run.
 
 ---
 
-## 15. Code layout
+## 16. Code layout and build
 
 ```
 dash/
   Cargo.toml                 # workspace
   crates/
-    dash-proto/              # SOURCE OF TRUTH for wire types: ingest.rs, live.rs (WebSocket), names.rs, time.rs
+    dash-proto/              # SOURCE OF TRUTH: ingest.rs, api.rs, ws.rs, rules.rs, names.rs, time.rs
     dash/                    # the binary (clap)
-      src/serve/             # axum routes, WebSocket hub, run state + timer wheel, progress/ETA, alert engine, channels
-      src/store/             # Store trait, fjall implementation, rollups, retention
-      src/relay/             # daemon, run, watch, send, hook, loose-mode parsers, spool, cursors, shipper
-      src/otlp/              # (M5) OTLP decode + mapping
-  web/                       # React app (Vite); built into the binary
+      src/serve/             # axum transports (rpc, ws, ingest), query/command handlers, run state,
+                             # timer wheel, interpreter (ingest rules), alerts, locks, channels
+      src/store/             # Store trait, Dialect trait, SQLite implementation, buckets, retention
+      src/relay/             # daemon, run, watch, send, lock, hook, parsers, spool, cursors, shipper
+      src/otlp/              # (M5)
+  web/                       # React app; src/gen/ = TS types generated from dash-proto (ts-rs)
   docs/
   Dockerfile
   docker-compose.yml         # dash + optional ntfy
   decisions.md
 ```
 
-Main crates: tokio, axum (with ws), tower-http, serde, serde_json, jiff
-(timestamps), humantime (durations), clap, figment, fjall, fs4, notify,
-regex, reqwest (rustls), tracing, rust-embed, thiserror/anyhow. Later:
-prost, opentelemetry-proto, tonic (feature-gated). Benchmarks with criterion.
+Crates: tokio, axum (ws), tower-http, serde, serde_json, jiff, humantime,
+regex, sqlx (sqlite; postgres later), clap, figment, fs4, notify, reqwest
+(rustls), tracing, rust-embed, ts-rs, thiserror/anyhow; criterion for
+benchmarks.
 
-**Docker:** a multi-stage build. A Node stage builds `web/`, a Rust stage
-builds a static musl binary with the UI built in, and the final image is
-distroless/static, running as a non-root user. `VOLUME /data`, `EXPOSE 7700`,
-and `HEALTHCHECK CMD ["/dash","health"]`. Images for amd64 and arm64.
+Docker: a Node stage builds `web/`, a Rust stage builds a static musl
+binary with the UI built in, and the final image is distroless/static,
+running as a non-root user. `VOLUME /data`, `EXPOSE 7700`, a healthcheck,
+amd64 and arm64.
 
 ---
 
-## 16. Milestones
+## 17. Milestones
 
 | # | Scope | Done when |
 |---|---|---|
-| **M0** | Workspace, `dash serve` with the lock and health check, config and auth skeleton, embedded placeholder UI, Dockerfile and compose, CI build | `docker compose up` serves the page; a second `dash serve` refuses to start with a clear message |
-| **M1** | dash-proto (started), ingest endpoint, fjall store (runs, series, points, events, owner index), state machine with silent/lost, progress with ETA, query endpoint (raw points), WebSocket live API, UI overview and run page with live charts and progress bars | `curl` metrics in and watch a chart update live; a progress bar shows an ETA; kill a producer and see it go `lost` |
-| **M2** | Relay: send, run, watch, daemon, loose mode (json, logfmt, text, tqdm), owner propagation, spool, cursors, duplicate removal; hook + install-hooks for Claude Code | A training script writing JSONL plus a Claude Code session both show up, the script nested under the session that started it; a server restart loses nothing |
-| **M3** | Alert engine (state, threshold, nan, flat_for, absent), ntfy, webhook and browser channels, alerts page, ack and mute | Phone ping when an agent has waited 30 s for permission, or finished its turn |
-| **M4** | Rollups, retention, compare view, smoothing, step axis at scale, criterion benchmarks | A month-long chart loads in < 200 ms |
-| **M5** | OTLP/HTTP ingest of metrics and logs, mapping to Claude Code telemetry | Claude Code's native tokens and cost appear on its run page |
-| Later | Rules editable in the UI, Web Push, control channel, streaming ingest over WebSocket, OTLP export, JSON Schema generated from dash-proto | — |
+| **M0** | Workspace, `dash serve` with the lock and health check, config and auth skeleton, placeholder UI built in, Dockerfile and compose, CI | `docker compose up` serves the page; a second `dash serve` refuses with a clear message |
+| **M1** | Store (SQLite with the portable subset, all tables), ingest with default interpretation, run state (silent/lost), the request API over `/rpc` and `/ws` with watch, ts-rs types, UI overview and run page with live charts, views (x-axis, display, progress bars with ETA) | `curl` records in; a chart updates live; a numeric `time` field displayed as a time via a view; a progress bar with ETA; a killed producer goes `lost` |
+| **M2** | Relay: send, run, watch, daemon, parsers (logfmt, json, text, tqdm), level rules, owner propagation, spool, cursors, dedupe; Claude Code hooks (including the todo list) + install-hooks; field catalog, suggestions, ingest rules editable in the UI | A bash script writing logfmt and a Claude Code session both show up, the script nested under the session; the agent's task list is a progress bar; a server restart loses nothing |
+| **M3** | Locks: resources, leases, queue, fencing, expiry, `relay lock`; alerts: conditions, ntfy, webhook, browser, ack and mute | Two agents run `relay lock gpu0 --exclusive` and take turns; phone ping when an agent is waiting or done |
+| **M4** | Buckets, retention, compare view, smoothing, attr indexes from the UI, criterion benchmarks | A month-long chart loads in < 200 ms; an attr filter uses its index |
+| **M5** | OTLP/HTTP ingest | Claude Code's native token and cost metrics appear on its run |
+| Later | Postgres dialect, migrate (reinterpret stored data), rules editable in the UI, Web Push, control channel, OTLP export | — |
