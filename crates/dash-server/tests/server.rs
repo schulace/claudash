@@ -561,8 +561,14 @@ async fn rules_views_indexes_and_delete() {
     s.stop().await;
 }
 
+/// Binding 0.0.0.0 makes Windows Firewall pop up a prompt for every rebuilt
+/// test binary, so this only runs with `DASH_TEST_LAN=1` (CI, Docker).
 #[tokio::test]
 async fn bind_all_interfaces_requires_auth() {
+    if std::env::var("DASH_TEST_LAN").as_deref() != Ok("1") {
+        eprintln!("skipped: set DASH_TEST_LAN=1 to test binding 0.0.0.0");
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
     cfg.bind = "0.0.0.0:0".parse().unwrap();
@@ -578,7 +584,12 @@ async fn bind_all_interfaces_requires_auth() {
     let urls = dash_server::reachable_urls(s.addr);
     assert!(urls[0].0.starts_with("http://127.0.0.1:"), "{urls:?}");
     s.stop().await;
+}
 
+/// Refused before anything is bound, so it's safe to run everywhere.
+#[tokio::test]
+async fn bind_all_interfaces_without_auth_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
     let mut cfg = config(dir.path());
     cfg.bind = "0.0.0.0:0".parse().unwrap();
     cfg.auth.disabled = true;
