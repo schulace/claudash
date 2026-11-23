@@ -133,7 +133,7 @@ async fn git_commit(cwd: &Path) -> Option<String> {
 }
 
 /// Sends `run` metadata, `state: running` and a first heartbeat.
-pub async fn announce(session: &Session, cmd: &[String], expect: Duration, extra: Attrs) {
+pub async fn announce(session: &Session, cmd: &[String], title: Option<&str>, expect: Duration, extra: Attrs) {
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut attrs = Attrs::new();
     attrs.insert("cmdline".into(), cmd.to_vec().into());
@@ -149,7 +149,12 @@ pub async fn announce(session: &Session, cmd: &[String], expect: Duration, extra
     let expect = WireDuration::from(expect);
     session.push(
         Level::Info,
-        Body::Run(RunMeta { title: Some(default_title(cmd)), attrs, expect: Some(expect), silent_after: None }),
+        Body::Run(RunMeta {
+            title: Some(title.map(str::trim).filter(|t| !t.is_empty()).map_or_else(|| default_title(cmd), str::to_owned)),
+            attrs,
+            expect: Some(expect),
+            silent_after: None,
+        }),
     );
     session.push(Level::Info, Body::State(StateChange { state: ReportedState::Running, reason: None }));
     session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(true), stats: Default::default() }));

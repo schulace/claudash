@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -90,6 +90,9 @@ pub struct SessionState {
     /// `relay describe`), so later prompts don't replace it.
     #[serde(default)]
     pub titled: bool,
+    /// `relay describe --goal` ran for the session: no more reminders.
+    #[serde(default)]
+    pub goal_set: bool,
     /// The Claude app's file for this chat (found once) and the mtime its
     /// title was last read at, and that title.
     #[serde(default)]
@@ -138,6 +141,10 @@ pub struct AgentMeta {
     pub parent: Option<String>,
     #[serde(default)]
     pub finished: bool,
+    /// Its goal: the first line of the task it was given (the first record of
+    /// `agent-<id>.jsonl`), filled in by [`read_agent_meta`].
+    #[serde(skip)]
+    pub goal: Option<String>,
 }
 
 /// Agent ids are letters and digits (`a5e6a3c7…`); anything else isn't used
@@ -155,9 +162,34 @@ pub fn agent_meta_path(transcript: &Path, agent: &str) -> Option<PathBuf> {
     Some(transcript.with_file_name(stem).join("subagents").join(format!("agent-{agent}.meta.json")))
 }
 
-pub fn read_agent_meta(transcript: &Path, agent: &str) -> Option<AgentMeta> {
-    serde_json::from_slice(&fs::read(agent_meta_path(transcript, agent)?).ok()?).ok()
+/// Longest goal taken from a subagent's task.
+const AGENT_GOAL_LEN: usize = 200;
+/// Most of a subagent transcript read to find its task (the first line).
+const AGENT_TASK_MAX: u64 = 256 << 10;
+
+/// The first non-empty line of the task a subagent was given: the text of
+/// its transcript's first record (a user message), shortened.
+pub fn read_agent_goal(agent_transcript: &Path) -> Option<String> {
+    let mut first = String::new();
+    BufReader::new(fs::File::open(agent_transcript).ok()?.take(AGENT_TASK_MAX)).read_line(&mut first).ok()?;
+    let record: Value = serde_json::from_str(&first).ok()?;
+    let task = record.get("message")?.get("content")?;
+    let text = match task {
+        Value::String(s) => s.as_str(),
+        Value::Array(parts) => parts.iter().find_map(|p| p.get("text").and_then(Value::as_str))?,
+        _ => return None,
+    };
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(truncate(line, AGENT_GOAL_LEN))
 }
+
+pub fn read_agent_meta(transcript: &Path, agent: &str) -> Option<AgentMeta> {
+    let meta_path = agent_meta_path(transcript, agent)?;
+    let mut meta: AgentMeta = serde_json::from_slice(&fs::read(&meta_path).ok()?).ok()?;
+    meta.goal = read_agent_goal(&meta_path.with_file_name(format!("agent-{agent}.jsonl")));
+    Some(meta)
+}
+
 
 /// The run that owns subagent `agent`: the agent that spawned it, else the session.
 fn agent_owner_of(st: &SessionState, session_id: &str, agent: &str) -> RunRef {
@@ -229,6 +261,9 @@ pub fn agent_updates(
             if let Some(t) = &m.agent_type {
                 attrs.insert("agent_type".into(), t.clone().into());
             }
+            if let Some(g) = &m.goal {
+                attrs.insert(keys::GOAL.into(), g.clone().into());
+            }
             let title = m.description.as_deref().map(|d| truncate(d, AGENT_TITLE_LEN)).filter(|t| !t.is_empty());
             let meta = RunMeta { title, attrs, expect: None, silent_after: None };
             out.push(ident::message(run_of(a), Some(agent_owner_of(st, session_id, a)), Level::Info, Body::Run(meta)));
@@ -267,8 +302,21 @@ pub fn describe_prompt(exe: &str) -> String {
         "This Claude Code session reports to the claudash dashboard. As soon as you understand the user's task, \
          give the session a title and goal by running:\n\
          \"{exe}\" relay describe --title \"<3-6 word title>\" --goal \"<one sentence: what this session is working towards>\"\n\
-         Run it again whenever the task changes. It takes no time and needs no follow-up."
+         Run it again whenever the task changes. It takes no time and needs no follow-up.\n\
+         Long jobs you start get the same: \"{exe}\" relay run --title \"<short title>\" --goal \"<one sentence>\" -- <command>. \
+         Subagents need nothing: their task is used."
     )
+}
+
+/// UserPromptSubmit's stdout while the session has no goal yet (it started
+/// before the hooks, or never ran `relay describe`).
+pub fn goal_reminder_output(exe: &str) -> String {
+    let text = format!(
+        "This session has no goal on the claudash dashboard yet. Set one now (one sentence, what you're working towards):\n\
+         \"{exe}\" relay describe --goal \"<one sentence>\"\n\
+         Give long jobs one too: \"{exe}\" relay run --title \"<short title>\" --goal \"<one sentence>\" -- <command>."
+    );
+    serde_json::json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}).to_string()
 }
 
 /// SessionStart's stdout: `additionalContext` for the agent.
@@ -865,8 +913,13 @@ fn with_session_state<T>(state_dir: &Path, session: &str, f: impl FnOnce(&mut Se
 }
 
 /// `relay describe` gave the session a title: prompts no longer set it.
-pub fn mark_titled(state_dir: &Path, session: &str) -> anyhow::Result<()> {
-    with_session_state(state_dir, session, |st| st.titled = true)
+/// `relay describe` set the session's title and/or goal: prompts no longer
+/// set the title, and the goal reminder stops.
+pub fn mark_described(state_dir: &Path, session: &str, title: bool, goal: bool) -> anyhow::Result<()> {
+    with_session_state(state_dir, session, |st| {
+        st.titled |= title;
+        st.goal_set |= goal;
+    })
 }
 
 fn append_env_line(env_file: &Path, line: &str) -> std::io::Result<()> {
@@ -979,14 +1032,19 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
         out.messages.extend(agents);
         out.messages.extend(app_title);
         out.messages.extend(link_update(&payload, st, &link, env_owner));
-        out
+        // The session itself (not a subagent) still has no goal: remind it.
+        let remind = event == "UserPromptSubmit" && s(&payload, "agent_id").is_none() && !st.goal_set;
+        (out, remind)
     })?;
+    let (out, remind) = out;
     if let (Some(line), Some(file)) = (&out.env_line, env.var("CLAUDE_ENV_FILE")) {
         append_env_line(Path::new(&file), line)?;
     }
+    let exe = || std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "claudash".into());
     if event == "SessionStart" {
-        let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "claudash".into());
-        println!("{}", session_start_output(&exe));
+        println!("{}", session_start_output(&exe()));
+    } else if remind {
+        println!("{}", goal_reminder_output(&exe()));
     }
     deliver_quick(ctx, &out.messages, DIRECT_BUDGET)?;
     // Chats archived in the Claude app: archived on the dashboard too.
@@ -1130,6 +1188,10 @@ mod tests {
         let meta = |id: &str, v: Value| fs::write(subagents.join(format!("agent-{id}.meta.json")), v.to_string()).unwrap();
         meta("a8", json!({"agentType": "general-purpose", "description": "Research links", "finished": false, "model": "x"}));
         meta("a5", json!({"agentType": "web-fetch", "description": "Fetch docs", "parentAgentId": "a8", "finished": false}));
+        let prompt = "\n  Fetch the Remote Control docs and summarise them.\nMore detail here.";
+        let task = json!({"type": "user", "message": {"role": "user", "content": prompt}});
+        let attachment = json!({"type": "attachment"});
+        fs::write(subagents.join("agent-a5.jsonl"), format!("{task}\n{attachment}\n")).unwrap();
         let mut st = SessionState::default();
         let mut read = |a: &str| read_agent_meta(&transcript, a);
         let hook = |event: &str, agent: &str, st: &mut SessionState, read: &mut dyn FnMut(&str) -> Option<AgentMeta>| {
@@ -1148,6 +1210,11 @@ mod tests {
             _ => None,
         });
         assert_eq!(titled.as_deref(), Some("Fetch docs"));
+        let goal = msgs.iter().find_map(|m| match &m.body {
+            Body::Run(r) => r.attrs.get(keys::GOAL).cloned(),
+            _ => None,
+        });
+        assert_eq!(goal, Some(json!("Fetch the Remote Control docs and summarise them.")), "its task's first line");
         // both finish; only a8 gets SubagentStop: a5 is ended by the sweep
         meta("a5", json!({"agentType": "web-fetch", "parentAgentId": "a8", "finished": true}));
         meta("a8", json!({"finished": true}));
@@ -1286,6 +1353,20 @@ mod tests {
         let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
         assert!(ctx.contains("\"C:/bin/claudash.exe\" relay describe --title"), "{ctx}");
         assert!(ctx.contains("--goal"));
+        assert!(ctx.contains("relay run --title"), "long jobs too: {ctx}");
+    }
+
+    #[test]
+    fn goal_reminder_until_described() {
+        let out: Value = serde_json::from_str(&goal_reminder_output("C:/bin/claudash.exe")).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+        let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        assert!(ctx.contains("\"C:/bin/claudash.exe\" relay describe --goal"), "{ctx}");
+        // describe with a goal stops the reminders (and the first-prompt title)
+        let d = tempfile::tempdir().unwrap();
+        mark_described(d.path(), "s1", false, true).unwrap();
+        let st: SessionState = serde_json::from_slice(&fs::read(state_path(d.path(), "s1")).unwrap()).unwrap();
+        assert!(st.goal_set && !st.titled);
     }
 
     #[test]

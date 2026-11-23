@@ -192,3 +192,10 @@ After the first build (2026-11-23):
   there is one (the user's original ask). The relay reads `title` from the
   chat's app file, gated on its mtime. Your dashboard rename still wins;
   `relay describe` sets only the goal there.
+- **2026-11-23: Goals for everything, without relying on the agent
+  remembering.**
+  - Subagents get their task's first line as goal automatically.
+  - `relay run` takes `--title`/`--goal`.
+  - Sessions without a goal get a one-line reminder on each prompt until
+    they run `relay describe --goal`.
+  - The user's global CLAUDE.md asks for both.

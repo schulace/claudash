@@ -210,6 +210,21 @@ async fn a_nested_relay_run_owns_its_output() {
 }
 
 #[tokio::test]
+async fn run_takes_a_title_and_goal() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "g1", "--title", "Train v2", "--goal", "Beat the v1 F1 on the hard set", "--"];
+    let cmd = child("child_inner_loss");
+    rest.extend(cmd.iter().map(String::as_str));
+    assert_eq!(claudash_relay::execute(args(d.path(), &fake.url, &rest), &TestEnv::new(&[])).await.unwrap(), 0);
+    let all = fake.accepted();
+    let msgs = for_run(&all, "demo/g1");
+    let Body::Run(meta) = &msgs[0].body else { panic!("{:#?}", summarize(&all)) };
+    assert_eq!(meta.title.as_deref(), Some("Train v2"));
+    assert_eq!(meta.attrs["goal"], "Beat the v1 F1 on the hard set");
+}
+
+#[tokio::test]
 async fn run_wraps_a_child() {
     let fake = Fake::start().await;
     let d = tempfile::tempdir().unwrap();

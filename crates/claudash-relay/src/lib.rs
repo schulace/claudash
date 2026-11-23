@@ -92,6 +92,22 @@ pub struct RunIdOpts {
     /// After the command exits, how long to keep trying to deliver.
     #[arg(long, default_value = "5s", value_parser = parse_duration)]
     pub flush_timeout: Duration,
+    /// Title on the dashboard. Default: the command line, shortened.
+    #[arg(long)]
+    pub title: Option<String>,
+    /// What the job is working towards, in one sentence (shown under its title).
+    #[arg(long)]
+    pub goal: Option<String>,
+}
+
+impl RunIdOpts {
+    /// `--goal` as run attrs, added to `extra`.
+    fn described(&self, mut extra: Attrs) -> Attrs {
+        if let Some(g) = self.goal.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+            extra.insert(claudash_proto::api::attrs::GOAL.into(), g.into());
+        }
+        extra
+    }
 }
 
 #[derive(Args, Clone, Debug)]
@@ -249,7 +265,7 @@ async fn cmd_run(ctx: &Ctx, env: &dyn Env, id: RunIdOpts, cmd: Vec<String>) -> a
     let owner = config::resolve_owner(id.owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
     let run = run_ref_for(&id, &cmd);
     let session = Session::start(ctx, run, owner)?;
-    wrap::announce(&session, &cmd, id.expect, Attrs::new()).await;
+    wrap::announce(&session, &cmd, id.title.as_deref(), id.expect, id.described(Attrs::new())).await;
     let relay_id = session.pipeline.relay_id().to_owned();
     let code = wrap::exec(&session, exec_opts(&id, cmd, relay_id, None)).await?;
     session.finish(id.flush_timeout).await;
@@ -297,7 +313,7 @@ async fn cmd_lock(ctx: &Ctx, env: &dyn Env, l: LeaseOpts, fail_open: bool, id: R
     let session = Session::start(ctx, run.clone(), owner)?;
     let mut extra = Attrs::new();
     extra.insert("lock".into(), l.resource.clone().into());
-    wrap::announce(&session, &cmd, id.expect, extra).await;
+    wrap::announce(&session, &cmd, id.title.as_deref(), id.expect, id.described(extra)).await;
     let req = acquire_req(&l, run.clone(), Some(cmd.join(" ")))?;
     let mut a = Attrs::new();
     a.insert("resource".into(), l.resource.clone().into());
@@ -448,10 +464,13 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
             }
             let Some(meta) = describe_meta(title, goal) else { bail!("nothing to describe: give --title and/or --goal") };
             let titled = meta.title.is_some();
+            let goal_set = meta.attrs.contains_key(claudash_proto::api::attrs::GOAL);
             let m = ident::message(run.clone(), None, Level::Info, Body::Run(meta));
             send::deliver(&ctx, &[m]).await?;
-            if titled && run.source.as_str() == hook::SOURCE {
-                hook::mark_titled(&ctx.state_dir, run.run.as_str())?;
+            // A Claude Code session (not one of its subagents): no more
+            // first-prompt titles or goal reminders.
+            if run.source.as_str() == hook::SOURCE && !run.run.as_str().contains('/') {
+                hook::mark_described(&ctx.state_dir, run.run.as_str(), titled, goal_set)?;
             }
             eprintln!("claudash relay: described {run}");
             Ok(0)

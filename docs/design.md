@@ -385,7 +385,15 @@ mtime changes, and sends it when it changes. Precedence: your rename on the
 dashboard (`set_run_title`), then the app's title, then the agent's
 `relay describe --title` (which `describe` drops when the app has a title),
 then the first prompt. For sessions without the app (CLI, cloud), the agent
-reports its own title. SessionStart prints `additionalContext` asking it to run
+reports its own title.
+
+Goals: the session's comes from `relay describe --goal`. Until the session
+has run it (also sessions started before the hooks were installed, which
+never got the SessionStart request), every UserPromptSubmit adds a one-line
+reminder as `additionalContext`. A subagent's goal is the first line of the
+task it was given (its transcript's first record), and its title its
+description, with no effort from the agent. Jobs take `relay run --title …
+--goal …`. SessionStart prints `additionalContext` asking it to run
 `claudash relay describe --title … --goal …` once it understands the
 task, and again when the task changes. `describe` targets the session
 from `$CLAUDE_CODE_SESSION_ID` and sets the run's title and `attrs.goal`.
