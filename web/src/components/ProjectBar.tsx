@@ -1,36 +1,65 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ProjectInfo } from "../gen/ProjectInfo";
 import type { ProjectPriority } from "../gen/ProjectPriority";
+import type { Command } from "../gen/Command";
 import { useCommand } from "../api/hooks";
 import { NO_PROJECT, PRIORITIES, PRIORITY_MARK } from "../lib/projects";
 import { ErrorNote } from "./bits";
 
-/** Priority + label editor (`Command::PutProject`). */
-export function ProjectSettingsForm({ p, onDone }: { p: ProjectInfo; onDone?: () => void }) {
+/**
+ * The `PutProject` command for a change. PutProject replaces both fields,
+ * so a priority change keeps the current label and vice versa; an empty
+ * label clears it.
+ */
+export function putProjectCommand(p: Pick<ProjectInfo, "id" | "priority" | "label">, change: { priority?: ProjectPriority; label?: string }): Extract<Command, { cmd: "put_project" }> {
+  const priority = change.priority ?? p.priority;
+  const label = change.label !== undefined ? change.label.trim() : (p.label ?? "");
+  return { cmd: "put_project", id: p.id, priority, ...(label ? { label } : {}) };
+}
+
+/**
+ * Priority + label editor (`Command::PutProject`). A priority click is
+ * sent at once (shown as selected right away, reverted if it fails); the
+ * label is saved with the button, Enter, or leaving the field.
+ */
+export function ProjectSettingsForm({ p }: { p: ProjectInfo }) {
   const cmd = useCommand();
   const [priority, setPriority] = useState<ProjectPriority>(p.priority);
   const [label, setLabel] = useState(p.label ?? "");
-  useEffect(() => {
-    setPriority(p.priority);
-    setLabel(p.label ?? "");
-  }, [p.priority, p.label]);
-  const dirty = priority !== p.priority || label.trim() !== (p.label ?? "");
-  const save = () =>
-    void cmd.run({ cmd: "put_project", id: p.id, priority, ...(label.trim() ? { label: label.trim() } : {}) }).then(() => onDone?.());
+  useEffect(() => setPriority(p.priority), [p.priority]);
+  useEffect(() => setLabel(p.label ?? ""), [p.label]);
+  const pick = (x: ProjectPriority) => {
+    if (x === priority) return;
+    const before = priority;
+    setPriority(x);
+    void cmd.run(putProjectCommand({ ...p, priority: before }, { priority: x })).catch(() => setPriority(before));
+  };
+  const labelDirty = label.trim() !== (p.label ?? "");
+  const saveLabel = () => {
+    if (labelDirty && !cmd.pending) void cmd.run(putProjectCommand({ ...p, priority }, { label })).catch(() => {});
+  };
   return (
     <div className="flex flex-col gap-2 text-sm">
       <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="priority">
         {PRIORITIES.map((x) => (
-          <button key={x} role="radio" aria-checked={priority === x} className={`btn px-2 text-xs ${priority === x ? "btn-primary" : ""}`} onClick={() => setPriority(x)}>
+          <button key={x} role="radio" aria-checked={priority === x} className={`btn px-2 text-xs ${priority === x ? "btn-primary" : ""}`} onClick={() => pick(x)}>
             {PRIORITY_MARK[x]} {x}
           </button>
         ))}
       </div>
       {priority === "hidden" && <div className="text-xs text-muted">Hidden: folded away, and its alerts are recorded but not notified.</div>}
       <div className="flex flex-wrap items-center gap-2">
-        <input className="field min-w-0 flex-1" placeholder={`label (default: ${p.label ? p.id.split("/").pop() : p.name})`} value={label} onChange={(e) => setLabel(e.target.value)} aria-label="label" />
-        <button className="btn btn-primary text-xs" disabled={!dirty || cmd.pending} onClick={save}>
-          save
+        <input
+          className="field min-w-0 flex-1"
+          placeholder={`label (default: ${p.label ? p.id.split("/").pop() : p.name})`}
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && saveLabel()}
+          onBlur={saveLabel}
+          aria-label="label"
+        />
+        <button className="btn btn-primary text-xs" disabled={!labelDirty || cmd.pending} onClick={saveLabel}>
+          save label
         </button>
       </div>
       <ErrorNote error={cmd.error} />
@@ -187,7 +216,7 @@ export function ProjectBar({
           <div className="mb-2 truncate text-xs text-muted" title={menuProject.id}>
             {menuProject.id}
           </div>
-          <ProjectSettingsForm p={menuProject} onDone={() => setMenu(null)} />
+          <ProjectSettingsForm p={menuProject} />
         </Popover>
       )}
     </div>

@@ -291,7 +291,7 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
       </div>
       {edit && (
         <div className="mt-2">
-          <ProjectSettingsForm p={p} onDone={() => setEdit(false)} />
+          <ProjectSettingsForm p={p} />
         </div>
       )}
     </div>
