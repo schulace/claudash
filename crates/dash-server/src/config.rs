@@ -153,6 +153,9 @@ pub enum WebhookTemplate {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ChannelConfig {
+    /// Another name for the built-in `browser` channel: alerts that notify
+    /// it carry `browser: true`, and the UI raises a browser notification.
+    Browser,
     /// `url` is the topic URL, e.g. `https://ntfy.sh/my-topic`.
     Ntfy {
         url: String,
@@ -202,11 +205,19 @@ impl Default for Config {
 }
 
 /// Environment variables starting with `DASH_` that aren't config.
-const NOT_CONFIG_ENV: [&str; 6] = ["config", "log", "owner", "relay", "run", "url"];
+/// Figment matches whole keys after the prefix (lowercased), so each one is
+/// listed: `relay` doesn't cover `relay_state`.
+const NOT_CONFIG_ENV: [&str; 10] =
+    ["config", "log", "owner", "relay", "run", "url", "token", "relay_state", "relay_config", "ingest_token"];
 
 impl Config {
     /// Load from `path` (or `./dash.toml` if it exists) and the environment.
     pub fn load(path: Option<&Path>) -> anyhow::Result<Config> {
+        let cfg: Config = Self::figment(path)?.extract().context("invalid configuration")?;
+        Ok(cfg)
+    }
+
+    fn figment(path: Option<&Path>) -> anyhow::Result<Figment> {
         let mut fig = Figment::new();
         match path {
             Some(p) => {
@@ -217,8 +228,7 @@ impl Config {
             None => {}
         }
         fig = fig.merge(Env::prefixed("DASH_").split("__").ignore(&NOT_CONFIG_ENV));
-        let cfg: Config = fig.extract().context("invalid configuration")?;
-        Ok(cfg)
+        Ok(fig)
     }
 
     pub fn rules_file(&self) -> PathBuf {
@@ -232,8 +242,15 @@ impl Config {
     pub fn check(&self) -> anyhow::Result<()> {
         if self.auth.disabled && !self.bind.ip().is_loopback() {
             anyhow::bail!(
-                "auth.disabled = true is only allowed on a loopback bind; {} is reachable from other machines",
-                self.bind
+                "auth.disabled = true is only allowed when bind is a loopback address, but bind = \"{bind}\" is reachable \
+                 from other machines.\n\
+                 Fix one of:\n  \
+                 - keep remote access and turn auth back on: remove `disabled = true` from [auth] in dash.toml \
+                 (or set DASH_AUTH__DISABLED=false), then log in with the UI token from {tokens}\n  \
+                 - keep auth off and serve only this machine: set bind = \"127.0.0.1:{port}\" (or DASH_BIND=127.0.0.1:{port})",
+                bind = self.bind,
+                port = self.bind.port(),
+                tokens = self.data_dir.join("tokens.toml").display(),
             );
         }
         for name in self.channels.keys() {
@@ -279,7 +296,37 @@ mod tests {
         assert!(c.check().is_ok());
         let mut c = c;
         c.auth.disabled = true;
-        assert!(c.check().is_err(), "auth.disabled on 0.0.0.0");
+        let e = c.check().unwrap_err().to_string();
+        assert!(e.contains("DASH_BIND=127.0.0.1:8800") && e.contains("DASH_AUTH__DISABLED=false") && e.contains("tokens.toml"), "{e}");
+    }
+
+    #[test]
+    #[allow(clippy::result_large_err)] // figment::Jail's own error type
+    fn env_maps_to_config_and_relay_variables_are_ignored() {
+        figment::Jail::expect_with(|jail| {
+            jail.set_env("DASH_BIND", "0.0.0.0:7700");
+            jail.set_env("DASH_DATA_DIR", "/data");
+            jail.set_env("DASH_RUNS__SILENT_AFTER", "10m");
+            jail.set_env("DASH_AUTH__UI_TOKEN", "from-env");
+            // The relay's variables, set in the same shell or container.
+            let relay_vars = [
+                "DASH_TOKEN", "DASH_RELAY", "DASH_RELAY_STATE", "DASH_RELAY_CONFIG", "DASH_INGEST_TOKEN",
+                "DASH_OWNER", "DASH_RUN", "DASH_URL", "DASH_LOG", "DASH_CONFIG",
+            ];
+            for k in relay_vars {
+                jail.set_env(k, "x/y");
+            }
+            let fig = Config::figment(None).map_err(|e| e.to_string())?;
+            for k in ["token", "relay_state", "relay_config", "ingest_token", "relay", "owner"] {
+                assert!(fig.find_value(k).is_err(), "{k} should be ignored");
+            }
+            let c: Config = fig.extract()?;
+            assert_eq!(c.bind, "0.0.0.0:7700".parse::<SocketAddr>().unwrap());
+            assert_eq!(c.data_dir, PathBuf::from("/data"));
+            assert_eq!(c.runs.silent_after, Duration::from_secs(600));
+            assert_eq!(c.auth.ui_token.as_ref().unwrap().expose(), "from-env");
+            Ok(())
+        });
     }
 
     #[test]

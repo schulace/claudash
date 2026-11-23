@@ -18,15 +18,15 @@ use crate::glob::Glob;
 use crate::runstate::Defaults;
 use crate::store::Store;
 use dash_proto::api::{
-    ApiError, Command, ErrorCode, EventView, FieldInfo, LeaseView, Reply, ResourceView, RunId, RunSummary, SeriesData, SeriesInfo,
-    ServerInfo,
+    AlertRuleView, ApiError, Command, ErrorCode, EventView, FieldInfo, LeaseView, MuteTarget, MuteView, Reply, ResourceView, RunId,
+    RunSummary, SeriesData, SeriesInfo, ServerInfo,
 };
 use dash_proto::ingest::Batch;
 use dash_proto::rules::{View, ViewScope};
 use dash_proto::{Duration, PROTOCOL_VERSION, ResourceName, RunRef};
 use jiff::Timestamp;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
 /// One thing that changed in a commit.
@@ -46,6 +46,8 @@ pub enum Change {
     Field(FieldInfo),
     View(View),
     ViewDeleted(ViewScope),
+    Mute(MuteView),
+    Unmuted(MuteTarget),
 }
 
 /// Everything one transaction changed.
@@ -86,6 +88,21 @@ pub struct EngineConfig {
     pub tick: Duration,
 }
 
+impl EngineConfig {
+    /// Channel names that notify the browser: `browser` and channels of
+    /// type browser.
+    pub fn browser_channels(&self) -> Vec<String> {
+        std::iter::once(crate::alerts::channels::BROWSER.to_owned())
+            .chain(self.channels.iter().filter(|(_, c)| matches!(c, ChannelConfig::Browser)).map(|(n, _)| n.clone()))
+            .collect()
+    }
+
+    fn rule_views(&self, rules: &[Rule]) -> Vec<AlertRuleView> {
+        let browser = self.browser_channels();
+        rules.iter().map(|r| crate::alerts::rules::rule_view(r, &browser)).collect()
+    }
+}
+
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
@@ -106,6 +123,9 @@ pub struct Engine {
     bus: Bus,
     clock: Arc<dyn Clock>,
     info: ServerInfo,
+    cfg: EngineConfig,
+    /// The alert rules in effect, for `Query::AlertRules`.
+    rules: RwLock<Vec<AlertRuleView>>,
 }
 
 const QUEUE: usize = 1024;
@@ -125,7 +145,8 @@ impl Engine {
         let (bus, _) = broadcast::channel(BUS);
         let core = core::Core::new(store.clone(), clock.clone(), cfg.clone(), loaded, tx.downgrade());
         tokio::spawn(core::run(core, rx, bus.clone(), cfg.tick));
-        let engine = Arc::new(Engine { store, tx, bus, clock, info });
+        let rules = RwLock::new(cfg.rule_views(&cfg.rules));
+        let engine = Arc::new(Engine { store, tx, bus, clock, info, cfg, rules });
         // Persist config-declared resources and settle states once.
         engine.tick().await;
         Ok(engine)
@@ -172,7 +193,12 @@ impl Engine {
         }
     }
 
+    pub fn alert_rules(&self) -> Vec<AlertRuleView> {
+        self.rules.read().unwrap().clone()
+    }
+
     pub async fn set_alert_rules(&self, rules: Vec<Rule>) {
+        *self.rules.write().unwrap() = self.cfg.rule_views(&rules);
         let (done, rx) = oneshot::channel();
         if self.tx.send(Msg::SetRules { rules, done }).await.is_ok() {
             let _ = rx.await;

@@ -158,6 +158,12 @@ pub struct AlertDoc {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_notified: Option<Timestamp>,
+    /// The rule's channels when the alert opened.
+    #[serde(default)]
+    pub notify: Vec<String>,
+    /// One of them is a browser channel.
+    #[serde(default)]
+    pub browser: bool,
 }
 
 impl AlertDoc {
@@ -170,6 +176,8 @@ impl AlertDoc {
             since: self.since,
             acked: self.acked,
             message: self.message.clone(),
+            notify: self.notify.clone(),
+            browser: self.browser,
         }
     }
 }

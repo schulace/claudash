@@ -78,6 +78,7 @@ pub fn webhook_body(template: WebhookTemplate, custom: Option<&str>, n: &Notific
 
 async fn send_once(http: &reqwest::Client, ch: &ChannelConfig, n: &Notification, url: Option<&str>) -> Result<(), String> {
     let req = match ch {
+        ChannelConfig::Browser => return Ok(()),
         ChannelConfig::Ntfy { url: topic, token, tags } => {
             let mut r = http
                 .post(topic)
@@ -157,6 +158,8 @@ mod tests {
                 acked: false,
                 message: "say \"yes\"".into(),
                 last_notified: None,
+                notify: vec!["phone".into()],
+                browser: false,
             },
             channels: vec!["phone".into()],
             priority: Priority::High,

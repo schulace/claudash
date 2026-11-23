@@ -91,12 +91,70 @@ async fn health(url: &str) -> anyhow::Result<()> {
 
 /// `dash serve`: run until Ctrl-C (or SIGTERM on Unix).
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
+    let tokens_path = cfg.data_dir.join("tokens.toml");
+    let auth_disabled = cfg.auth.disabled;
     let server = Server::start(cfg, Arc::new(SystemClock)).await?;
-    eprintln!("dash: listening on http://{} (data in {})", server.addr, server.health.data_dir);
+    eprintln!("dash: listening on {} (data in {})", server.addr, server.health.data_dir);
+    let urls = reachable_urls(server.addr);
+    eprintln!("dash: open the dashboard at:");
+    for (url, note) in &urls {
+        eprintln!("  {url}{note}");
+    }
+    if server.addr.ip().is_loopback() {
+        eprintln!("dash: only this computer can reach it; for other computers set bind = \"0.0.0.0:{}\" (or DASH_BIND)", server.addr.port());
+    }
+    if auth_disabled {
+        eprintln!("dash: auth is disabled (allowed on loopback only)");
+    } else {
+        eprintln!("dash: log in with the UI token: the `ui = ...` line in {}", tokens_path.display());
+    }
     shutdown_signal().await;
     eprintln!("dash: shutting down");
     server.stop().await;
     Ok(())
+}
+
+/// The machine's main LAN address: the local end of a UDP socket "connected"
+/// to a public address (connecting a UDP socket sends nothing).
+fn primary_ip(v6: bool) -> Option<std::net::IpAddr> {
+    let (bind, target) = if v6 { ("[::]:0", "[2001:db8::1]:80") } else { ("0.0.0.0:0", "192.0.2.1:80") };
+    let s = std::net::UdpSocket::bind(bind).ok()?;
+    s.connect(target).ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then_some(ip)
+}
+
+fn hostname() -> Option<String> {
+    ["HOSTNAME", "COMPUTERNAME"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|h| h.trim().to_owned())
+        .filter(|h| !h.is_empty())
+}
+
+fn url_for(ip: std::net::IpAddr, port: u16) -> String {
+    match ip {
+        std::net::IpAddr::V6(v6) => format!("http://[{v6}]:{port}"),
+        v4 => format!("http://{v4}:{port}"),
+    }
+}
+
+/// Where the dashboard can be opened, with a note per address.
+pub fn reachable_urls(addr: SocketAddr) -> Vec<(String, &'static str)> {
+    let port = addr.port();
+    if !addr.ip().is_unspecified() {
+        let note = if addr.ip().is_loopback() { "  (this computer)" } else { "" };
+        return vec![(url_for(addr.ip(), port), note)];
+    }
+    let mut out = vec![(url_for(if addr.is_ipv4() { [127, 0, 0, 1].into() } else { std::net::Ipv6Addr::LOCALHOST.into() }, port), "  (this computer)")];
+    if let Some(ip) = primary_ip(addr.is_ipv6()) {
+        out.push((url_for(ip, port), "  (other computers on the network)"));
+    }
+    if let Some(h) = hostname() {
+        out.push((format!("http://{h}:{port}"), "  (by name, if your network resolves it)"));
+    }
+    out
 }
 
 async fn shutdown_signal() {
@@ -222,9 +280,6 @@ impl Server {
             for t in &loaded.tokens.ingest {
                 eprintln!("  ingest token (relays):      {}  sources {:?}", t.token, t.sources);
             }
-        }
-        if cfg.auth.disabled {
-            eprintln!("dash: auth is disabled (loopback only)");
         }
         let engine = Engine::start(store.clone() as Arc<dyn Store>, clock.clone(), engine_config(&cfg, rules)?).await?;
         let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("binding {}", cfg.bind))?;

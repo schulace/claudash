@@ -10,7 +10,8 @@ use crate::glob::Glob;
 use crate::store::attr_matches;
 use crate::store::sqlite::{BadRequest, NotFound};
 use dash_proto::api::{
-    ApiError, Command, ErrorCode, LeaseState, Query, Reply, Request, Response, RunFilter, RunId, RunSummary, SeriesData, Update,
+    ApiError, Command, ErrorCode, LeaseState, MuteView, Query, Reply, Request, Response, RunFilter, RunId, RunSummary, SeriesData,
+    Update,
 };
 use dash_proto::rules::{IngestRules, ViewScope};
 use dash_proto::RunRef;
@@ -91,6 +92,16 @@ pub async fn run(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
         }),
         Query::Views { scope } => store.views(scope.as_ref()).await.map(|(v, views)| (v, Reply::Views { views })),
         Query::Server => store.version().await.map(|v| (v, Reply::Server(engine.info().clone()))),
+        Query::AlertRules => store.version().await.map(|v| (v, Reply::AlertRules { rules: engine.alert_rules() })),
+        Query::Mutes => store.mutes().await.map(|(v, mutes)| {
+            let now = engine.now();
+            let mutes = mutes.into_iter().filter(|m| m.until > now).map(|m| MuteView { target: m.target, until: m.until }).collect();
+            (v, Reply::Mutes { mutes })
+        }),
+        Query::AttrIndexes => match store.version().await {
+            Ok(v) => store.attr_indexes().await.map(|paths| (v, Reply::AttrIndexes { paths })),
+            Err(e) => Err(e),
+        },
     };
     r.map_err(store_error)
 }
@@ -105,6 +116,7 @@ pub fn run_matches(f: &RunFilter, s: &RunSummary, ancestors: &[RunRef]) -> bool 
         && (!f.active || !is_final(s.status))
         && f.started_after.is_none_or(|t| s.first_seen > t)
         && f.started_before.is_none_or(|t| s.first_seen < t)
+        && f.last_seen_after.is_none_or(|t| s.last_seen > t)
         && f.attrs.iter().all(|a| attr_matches(&s.attrs, a))
 }
 
@@ -200,8 +212,11 @@ impl Watch {
                 (Query::Lease { lease }, Change::Lease(l)) if l.id == *lease => out.push(Update::Lease(l.clone())),
                 (Query::Fields { source }, Change::Field(f)) if &f.source == source => out.push(Update::Field(f.clone())),
                 (Query::Views { scope }, Change::View(v)) if view_scope_matches(scope, &v.scope) => out.push(Update::View(v.clone())),
-                // There's no "view deleted" update: ask the watcher to watch again.
-                (Query::Views { scope }, Change::ViewDeleted(s)) if view_scope_matches(scope, s) => out.push(Update::Resync),
+                (Query::Views { scope }, Change::ViewDeleted(s)) if view_scope_matches(scope, s) => {
+                    out.push(Update::ViewRemoved { scope: s.clone() })
+                }
+                (Query::Mutes, Change::Mute(m)) => out.push(Update::Mute(m.clone())),
+                (Query::Mutes, Change::Unmuted(t)) => out.push(Update::Unmuted { target: t.clone() }),
                 _ => {}
             }
         }
@@ -242,13 +257,8 @@ async fn acquire_and_wait(engine: &Engine, cmd: Command, wait: std::time::Durati
     let deadline = tokio::time::Instant::now() + wait;
     loop {
         match tokio::time::timeout_at(deadline, rx.recv()).await {
-            Err(_) => {
-                let pos = match last.state {
-                    LeaseState::Queued { position } => format!(" at position {position}"),
-                    _ => String::new(),
-                };
-                return Err(api_error(ErrorCode::Timeout, format!("lease {id} not granted in time; still queued{pos}")));
-            }
+            // The wait ran out: the lease as it is, still queued.
+            Err(_) => return Ok(Reply::Lease(last)),
             Ok(Ok(commit)) => {
                 for c in &commit.changes {
                     if let Change::Lease(l) = c

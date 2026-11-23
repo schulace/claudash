@@ -23,8 +23,10 @@ impl Default for Defaults {
 /// What kind of message touched a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Touch {
-    /// record, metric, event, state: counts against `silent`.
+    /// record, metric, event: counts against `silent`.
     Activity,
+    /// A reported state: activity, and the only thing that reopens a run.
+    State,
     /// run metadata.
     Meta,
     Heartbeat,
@@ -33,9 +35,15 @@ pub enum Touch {
 }
 
 impl Touch {
-    /// Does this message reopen a run that is done or failed?
+    /// Does this message reopen a run that is done or failed? Only an
+    /// explicit state does: a late note or metric is stored on the run but
+    /// leaves it closed.
     pub fn reopens(self) -> bool {
-        matches!(self, Touch::Activity | Touch::Meta)
+        self == Touch::State
+    }
+    /// Does it count against `silent`?
+    pub fn is_activity(self) -> bool {
+        matches!(self, Touch::Activity | Touch::State)
     }
 }
 

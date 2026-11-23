@@ -164,9 +164,11 @@ pub struct Rule {
     pub notify: Vec<String>,
     pub priority: Priority,
     pub repeat: Option<Duration>,
+    /// The rule as written, for display.
+    pub raw: serde_json::Value,
 }
 
-fn compile(def: RuleDef) -> Result<Rule, String> {
+fn compile(def: RuleDef, raw: serde_json::Value) -> Result<Rule, String> {
     let w = def.when;
     let mut conds = Vec::new();
     if !w.state.is_empty() {
@@ -204,25 +206,45 @@ fn compile(def: RuleDef) -> Result<Rule, String> {
         notify: def.notify,
         priority: def.priority,
         repeat: def.repeat,
+        raw,
     })
 }
 
 /// Parse and check a rules file. Names must be unique.
 pub fn parse_rules(toml_text: &str) -> Result<Vec<Rule>, String> {
+    // Parse twice: typed (for good errors), and as plain values so each
+    // rule can be shown exactly as written.
     let file: RulesFile = toml::from_str(toml_text).map_err(|e| e.to_string())?;
+    let table: toml::Table = toml::from_str(toml_text).map_err(|e| e.to_string())?;
+    let raws: Vec<serde_json::Value> = match table.get("rules") {
+        Some(toml::Value::Array(a)) => a.iter().map(|v| serde_json::to_value(v).unwrap_or_default()).collect(),
+        _ => vec![],
+    };
     let mut out: Vec<Rule> = Vec::new();
-    for def in file.rules {
+    for (def, raw) in file.rules.into_iter().zip(raws) {
         let name = def.name.clone();
         if out.iter().any(|r| r.name == name) {
             return Err(format!("duplicate rule name {name:?}"));
         }
-        out.push(compile(def).map_err(|e| format!("rule {name:?}: {e}"))?);
+        out.push(compile(def, raw).map_err(|e| format!("rule {name:?}: {e}"))?);
     }
     Ok(out)
 }
 
 pub fn default_rules() -> Vec<Rule> {
     parse_rules(DEFAULT_RULES).expect("default rules parse")
+}
+
+/// A rule for `Query::AlertRules`. `browser_channels` are the channel names
+/// that mean "notify the browser" (`browser`, plus channels of type browser).
+pub fn rule_view(r: &Rule, browser_channels: &[String]) -> dash_proto::api::AlertRuleView {
+    dash_proto::api::AlertRuleView {
+        name: r.name.clone(),
+        notify: r.notify.clone(),
+        browser: r.notify.iter().any(|c| browser_channels.contains(c)),
+        priority: Some(r.priority.as_str().to_owned()),
+        rule: r.raw.clone(),
+    }
 }
 
 #[cfg(test)]
@@ -238,6 +260,11 @@ mod tests {
         assert_eq!(r[0].priority, Priority::High);
         assert!(matches!(r[3].cond, Condition::Nan { .. }));
         assert_eq!(r[4].cond, Condition::WaitingFor(Duration::from_secs(1200)));
+        let v = rule_view(&r[0], &["browser".to_owned()]);
+        assert!(v.browser);
+        assert_eq!(v.rule["match"]["source"], "claude-code");
+        assert_eq!(v.rule["for"], "30s");
+        assert!(!rule_view(&r[2], &["browser".to_owned()]).browser);
     }
 
     #[test]

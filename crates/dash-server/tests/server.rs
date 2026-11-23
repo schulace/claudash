@@ -293,9 +293,12 @@ async fn locks_queue_wait_and_release() {
     let Reply::Lease(b) = c.rpc(acquire("bench/b", None)).await else { panic!() };
     assert_eq!(b.state, LeaseState::Queued { position: 1 });
 
-    // Waiting with a timeout that runs out: 408, still queued.
+    // A wait that runs out returns the lease, still queued (200), so the
+    // caller can cancel it.
     let (status, r) = c.rpc_raw(acquire("bench/c", Some("200ms"))).await;
-    assert_eq!(status, 408, "{r:?}");
+    assert_eq!(status, 200, "{r:?}");
+    let Response::Ok(Reply::Lease(cl)) = r else { panic!() };
+    assert_eq!(cl.state, LeaseState::Queued { position: 2 });
 
     // B waits over WebSocket (watch the lease); D waits over HTTP.
     let mut ws = ws_connect(&s, ("Authorization", format!("Bearer {}", s.tokens.ui))).await;
@@ -430,11 +433,27 @@ async fn state_machine_and_alerts_with_a_manual_clock() {
     }
     s.engine.tick().await;
     assert_eq!(status(&c.runs(json!({})).await, "train-seg/a"), RunStatus::Silent);
-    // Done, then a new message reopens it.
+    // Done: later records, metrics, events, heartbeats and run metadata are
+    // stored but leave it closed; only an explicit state reopens it.
     c.ingest("{\"kind\":\"state\",\"run\":\"train-seg/a\",\"level\":\"info\",\"state\":\"done\"}\n").await;
     assert_eq!(status(&c.runs(json!({"active": false})).await, "train-seg/a"), RunStatus::Done);
     assert!(c.runs(json!({"active": true, "source": "train-seg"})).await.is_empty());
-    c.ingest("{\"kind\":\"metric\",\"run\":\"train-seg/a\",\"level\":\"info\",\"values\":{\"loss\":1}}\n").await;
+    c.ingest(
+        "{\"kind\":\"metric\",\"run\":\"train-seg/a\",\"level\":\"info\",\"values\":{\"loss\":1}}\n\
+         {\"kind\":\"record\",\"run\":\"train-seg/a\",\"level\":\"info\",\"msg\":\"late note\"}\n\
+         {\"kind\":\"event\",\"run\":\"train-seg/a\",\"level\":\"info\",\"name\":\"x\"}\n\
+         {\"kind\":\"heartbeat\",\"run\":\"train-seg/a\",\"level\":\"trace\",\"alive\":true}\n\
+         {\"kind\":\"run\",\"run\":\"train-seg/a\",\"level\":\"info\",\"title\":\"t\"}\n",
+    )
+    .await;
+    clock.advance(Duration::from_secs(3600));
+    s.engine.tick().await;
+    let a = c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == "train-seg/a").unwrap();
+    assert_eq!(a.status, RunStatus::Done, "stays closed");
+    assert_eq!(a.n, 2, "but the late data is stored");
+    let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "train-seg/a", "name": "log"}})).await else { panic!() };
+    assert_eq!(events[0].event.msg.as_deref(), Some("late note"));
+    c.ingest("{\"kind\":\"state\",\"run\":\"train-seg/a\",\"level\":\"info\",\"state\":\"running\"}\n").await;
     assert_eq!(status(&c.runs(json!({})).await, "train-seg/a"), RunStatus::Running);
     let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "train-seg/a", "name": "status"}})).await else { panic!() };
     let trail: Vec<String> = events.iter().rev().map(|e| e.event.attrs["status"].as_str().unwrap().to_owned()).collect();
@@ -449,7 +468,34 @@ async fn state_machine_and_alerts_with_a_manual_clock() {
     c.rpc(json!({"command": {"cmd": "ack_alert", "alert": a.id}})).await;
     let (st, _) = c.rpc_raw(json!({"command": {"cmd": "ack_alert", "alert": 9999}})).await;
     assert_eq!(st, 404);
-    c.rpc(json!({"command": {"cmd": "mute", "target": {"mute": "source", "source": "claude-code"}, "for": "1h"}})).await;
+    assert!(a.notify == ["phone", "browser"] && a.browser, "{a:?}");
+
+    let mut ws = ws_connect(&s, ("Authorization", format!("Bearer {}", s.tokens.ui))).await;
+    send(&mut ws, json!({"op": "watch", "id": 1, "query": {"q": "mutes"}})).await;
+    let ServerFrame::Reply { id: 1, response: Response::Ok(Reply::Mutes { mutes }) } = next_frame(&mut ws).await else { panic!() };
+    assert!(mutes.is_empty());
+    let target = json!({"mute": "source", "source": "claude-code"});
+    c.rpc(json!({"command": {"cmd": "mute", "target": target, "for": "1h"}})).await;
+    let ServerFrame::Update { id: 1, update: Update::Mute(m) } = next_frame(&mut ws).await else { panic!() };
+    assert_eq!(m.until, clock.now() + jiff::SignedDuration::from_secs(3600));
+    let Reply::Mutes { mutes } = c.rpc(json!({"query": {"q": "mutes"}})).await else { panic!() };
+    assert_eq!(mutes.len(), 1);
+    c.rpc(json!({"command": {"cmd": "unmute", "target": target}})).await;
+    assert!(matches!(next_frame(&mut ws).await, ServerFrame::Update { id: 1, update: Update::Unmuted { .. } }));
+    // A mute that runs out is sent as `unmuted`.
+    c.rpc(json!({"command": {"cmd": "mute", "target": {"mute": "rule", "rule": "run went quiet"}, "for": "1m"}})).await;
+    assert!(matches!(next_frame(&mut ws).await, ServerFrame::Update { id: 1, update: Update::Mute(_) }));
+    clock.advance(Duration::from_secs(61));
+    s.engine.tick().await;
+    let ServerFrame::Update { id: 1, update: Update::Unmuted { target } } = next_frame(&mut ws).await else { panic!() };
+    assert_eq!(serde_json::to_value(target).unwrap(), json!({"mute": "rule", "rule": "run went quiet"}));
+    let Reply::Mutes { mutes } = c.rpc(json!({"query": {"q": "mutes"}})).await else { panic!() };
+    assert!(mutes.is_empty());
+
+    // The rules in effect, read-only.
+    let Reply::AlertRules { rules } = c.rpc(json!({"query": {"q": "alert_rules"}})).await else { panic!() };
+    assert_eq!(rules.len(), 5);
+    assert!(rules[0].browser && rules[0].rule["when"]["state"][0] == "needs_input");
     s.stop().await;
 }
 
@@ -475,15 +521,28 @@ async fn rules_views_indexes_and_delete() {
     let Reply::IngestRules(r) = c.rpc(json!({"query": {"q": "ingest_rules", "source": "train-seg"}})).await else { panic!() };
     assert_eq!(r.fields.len(), 3);
 
+    let mut ws = ws_connect(&s, ("Authorization", format!("Bearer {}", s.tokens.ui))).await;
+    send(&mut ws, json!({"op": "watch", "id": 1, "query": {"q": "views", "scope": null}})).await;
+    let ServerFrame::Reply { id: 1, .. } = next_frame(&mut ws).await else { panic!() };
     c.rpc(json!({"command": {"cmd": "put_view", "scope": {"scope": "source", "source": "train-seg"}, "x_axis": {"x": "step"}}})).await;
+    assert!(matches!(next_frame(&mut ws).await, ServerFrame::Update { id: 1, update: Update::View(_) }));
     let Reply::Views { views } =
         c.rpc(json!({"query": {"q": "views", "scope": {"scope": "run", "run": "train-seg/b"}}})).await
     else {
         panic!()
     };
     assert_eq!(views.len(), 1, "a run's views include its source's view");
+    c.rpc(json!({"command": {"cmd": "delete_view", "scope": {"scope": "source", "source": "train-seg"}}})).await;
+    let ServerFrame::Update { id: 1, update: Update::ViewRemoved { scope } } = next_frame(&mut ws).await else { panic!() };
+    assert_eq!(serde_json::to_value(scope).unwrap(), json!({"scope": "source", "source": "train-seg"}));
+
+    let since = jiff::Timestamp::now() - jiff::SignedDuration::from_secs(60);
+    assert_eq!(c.runs(json!({"last_seen_after": since})).await.len(), 1);
+    assert!(c.runs(json!({"last_seen_after": jiff::Timestamp::now() + jiff::SignedDuration::from_secs(60)})).await.is_empty());
 
     c.rpc(json!({"command": {"cmd": "create_attr_index", "path": ["opt", "lr"]}})).await;
+    let Reply::AttrIndexes { paths } = c.rpc(json!({"query": {"q": "attr_indexes"}})).await else { panic!() };
+    assert_eq!(paths, vec![vec!["opt".to_owned(), "lr".to_owned()]]);
     let (st, _) = c.rpc_raw(json!({"command": {"cmd": "create_attr_index", "path": ["x'); drop table runs; --"]}})).await;
     assert_eq!(st, 400);
     c.rpc(json!({"command": {"cmd": "drop_attr_index", "path": ["opt", "lr"]}})).await;
@@ -500,4 +559,29 @@ async fn rules_views_indexes_and_delete() {
     s.engine.store().backup(&dest).await.unwrap();
     assert!(dest.exists());
     s.stop().await;
+}
+
+#[tokio::test]
+async fn bind_all_interfaces_requires_auth() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.bind = "0.0.0.0:0".parse().unwrap();
+    let s = Server::start(cfg, Arc::new(SystemClock)).await.unwrap();
+    assert!(s.addr.ip().is_unspecified());
+    let base = format!("http://127.0.0.1:{}", s.addr.port());
+    let http = reqwest::Client::new();
+    assert_eq!(http.get(format!("{base}/api/health")).send().await.unwrap().status(), 200);
+    let r = http.post(format!("{base}/api/v1/rpc")).json(&json!({"query": {"q": "runs"}})).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let r = http.post(format!("{base}/api/v1/rpc")).bearer_auth(&s.tokens.ui).json(&json!({"query": {"q": "runs"}})).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let urls = dash_server::reachable_urls(s.addr);
+    assert!(urls[0].0.starts_with("http://127.0.0.1:"), "{urls:?}");
+    s.stop().await;
+
+    let mut cfg = config(dir.path());
+    cfg.bind = "0.0.0.0:0".parse().unwrap();
+    cfg.auth.disabled = true;
+    let e = Server::start(cfg, Arc::new(SystemClock)).await.err().unwrap().to_string();
+    assert!(e.contains("DASH_BIND=127.0.0.1:") && e.contains("DASH_AUTH__DISABLED=false"), "{e}");
 }

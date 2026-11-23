@@ -201,6 +201,7 @@ pub trait Store: Send + Sync {
     async fn fields(&self, source: &Source) -> StoreResult<Versioned<(Vec<(FieldName, FieldDoc)>, Option<IngestRules>)>>;
     async fn ingest_rules(&self, source: &Source) -> StoreResult<Versioned<Option<IngestRules>>>;
     async fn views(&self, scope: Option<&ViewScope>) -> StoreResult<Versioned<Vec<View>>>;
+    async fn mutes(&self) -> StoreResult<Versioned<Vec<MuteDoc>>>;
 
     async fn create_attr_index(&self, path: &[String]) -> StoreResult<()>;
     /// Returns false if there was no such index.

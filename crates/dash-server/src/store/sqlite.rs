@@ -819,6 +819,17 @@ impl Store for SqliteStore {
         Ok((v, out))
     }
 
+    async fn mutes(&self) -> StoreResult<Versioned<Vec<MuteDoc>>> {
+        let mut c = self.read.acquire().await?;
+        let mut tx = c.begin().await?;
+        let v = read_version(&mut tx).await?;
+        let mutes = match get_meta(&mut tx, "mutes").await? {
+            Some(m) => serde_json::from_value(m)?,
+            None => vec![],
+        };
+        Ok((v, mutes))
+    }
+
     async fn create_attr_index(&self, path: &[String]) -> StoreResult<()> {
         validate_attr_path(path).map_err(|e| anyhow!(BadRequest(e)))?;
         let mut c = self.write.acquire().await?;

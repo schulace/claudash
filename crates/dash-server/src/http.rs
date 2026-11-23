@@ -161,11 +161,27 @@ fn is_loopback_host(host_port: &str) -> bool {
 /// With cookie auth, the WebSocket must come from the same origin (browsers
 /// send cookies on cross-site WebSocket requests). Loopback to loopback is
 /// allowed too, for a dev server proxying from another port.
-fn same_origin(h: &HeaderMap) -> bool {
+/// `Origin` → (lowercased `host[:port]`, without the scheme's default port).
+fn origin_authority(origin: &str) -> String {
+    let (scheme, rest) = origin.split_once("://").unwrap_or(("http", origin));
+    let auth = rest.split('/').next().unwrap_or(rest).to_ascii_lowercase();
+    let default = if scheme.eq_ignore_ascii_case("https") { ":443" } else { ":80" };
+    auth.strip_suffix(default).map(str::to_owned).unwrap_or(auth)
+}
+
+fn host_authority(host: &str) -> String {
+    let h = host.trim().to_ascii_lowercase();
+    h.strip_suffix(":80").or_else(|| h.strip_suffix(":443")).map(str::to_owned).unwrap_or(h)
+}
+
+/// The page's origin must name the host the browser connected to: by
+/// loopback, LAN IP or hostname alike (`Origin: http://192.168.1.5:7700`
+/// with `Host: 192.168.1.5:7700`). Behind a reverse proxy, forward `Host`.
+pub fn same_origin(h: &HeaderMap) -> bool {
     let Some(origin) = header_str(h, header::ORIGIN) else { return true };
     let Some(host) = header_str(h, header::HOST) else { return false };
-    let origin_host = origin.split("://").nth(1).unwrap_or(origin);
-    origin_host == host || (is_loopback_host(origin_host) && is_loopback_host(host))
+    let (o, host) = (origin_authority(origin), host_authority(host));
+    o == host || (is_loopback_host(&o) && is_loopback_host(&host))
 }
 
 async fn ws(State(st): St, h: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
@@ -251,5 +267,19 @@ mod tests {
         assert!(same_origin(&h), "a dev server on another loopback port");
         h.insert(header::ORIGIN, "http://evil.example".parse().unwrap());
         assert!(!same_origin(&h));
+        // From another computer, by LAN IP or hostname.
+        let check = |origin: &str, host: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::ORIGIN, origin.parse().unwrap());
+            h.insert(header::HOST, host.parse().unwrap());
+            same_origin(&h)
+        };
+        assert!(check("http://192.168.1.5:7700", "192.168.1.5:7700"));
+        assert!(check("http://Dash-Box:7700", "dash-box:7700"));
+        assert!(check("https://dash.example.com", "dash.example.com"));
+        assert!(check("http://[fd00::5]:7700", "[fd00::5]:7700"));
+        assert!(!check("http://192.168.1.6:7700", "192.168.1.5:7700"));
+        assert!(!check("http://192.168.1.5:8000", "192.168.1.5:7700"));
+        assert!(!check("http://localhost:5173", "192.168.1.5:7700"), "a loopback page can't reach a LAN address with the cookie");
     }
 }

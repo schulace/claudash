@@ -12,7 +12,7 @@ use crate::locks::{LockChanges, LockError, LockManager};
 use crate::runstate::{Touch, derive, status_level};
 use crate::store::sqlite::event_level;
 use crate::store::{BUCKET_WIDTHS, BucketDelta, Loaded, Op, PointRow, SeriesId, Store, merge_patch};
-use dash_proto::api::{Command, ErrorCode, EventView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo};
+use dash_proto::api::{Command, ErrorCode, EventView, MuteView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, events};
 use dash_proto::ingest::{Batch, Body, Event, Level, Message, ReportedState, Value};
 use dash_proto::rules::IngestRules;
 use dash_proto::{Attrs, Duration, FieldName, MetricName, RunRef, Source};
@@ -183,6 +183,7 @@ impl Core {
         }
         self.locks = locks;
         let mut alerts = AlertEngine::new(self.cfg.rules.clone(), l.max_alert_id + 1);
+        alerts.set_browser_channels(self.cfg.browser_channels().into_iter().skip(1));
         alerts.load(l.alerts, l.mutes);
         self.alerts = alerts;
     }
@@ -287,13 +288,13 @@ impl Core {
             }
             self.run_mut(tx, id).doc.other_owners.push(owner.clone());
             let msg = format!("owner {owner} differs from the parent {parent}; the parent stays");
-            self.sys_event(tx, id, ts, Level::Warn, "owner_conflict", msg, json!({"owner": owner, "parent": parent}));
+            self.sys_event(tx, id, ts, Level::Warn, events::OWNER_CONFLICT, msg, json!({"owner": owner, "parent": parent}));
             return;
         }
         let owner_id = self.ensure_run(tx, owner, ts, now, true);
         if owner_id == id || self.ancestors(owner_id).contains(&self.runs[&id].run) {
             let msg = format!("owner {owner} would make a cycle; ignored");
-            self.sys_event(tx, id, ts, Level::Warn, "owner_cycle", msg, json!({"owner": owner}));
+            self.sys_event(tx, id, ts, Level::Warn, events::OWNER_CYCLE, msg, json!({"owner": owner}));
             return;
         }
         let r = self.run_mut(tx, id);
@@ -313,7 +314,7 @@ impl Core {
             r.doc.implicit = false;
             tx.created.insert(id);
         }
-        if touch == Touch::Activity {
+        if touch.is_activity() {
             r.doc.last_activity = now;
         }
         if touch.reopens() && is_final(r.doc.status) {
@@ -321,7 +322,7 @@ impl Core {
             r.doc.reported = ReportedState::Running;
             r.doc.reason = None;
             let msg = format!("reopened after {}", status_str(from));
-            self.sys_event(tx, id, now, Level::Info, "reopened", msg, json!({"from": status_str(from)}));
+            self.sys_event(tx, id, now, Level::Info, events::REOPENED, msg, json!({"from": status_str(from)}));
         }
         tx.alert_runs.insert(id);
     }
@@ -350,7 +351,7 @@ impl Core {
             msg.push_str(reason);
         }
         let attrs = json!({"status": status_str(new), "from": from.map(status_str), "reason": reason});
-        self.sys_event(tx, id, now, status_level(new), "status", msg, attrs);
+        self.sys_event(tx, id, now, status_level(new), events::STATUS, msg, attrs);
         tx.alert_runs.insert(id);
         if matches!(new, RunStatus::Done | RunStatus::Error | RunStatus::Lost) {
             tx.locks.merge(self.locks.release_holder(&holder, now));
@@ -371,7 +372,7 @@ impl Core {
         }
         self.run_mut(tx, id).doc.attrs.insert(key.clone(), value.clone());
         let msg = format!("{key} = {value}");
-        self.sys_event(tx, id, ts, Level::Info, "attr_changed", msg, json!({"key": key, "from": old, "to": value}));
+        self.sys_event(tx, id, ts, Level::Info, events::ATTR_CHANGED, msg, json!({"key": key, "from": old, "to": value}));
     }
 
     fn next_n(&mut self, tx: &mut Tx, id: RunId) -> u64 {
@@ -429,6 +430,7 @@ impl Core {
         let touch = match &msg.body {
             Body::Heartbeat(_) => Touch::Heartbeat,
             Body::Run(_) => Touch::Meta,
+            Body::State(_) => Touch::State,
             _ => Touch::Activity,
         };
         let id = self.ensure_run(tx, &msg.run, ts, now, false);
@@ -458,7 +460,7 @@ impl Core {
                     if let Some(s) = rec.stream {
                         attrs.insert("stream".into(), serde_json::to_value(s).expect("stream kinds serialize"));
                     }
-                    self.event(tx, id, ts, level, Event { name: Some("log".into()), msg: Some(text), attrs });
+                    self.event(tx, id, ts, level, Event { name: Some(events::LOG.into()), msg: Some(text), attrs });
                 }
                 if let Some(s) = i.state {
                     self.report_state(tx, id, s, None);
@@ -542,8 +544,17 @@ impl Core {
                 Ok(Reply::Ok)
             }
             Command::Mute { target, for_ } => {
-                self.alerts.mute(target, from_us(us(now) + dur_us(for_)));
+                let until = from_us(us(now) + dur_us(for_));
+                self.alerts.mute(target.clone(), until);
                 tx.mutes_dirty = true;
+                tx.changes.push(Change::Mute(MuteView { target, until }));
+                Ok(Reply::Ok)
+            }
+            Command::Unmute { target } => {
+                if self.alerts.unmute(&target) {
+                    tx.mutes_dirty = true;
+                    tx.changes.push(Change::Unmuted(target));
+                }
                 Ok(Reply::Ok)
             }
             Command::Acquire(req) => {
@@ -640,8 +651,9 @@ impl Core {
             .map(|r| r.id)
             .collect();
         tx.alert_runs.extend(candidates);
-        if self.alerts.prune_mutes(now) {
+        for target in self.alerts.prune_mutes(now) {
             tx.mutes_dirty = true;
+            tx.changes.push(Change::Unmuted(target));
         }
     }
 
@@ -790,7 +802,7 @@ impl Core {
         let state = crate::docs::alert_state_str(a.state);
         let level = if a.state == dash_proto::api::AlertState::Firing { Level::Warn } else { Level::Info };
         let msg = format!("alert {:?} {state}: {}", a.rule, a.message);
-        self.sys_event(tx, a.run_id, now, level, "alert", msg, json!({"alert": a.id, "rule": a.rule, "state": state, "acked": a.acked}));
+        self.sys_event(tx, a.run_id, now, level, events::ALERT, msg, json!({"alert": a.id, "rule": a.rule, "state": state, "acked": a.acked}));
     }
 
     fn notify(&self, n: Notification) {
@@ -799,6 +811,9 @@ impl Core {
         }
         for name in n.channels.iter().filter(|c| c.as_str() != BROWSER) {
             let Some(ch) = self.notifier.channels.get(name).cloned() else { continue };
+            if matches!(ch, crate::config::ChannelConfig::Browser) {
+                continue;
+            }
             let http = self.notifier.http.clone();
             let n = n.clone();
             let name = name.clone();
@@ -810,7 +825,7 @@ impl Core {
                     tracing::warn!(channel = %name, rule = %n.alert.rule, "notification failed: {e}");
                     if let Some(tx) = tx.upgrade() {
                         let msg = format!("notifying {name} about {:?} failed: {e}", n.alert.rule);
-                        let _ = tx.send(Msg::RecordEvent { run: n.alert.run_id, level: Level::Warn, name: "alert_notify_failed".into(), msg }).await;
+                        let _ = tx.send(Msg::RecordEvent { run: n.alert.run_id, level: Level::Warn, name: events::ALERT_NOTIFY_FAILED.into(), msg }).await;
                     }
                 }
             });

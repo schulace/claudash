@@ -8,7 +8,8 @@ pub fn migrations(d: &dyn Dialect) -> Vec<String> {
     let doc = d.doc_type();
     let float = d.float_type();
     let wr = d.without_rowid();
-    vec![format!(
+    vec![
+        format!(
         r#"
 CREATE TABLE runs (
     id BIGINT PRIMARY KEY,
@@ -118,5 +119,8 @@ CREATE TABLE relay_hwm (
     seq BIGINT NOT NULL
 );
 "#
-    )]
+        ),
+        // 2: RunFilter.last_seen_after
+        "CREATE INDEX runs_last ON runs (last_seen_us);".to_owned(),
+    ]
 }

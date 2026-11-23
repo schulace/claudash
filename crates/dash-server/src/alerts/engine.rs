@@ -146,11 +146,22 @@ pub struct AlertEngine {
     resolved: VecDeque<AlertDoc>,
     mutes: Vec<MuteDoc>,
     next_id: AlertId,
+    /// Channel names that mean the browser.
+    browser_channels: Vec<String>,
 }
 
 impl AlertEngine {
     pub fn new(rules: Vec<Rule>, next_id: AlertId) -> Self {
-        Self { rules, next_id: next_id.max(1), ..Default::default() }
+        Self { rules, next_id: next_id.max(1), browser_channels: vec![super::channels::BROWSER.to_owned()], ..Default::default() }
+    }
+
+    /// Channels (besides `browser`) that notify the browser.
+    pub fn set_browser_channels(&mut self, extra: impl IntoIterator<Item = String>) {
+        self.browser_channels = std::iter::once(super::channels::BROWSER.to_owned()).chain(extra).collect();
+    }
+
+    pub fn browser_channels(&self) -> &[String] {
+        &self.browser_channels
     }
 
     pub fn load(&mut self, open: Vec<AlertDoc>, mutes: Vec<MuteDoc>) {
@@ -223,6 +234,13 @@ impl AlertEngine {
         self.mutes.push(MuteDoc { target, until });
     }
 
+    /// Returns false if there was no such mute.
+    pub fn unmute(&mut self, target: &MuteTarget) -> bool {
+        let before = self.mutes.len();
+        self.mutes.retain(|m| &m.target != target);
+        before != self.mutes.len()
+    }
+
     pub fn is_muted(&self, rule: &str, run: &RunRef, now: Timestamp) -> bool {
         self.mutes.iter().any(|m| {
             m.until > now
@@ -235,10 +253,11 @@ impl AlertEngine {
     }
 
     /// Drop expired mutes. Returns true if any were dropped.
-    pub fn prune_mutes(&mut self, now: Timestamp) -> bool {
-        let before = self.mutes.len();
-        self.mutes.retain(|m| m.until > now);
-        before != self.mutes.len()
+    /// Drop expired mutes and return their targets.
+    pub fn prune_mutes(&mut self, now: Timestamp) -> Vec<MuteTarget> {
+        let (keep, gone): (Vec<MuteDoc>, Vec<MuteDoc>) = std::mem::take(&mut self.mutes).into_iter().partition(|m| m.until > now);
+        self.mutes = keep;
+        gone.into_iter().map(|m| m.target).collect()
     }
 
     /// Evaluate every rule for one run.
@@ -258,6 +277,7 @@ impl AlertEngine {
             let for_us = dur_us(rule.for_);
             let repeat = rule.repeat;
             let channels = rule.notify.clone();
+            let browser = channels.iter().any(|c| self.browser_channels.contains(c));
             let priority = rule.priority;
             let rule_name = rule.name.clone();
             let muted = self.is_muted(&rule_name, ctx.run, now);
@@ -279,6 +299,8 @@ impl AlertEngine {
                         acked: false,
                         message: message.clone(),
                         last_notified: None,
+                        notify: channels.clone(),
+                        browser,
                     },
                 );
                 changed = true;
@@ -438,6 +460,11 @@ mod tests {
         assert_eq!(out.changed[0].state, AlertState::Firing);
         assert_ne!(out.changed[0].id, id);
         assert!(out.notify.is_empty(), "muted");
+        assert!(out.changed[0].notify == ["phone"] && !out.changed[0].browser);
+        assert!(e.prune_mutes(c.now()).is_empty());
+        let gone = e.prune_mutes(c.now() + jiff::SignedDuration::from_secs(3601));
+        assert_eq!(gone, vec![MuteTarget::Source { source: "train-seg".parse().unwrap() }]);
+        assert!(!e.unmute(&gone[0]));
     }
 
     #[test]
