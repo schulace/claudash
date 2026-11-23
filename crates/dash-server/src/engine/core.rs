@@ -1,0 +1,916 @@
+//! The writer task's state and logic.
+
+use super::{ApiResult, Bus, Change, Commit, EngineConfig, Msg, api_error};
+use crate::alerts::channels::{self, BROWSER};
+use crate::alerts::engine::{AlertEngine, AlertOutput, MetricWindow, Notification, RunCtx};
+use crate::catalog;
+use crate::clock::{Clock, dur_us, from_us, us};
+use crate::docs::{AlertDoc, FieldDoc, RunDoc, SeriesDoc, is_final, status_str};
+use crate::glob::Glob;
+use crate::interpret::interpret;
+use crate::locks::{LockChanges, LockError, LockManager};
+use crate::runstate::{Touch, derive, status_level};
+use crate::store::sqlite::event_level;
+use crate::store::{BUCKET_WIDTHS, BucketDelta, Loaded, Op, PointRow, SeriesId, Store, merge_patch};
+use dash_proto::api::{Command, ErrorCode, EventView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo};
+use dash_proto::ingest::{Batch, Body, Event, Level, Message, ReportedState, Value};
+use dash_proto::rules::IngestRules;
+use dash_proto::{Attrs, Duration, FieldName, MetricName, RunRef, Source};
+use jiff::Timestamp;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot};
+
+/// Most messages folded into one transaction.
+const MAX_BATCH: usize = 64;
+/// Final runs are still checked by alert rules this long after they ended.
+const RECENT_US: i64 = 3_600_000_000;
+
+struct RunMem {
+    id: RunId,
+    run: RunRef,
+    owner_id: Option<RunId>,
+    first_seen_us: i64,
+    last_seen_us: i64,
+    doc: RunDoc,
+    metrics: BTreeMap<MetricName, MetricWindow>,
+}
+
+struct SeriesMem {
+    id: SeriesId,
+    doc: SeriesDoc,
+}
+
+#[derive(Default)]
+struct RawAcc {
+    ts_us: Vec<i64>,
+    n: Vec<u64>,
+    step: Vec<Option<f64>>,
+    value: Vec<Value>,
+}
+
+/// What one transaction is building up.
+#[derive(Default)]
+struct Tx {
+    ops: Vec<Op>,
+    changes: Vec<Change>,
+    dirty_runs: BTreeSet<RunId>,
+    dirty_series: BTreeSet<(RunId, MetricName)>,
+    new_series: BTreeSet<(RunId, MetricName)>,
+    dirty_fields: BTreeSet<(Source, FieldName)>,
+    dirty_hwm: BTreeSet<String>,
+    points: Vec<PointRow>,
+    buckets: HashMap<(SeriesId, i64, i64), BucketDelta>,
+    raw: BTreeMap<(RunId, MetricName), RawAcc>,
+    locks: LockChanges,
+    alert_runs: BTreeSet<RunId>,
+    alerts: AlertOutput,
+    deleted_series: HashSet<SeriesId>,
+    mutes_dirty: bool,
+    /// Runs created in this transaction that haven't had their first status event.
+    created: HashSet<RunId>,
+    replies: Vec<(oneshot::Sender<ApiResult>, ApiResult)>,
+    done: Vec<oneshot::Sender<()>>,
+}
+
+struct Notifier {
+    http: reqwest::Client,
+    channels: Arc<BTreeMap<String, crate::config::ChannelConfig>>,
+    public_url: Option<String>,
+    retry_delay: Duration,
+    tx: mpsc::WeakSender<Msg>,
+}
+
+pub(super) struct Core {
+    store: Arc<dyn Store>,
+    clock: Arc<dyn Clock>,
+    cfg: EngineConfig,
+    runs: HashMap<RunId, RunMem>,
+    by_ref: HashMap<RunRef, RunId>,
+    series: HashMap<(RunId, MetricName), SeriesMem>,
+    hwm: HashMap<String, u64>,
+    rules: HashMap<Source, IngestRules>,
+    fields: HashMap<(Source, FieldName), FieldDoc>,
+    locks: LockManager,
+    alerts: AlertEngine,
+    pending_locks: LockChanges,
+    next_run: RunId,
+    next_series: SeriesId,
+    next_event: u64,
+    notifier: Notifier,
+}
+
+fn err(code: ErrorCode, msg: impl Into<String>) -> dash_proto::api::ApiError {
+    api_error(code, msg)
+}
+
+impl Core {
+    pub(super) fn new(
+        store: Arc<dyn Store>,
+        clock: Arc<dyn Clock>,
+        cfg: EngineConfig,
+        loaded: Loaded,
+        tx: mpsc::WeakSender<Msg>,
+    ) -> Core {
+        let notifier = Notifier {
+            http: reqwest::Client::new(),
+            channels: Arc::new(cfg.channels.clone()),
+            public_url: cfg.public_url.clone(),
+            retry_delay: cfg.retry_delay,
+            tx,
+        };
+        let mut core = Core {
+            store,
+            clock,
+            alerts: AlertEngine::new(cfg.rules.clone(), 1),
+            cfg,
+            runs: HashMap::new(),
+            by_ref: HashMap::new(),
+            series: HashMap::new(),
+            hwm: HashMap::new(),
+            rules: HashMap::new(),
+            fields: HashMap::new(),
+            locks: LockManager::new(1),
+            pending_locks: LockChanges::default(),
+            next_run: 1,
+            next_series: 1,
+            next_event: 1,
+            notifier,
+        };
+        core.load(loaded);
+        core
+    }
+
+    fn load(&mut self, l: Loaded) {
+        self.runs.clear();
+        self.by_ref.clear();
+        self.series.clear();
+        for r in l.runs {
+            self.next_run = self.next_run.max(r.id + 1);
+            self.by_ref.insert(r.run.clone(), r.id);
+            self.runs.insert(
+                r.id,
+                RunMem {
+                    id: r.id,
+                    run: r.run,
+                    owner_id: r.owner_id,
+                    first_seen_us: r.first_seen_us,
+                    last_seen_us: r.last_seen_us,
+                    doc: r.doc,
+                    metrics: BTreeMap::new(),
+                },
+            );
+        }
+        for s in l.series {
+            self.next_series = self.next_series.max(s.id + 1);
+            if let Some(run) = self.runs.get_mut(&s.run_id) {
+                let t = us(s.doc.last);
+                run.metrics.insert(s.name.clone(), MetricWindow { last: s.doc.last_value, last_us: t, changed_us: t });
+            }
+            self.series.insert((s.run_id, s.name), SeriesMem { id: s.id, doc: s.doc });
+        }
+        self.hwm = l.hwm.into_iter().collect();
+        self.rules = l.ingest_rules.into_iter().map(|r| (r.source.clone(), r)).collect();
+        self.fields = l.fields.into_iter().map(|(s, f, d)| ((s, f), d)).collect();
+        self.next_event = l.max_event_id + 1;
+        let mut locks = LockManager::new(l.max_lease_id + 1);
+        locks.load(l.resources, l.leases);
+        for (name, cap) in &self.cfg.resources {
+            if locks.configure(name.clone(), *cap) {
+                self.pending_locks.resources.insert(name.clone());
+            }
+        }
+        self.locks = locks;
+        let mut alerts = AlertEngine::new(self.cfg.rules.clone(), l.max_alert_id + 1);
+        alerts.load(l.alerts, l.mutes);
+        self.alerts = alerts;
+    }
+
+    // ------------------------------------------------------------ runs
+
+    fn ancestors(&self, id: RunId) -> Vec<RunRef> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::from([id]);
+        let mut cur = self.runs.get(&id).and_then(|r| r.owner_id);
+        while let Some(o) = cur {
+            if !seen.insert(o) {
+                break;
+            }
+            let Some(r) = self.runs.get(&o) else { break };
+            out.push(r.run.clone());
+            cur = r.owner_id;
+        }
+        out
+    }
+
+    fn ensure_run(&mut self, tx: &mut Tx, run: &RunRef, first_ts: Timestamp, now: Timestamp, implicit: bool) -> RunId {
+        if let Some(id) = self.by_ref.get(run) {
+            return *id;
+        }
+        let id = self.next_run;
+        self.next_run += 1;
+        let first = first_ts.min(now);
+        let doc = RunDoc {
+            title: None,
+            owner: None,
+            status: RunStatus::Running,
+            status_since: now,
+            reason: None,
+            n: 0,
+            attrs: Attrs::new(),
+            latest: BTreeMap::new(),
+            reported: ReportedState::Running,
+            last_activity: now,
+            alive: None,
+            expect: None,
+            silent_after: None,
+            heartbeat_seen: false,
+            implicit,
+            other_owners: vec![],
+        };
+        self.by_ref.insert(run.clone(), id);
+        self.runs.insert(
+            id,
+            RunMem {
+                id,
+                run: run.clone(),
+                owner_id: None,
+                first_seen_us: us(first),
+                last_seen_us: us(now),
+                doc,
+                metrics: BTreeMap::new(),
+            },
+        );
+        tx.dirty_runs.insert(id);
+        if !implicit {
+            tx.created.insert(id);
+        }
+        id
+    }
+
+    fn run_mut(&mut self, tx: &mut Tx, id: RunId) -> &mut RunMem {
+        tx.dirty_runs.insert(id);
+        self.runs.get_mut(&id).expect("run exists")
+    }
+
+    fn event(&mut self, tx: &mut Tx, run_id: RunId, ts: Timestamp, level: Level, event: Event) {
+        let Some(run) = self.runs.get(&run_id) else { return };
+        let id = self.next_event;
+        self.next_event += 1;
+        tx.ops.push(Op::InsertEvent {
+            id,
+            run_id,
+            ts_us: us(ts),
+            level: event_level(level),
+            name: event.name.clone(),
+            doc: serde_json::to_value(&event).expect("events serialize"),
+        });
+        tx.changes.push(Change::Event(EventView { run: run.run.clone(), ts, level, event }));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sys_event(&mut self, tx: &mut Tx, run_id: RunId, ts: Timestamp, level: Level, name: &str, msg: String, attrs: serde_json::Value) {
+        let attrs = attrs.as_object().cloned().unwrap_or_default();
+        self.event(tx, run_id, ts, level, Event { name: Some(name.to_owned()), msg: Some(msg), attrs });
+    }
+
+    fn set_owner(&mut self, tx: &mut Tx, id: RunId, owner: Option<&RunRef>, ts: Timestamp, now: Timestamp) {
+        let Some(owner) = owner else { return };
+        let run = &self.runs[&id];
+        if &run.run == owner || run.doc.owner.as_ref() == Some(owner) {
+            return;
+        }
+        if let Some(parent) = run.doc.owner.clone() {
+            if run.doc.other_owners.contains(owner) {
+                return;
+            }
+            self.run_mut(tx, id).doc.other_owners.push(owner.clone());
+            let msg = format!("owner {owner} differs from the parent {parent}; the parent stays");
+            self.sys_event(tx, id, ts, Level::Warn, "owner_conflict", msg, json!({"owner": owner, "parent": parent}));
+            return;
+        }
+        let owner_id = self.ensure_run(tx, owner, ts, now, true);
+        if owner_id == id || self.ancestors(owner_id).contains(&self.runs[&id].run) {
+            let msg = format!("owner {owner} would make a cycle; ignored");
+            self.sys_event(tx, id, ts, Level::Warn, "owner_cycle", msg, json!({"owner": owner}));
+            return;
+        }
+        let r = self.run_mut(tx, id);
+        r.doc.owner = Some(owner.clone());
+        r.owner_id = Some(owner_id);
+    }
+
+    /// Record that a message arrived; reopen a finished run if needed.
+    fn touch(&mut self, tx: &mut Tx, id: RunId, touch: Touch, now: Timestamp) {
+        let now_us = us(now);
+        let r = self.run_mut(tx, id);
+        r.last_seen_us = r.last_seen_us.max(now_us);
+        if touch == Touch::Lease {
+            return;
+        }
+        if r.doc.implicit {
+            r.doc.implicit = false;
+            tx.created.insert(id);
+        }
+        if touch == Touch::Activity {
+            r.doc.last_activity = now;
+        }
+        if touch.reopens() && is_final(r.doc.status) {
+            let from = r.doc.status;
+            r.doc.reported = ReportedState::Running;
+            r.doc.reason = None;
+            let msg = format!("reopened after {}", status_str(from));
+            self.sys_event(tx, id, now, Level::Info, "reopened", msg, json!({"from": status_str(from)}));
+        }
+        tx.alert_runs.insert(id);
+    }
+
+    /// Recompute the derived status; record a change as an event.
+    fn settle(&mut self, tx: &mut Tx, id: RunId, now: Timestamp) {
+        let Some(r) = self.runs.get(&id) else { return };
+        let new = derive(&r.doc, r.last_seen_us, us(now), &self.cfg.defaults);
+        let first = tx.created.remove(&id);
+        if new == r.doc.status && !first {
+            return;
+        }
+        // The first status event of a run has `from: null`.
+        let from = (!first).then_some(r.doc.status);
+        let holder = r.run.clone();
+        let reason = r.doc.reason.clone();
+        let rm = self.run_mut(tx, id);
+        rm.doc.status = new;
+        rm.doc.status_since = now;
+        let mut msg = match from {
+            Some(from) => format!("{} → {}", status_str(from), status_str(new)),
+            None => status_str(new).to_owned(),
+        };
+        if let Some(reason) = &reason {
+            msg.push_str(": ");
+            msg.push_str(reason);
+        }
+        let attrs = json!({"status": status_str(new), "from": from.map(status_str), "reason": reason});
+        self.sys_event(tx, id, now, status_level(new), "status", msg, attrs);
+        tx.alert_runs.insert(id);
+        if matches!(new, RunStatus::Done | RunStatus::Error | RunStatus::Lost) {
+            tx.locks.merge(self.locks.release_holder(&holder, now));
+        }
+    }
+
+    fn report_state(&mut self, tx: &mut Tx, id: RunId, state: ReportedState, reason: Option<String>) {
+        let r = self.run_mut(tx, id);
+        r.doc.reported = state;
+        r.doc.reason = reason;
+    }
+
+    fn set_attr(&mut self, tx: &mut Tx, id: RunId, key: String, value: serde_json::Value, ts: Timestamp) {
+        let r = &self.runs[&id];
+        let old = r.doc.attrs.get(&key).cloned();
+        if old.as_ref() == Some(&value) {
+            return;
+        }
+        self.run_mut(tx, id).doc.attrs.insert(key.clone(), value.clone());
+        let msg = format!("{key} = {value}");
+        self.sys_event(tx, id, ts, Level::Info, "attr_changed", msg, json!({"key": key, "from": old, "to": value}));
+    }
+
+    fn next_n(&mut self, tx: &mut Tx, id: RunId) -> u64 {
+        let r = self.run_mut(tx, id);
+        let n = r.doc.n;
+        r.doc.n += 1;
+        n
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_point(&mut self, tx: &mut Tx, run_id: RunId, name: MetricName, ts: Timestamp, n: u64, step: Option<f64>, v: Value, now: Timestamp) {
+        let key = (run_id, name.clone());
+        let sid = match self.series.get_mut(&key) {
+            Some(s) => {
+                s.doc.count += 1;
+                s.doc.first = s.doc.first.min(ts);
+                s.doc.last = s.doc.last.max(ts);
+                s.doc.last_value = v;
+                s.id
+            }
+            None => {
+                let id = self.next_series;
+                self.next_series += 1;
+                self.series.insert(key.clone(), SeriesMem { id, doc: SeriesDoc { count: 1, first: ts, last: ts, last_value: v } });
+                tx.new_series.insert(key.clone());
+                id
+            }
+        };
+        tx.dirty_series.insert(key.clone());
+        let p = PointRow { series_id: sid, ts_us: us(ts), n, step, value: v };
+        for w in BUCKET_WIDTHS {
+            let b = BucketDelta::new(sid, w, &p);
+            match tx.buckets.get_mut(&(sid, w, b.start_us)) {
+                Some(acc) => acc.add(&p),
+                None => {
+                    tx.buckets.insert((sid, w, b.start_us), b);
+                }
+            }
+        }
+        let acc = tx.raw.entry(key).or_default();
+        acc.ts_us.push(p.ts_us);
+        acc.n.push(n);
+        acc.step.push(step);
+        acc.value.push(v);
+        tx.points.push(p);
+        let r = self.run_mut(tx, run_id);
+        r.doc.latest.insert(name.clone(), v);
+        if let Some(w) = MetricWindow::observe(r.metrics.get_mut(&name), v, us(now)) {
+            r.metrics.insert(name, w);
+        }
+    }
+
+    fn ingest_message(&mut self, tx: &mut Tx, msg: Message, now: Timestamp) {
+        let ts = msg.ts.unwrap_or(now);
+        let touch = match &msg.body {
+            Body::Heartbeat(_) => Touch::Heartbeat,
+            Body::Run(_) => Touch::Meta,
+            _ => Touch::Activity,
+        };
+        let id = self.ensure_run(tx, &msg.run, ts, now, false);
+        self.set_owner(tx, id, msg.owner.as_ref(), ts, now);
+        self.touch(tx, id, touch, now);
+        match msg.body {
+            Body::Record(rec) => {
+                let source = msg.run.source.clone();
+                let i = interpret(&rec, self.rules.get(&source));
+                for o in &i.observations {
+                    let key = (source.clone(), o.field.clone());
+                    let doc = self.fields.entry(key.clone()).or_insert_with(|| catalog::new_doc(now));
+                    catalog::observe(doc, o, now);
+                    tx.dirty_fields.insert(key);
+                }
+                let ts = i.ts.unwrap_or(ts);
+                let level = i.level.unwrap_or(msg.level);
+                let n = self.next_n(tx, id);
+                for (name, v) in i.metrics {
+                    self.add_point(tx, id, name, ts, n, i.step, v, now);
+                }
+                for (k, v) in i.attrs {
+                    self.set_attr(tx, id, k, v, ts);
+                }
+                if let Some(text) = i.msg {
+                    let mut attrs = Attrs::new();
+                    if let Some(s) = rec.stream {
+                        attrs.insert("stream".into(), serde_json::to_value(s).expect("stream kinds serialize"));
+                    }
+                    self.event(tx, id, ts, level, Event { name: Some("log".into()), msg: Some(text), attrs });
+                }
+                if let Some(s) = i.state {
+                    self.report_state(tx, id, s, None);
+                }
+            }
+            Body::Metric(m) => {
+                let n = self.next_n(tx, id);
+                for (name, v) in m.values {
+                    self.add_point(tx, id, name, ts, n, m.step, v, now);
+                }
+            }
+            Body::State(s) => self.report_state(tx, id, s.state, s.reason),
+            Body::Event(e) => self.event(tx, id, ts, msg.level, e),
+            Body::Heartbeat(h) => {
+                let r = self.run_mut(tx, id);
+                r.doc.heartbeat_seen = true;
+                if h.expect.is_some() {
+                    r.doc.expect = h.expect;
+                }
+                if h.alive.is_some() {
+                    r.doc.alive = h.alive;
+                }
+            }
+            Body::Run(meta) => {
+                let r = self.run_mut(tx, id);
+                if meta.title.is_some() {
+                    r.doc.title = meta.title;
+                }
+                merge_patch(&mut r.doc.attrs, &meta.attrs);
+                if meta.expect.is_some() {
+                    r.doc.expect = meta.expect;
+                }
+                if meta.silent_after.is_some() {
+                    r.doc.silent_after = meta.silent_after;
+                }
+            }
+        }
+        self.settle(tx, id, now);
+    }
+
+    fn ingest(&mut self, tx: &mut Tx, batch: Batch, scope: Option<&[Glob]>) -> ApiResult {
+        let now = self.clock.now();
+        let relay = batch.origin.as_ref().map(|o| o.relay.clone());
+        let (mut accepted, mut duplicates, mut rejected) = (0u32, 0u32, Vec::new());
+        for (i, msg) in batch.messages.into_iter().enumerate() {
+            if let Some(scope) = scope
+                && !scope.iter().any(|g| g.matches(msg.run.source.as_str()))
+            {
+                rejected.push(Rejected { index: i as u32, message: format!("this token may not write source {}", msg.run.source) });
+                continue;
+            }
+            if let (Some(relay), Some(seq)) = (&relay, msg.seq) {
+                match self.hwm.get(relay) {
+                    Some(h) if seq <= *h => {
+                        duplicates += 1;
+                        continue;
+                    }
+                    _ => {
+                        self.hwm.insert(relay.clone(), seq);
+                        tx.dirty_hwm.insert(relay.clone());
+                    }
+                }
+            }
+            self.ingest_message(tx, msg, now);
+            accepted += 1;
+        }
+        Ok(Reply::Ingested { accepted, duplicates, rejected })
+    }
+
+    // ------------------------------------------------------------ commands
+
+    fn command(&mut self, tx: &mut Tx, cmd: Command) -> ApiResult {
+        let now = self.clock.now();
+        match cmd {
+            Command::Ingest(_) | Command::CreateAttrIndex { .. } | Command::DropAttrIndex { .. } => {
+                Err(err(ErrorCode::Internal, "handled elsewhere"))
+            }
+            Command::AckAlert { alert } => {
+                let a = self.alerts.ack(alert).ok_or_else(|| err(ErrorCode::NotFound, format!("no alert {alert}")))?;
+                tx.alerts.changed.push(a);
+                Ok(Reply::Ok)
+            }
+            Command::Mute { target, for_ } => {
+                self.alerts.mute(target, from_us(us(now) + dur_us(for_)));
+                tx.mutes_dirty = true;
+                Ok(Reply::Ok)
+            }
+            Command::Acquire(req) => {
+                if req.ttl.is_some_and(|t| t.0.is_zero()) {
+                    return Err(err(ErrorCode::BadRequest, "ttl must be positive"));
+                }
+                let hid = self.ensure_run(tx, &req.holder, now, now, true);
+                self.touch(tx, hid, Touch::Lease, now);
+                let (id, ch) = self.locks.acquire(&req, now);
+                tx.locks.merge(ch);
+                Ok(Reply::Lease(self.locks.view(id).expect("new lease")))
+            }
+            Command::Renew { lease } => {
+                let ch = self.locks.renew(lease, now).map_err(lock_err)?;
+                tx.locks.merge(ch);
+                if let Some(h) = self.locks.lease(lease).map(|l| l.holder.clone())
+                    && let Some(hid) = self.by_ref.get(&h).copied()
+                {
+                    self.touch(tx, hid, Touch::Lease, now);
+                }
+                Ok(Reply::Lease(self.locks.view(lease).expect("renewed lease")))
+            }
+            Command::Release { lease } => {
+                let ch = self.locks.release(lease, now).map_err(lock_err)?;
+                tx.locks.merge(ch);
+                Ok(Reply::Ok)
+            }
+            Command::PutIngestRules(r) => {
+                let source = r.source.clone();
+                self.rules.insert(source.clone(), r.clone());
+                tx.ops.push(Op::PutIngestRules(r));
+                let keys: Vec<_> = self.fields.keys().filter(|(s, _)| s == &source).cloned().collect();
+                tx.dirty_fields.extend(keys);
+                Ok(Reply::Ok)
+            }
+            Command::PutView(v) => {
+                tx.ops.push(Op::PutView(v.clone()));
+                tx.changes.push(Change::View(v));
+                Ok(Reply::Ok)
+            }
+            Command::DeleteView { scope } => {
+                tx.ops.push(Op::DeleteView(scope.clone()));
+                tx.changes.push(Change::ViewDeleted(scope));
+                Ok(Reply::Ok)
+            }
+            Command::DeleteRun { run } => {
+                let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
+                self.delete_run(tx, id, now);
+                Ok(Reply::Ok)
+            }
+        }
+    }
+
+    fn delete_run(&mut self, tx: &mut Tx, id: RunId, now: Timestamp) {
+        let r = self.runs.remove(&id).expect("run exists");
+        self.by_ref.remove(&r.run);
+        tx.ops.push(Op::DeleteRun { id });
+        let keys: Vec<_> = self.series.keys().filter(|(rid, _)| *rid == id).cloned().collect();
+        for k in keys {
+            if let Some(s) = self.series.remove(&k) {
+                tx.deleted_series.insert(s.id);
+            }
+        }
+        let children: Vec<RunId> = self.runs.values().filter(|c| c.owner_id == Some(id)).map(|c| c.id).collect();
+        for c in children {
+            let cm = self.run_mut(tx, c);
+            cm.owner_id = None;
+            cm.doc.owner = None;
+        }
+        // The rows go with the run; watchers still hear that they resolved.
+        for a in self.alerts.drop_run(id, now).changed {
+            tx.changes.push(Change::Alert(a.view()));
+        }
+        tx.locks.merge(self.locks.release_holder(&r.run, now));
+        tx.changes.push(Change::RunRemoved { id, run: r.run });
+    }
+
+    // ------------------------------------------------------------ timer
+
+    fn tick(&mut self, tx: &mut Tx) {
+        let now = self.clock.now();
+        let open: Vec<RunId> = self.runs.values().filter(|r| !is_final(r.doc.status) && !r.doc.implicit).map(|r| r.id).collect();
+        for id in open {
+            self.settle(tx, id, now);
+        }
+        tx.locks.merge(self.locks.expire(now));
+        let recent = us(now) - RECENT_US;
+        let candidates: Vec<RunId> = self
+            .runs
+            .values()
+            .filter(|r| {
+                !r.doc.implicit && (!is_final(r.doc.status) || us(r.doc.status_since) > recent || self.alerts.has_open(r.id))
+            })
+            .map(|r| r.id)
+            .collect();
+        tx.alert_runs.extend(candidates);
+        if self.alerts.prune_mutes(now) {
+            tx.mutes_dirty = true;
+        }
+    }
+
+    fn evaluate_alerts(&mut self, tx: &mut Tx, now: Timestamp) {
+        if tx.alert_runs.is_empty() {
+            return;
+        }
+        let mut waiting: HashMap<RunRef, (String, i64)> = HashMap::new();
+        for l in self.locks.queued() {
+            let e = waiting.entry(l.holder.clone()).or_insert((l.resource.to_string(), us(l.requested)));
+            if us(l.requested) < e.1 {
+                *e = (l.resource.to_string(), us(l.requested));
+            }
+        }
+        for id in std::mem::take(&mut tx.alert_runs) {
+            let Some(r) = self.runs.get(&id) else { continue };
+            if r.doc.implicit {
+                continue;
+            }
+            let w = waiting.get(&r.run);
+            let ctx = RunCtx {
+                id,
+                run: &r.run,
+                attrs: &r.doc.attrs,
+                status: r.doc.status,
+                status_since_us: us(r.doc.status_since),
+                reason: r.doc.reason.as_deref(),
+                first_seen_us: r.first_seen_us,
+                last_any_us: r.last_seen_us,
+                metrics: Some(&r.metrics),
+                waiting: w.map(|(res, since)| (res.as_str(), *since)),
+            };
+            let out = self.alerts.evaluate(&ctx, now);
+            tx.alerts.merge(out);
+        }
+    }
+
+    // ------------------------------------------------------------ flush
+
+    /// Turn everything dirty into ops and changes.
+    fn flush(&mut self, tx: &mut Tx) {
+        let now = self.clock.now();
+        self.evaluate_alerts(tx, now);
+
+        let alerts = std::mem::take(&mut tx.alerts);
+        for a in alerts.changed {
+            self.alert_event(tx, &a, now);
+            tx.changes.push(Change::Alert(a.view()));
+            tx.ops.push(Op::UpsertAlert(a));
+        }
+        for n in alerts.notify {
+            self.notify(n);
+        }
+
+        for key in std::mem::take(&mut tx.dirty_series) {
+            let Some(s) = self.series.get(&key) else { continue };
+            let (run_id, name) = key.clone();
+            tx.ops.push(Op::UpsertSeries { id: s.id, run_id, name: name.clone(), doc: s.doc.clone() });
+            if tx.new_series.contains(&key)
+                && let Some(r) = self.runs.get(&run_id)
+            {
+                tx.changes.push(Change::SeriesAdded(SeriesInfo {
+                    run: r.run.clone(),
+                    name,
+                    count: s.doc.count,
+                    first: s.doc.first,
+                    last: s.doc.last,
+                    last_value: s.doc.last_value,
+                }));
+            }
+        }
+        let deleted = &tx.deleted_series;
+        let points: Vec<PointRow> = std::mem::take(&mut tx.points).into_iter().filter(|p| !deleted.contains(&p.series_id)).collect();
+        if !points.is_empty() {
+            tx.ops.push(Op::Points(points));
+        }
+        let buckets: Vec<BucketDelta> =
+            std::mem::take(&mut tx.buckets).into_values().filter(|b| !deleted.contains(&b.series_id)).collect();
+        if !buckets.is_empty() {
+            tx.ops.push(Op::Buckets(buckets));
+        }
+        for ((run_id, name), acc) in std::mem::take(&mut tx.raw) {
+            let Some(r) = self.runs.get(&run_id) else { continue };
+            tx.changes.push(Change::Points(SeriesData::Raw {
+                run: r.run.clone(),
+                name,
+                ts_us: acc.ts_us,
+                n: acc.n,
+                step: acc.step,
+                value: acc.value,
+            }));
+        }
+
+        for id in std::mem::take(&mut tx.dirty_runs) {
+            let Some(r) = self.runs.get(&id) else { continue };
+            tx.ops.push(Op::UpsertRun {
+                id,
+                run: r.run.clone(),
+                owner_id: r.owner_id,
+                first_seen_us: r.first_seen_us,
+                last_seen_us: r.last_seen_us,
+                doc: r.doc.clone(),
+            });
+            let summary = r.doc.summary(id, r.run.clone(), from_us(r.first_seen_us), from_us(r.last_seen_us));
+            tx.changes.push(Change::Run { summary, ancestors: self.ancestors(id) });
+        }
+
+        for key in std::mem::take(&mut tx.dirty_fields) {
+            let Some(doc) = self.fields.get(&key) else { continue };
+            let rule = self.rules.get(&key.0).and_then(|r| r.fields.get(&key.1));
+            tx.changes.push(Change::Field(catalog::info(&key.0, &key.1, doc, rule, now)));
+            tx.ops.push(Op::UpsertField { source: key.0, field: key.1, doc: doc.clone() });
+        }
+
+        for relay in std::mem::take(&mut tx.dirty_hwm) {
+            let seq = self.hwm[&relay];
+            tx.ops.push(Op::SetHwm { relay, seq });
+        }
+
+        let mut locks = std::mem::take(&mut tx.locks);
+        locks.merge(std::mem::take(&mut self.pending_locks));
+        for id in &locks.leases {
+            let Some(doc) = self.locks.lease(*id) else { continue };
+            let holder_run_id = self.by_ref.get(&doc.holder).copied();
+            tx.ops.push(Op::UpsertLease { holder_run_id, doc: doc.clone() });
+            tx.changes.push(Change::Lease(crate::locks::lease_view(doc)));
+        }
+        for name in &locks.resources {
+            let Some(doc) = self.locks.resource(name) else { continue };
+            tx.ops.push(Op::UpsertResource { name: name.clone(), doc: doc.clone() });
+            if let Some(v) = self.locks.resource_view(name) {
+                tx.changes.push(Change::Resource(v));
+            }
+        }
+        self.locks.prune(now);
+
+        if std::mem::take(&mut tx.mutes_dirty) {
+            tx.ops.push(Op::PutMeta { key: "mutes".into(), doc: serde_json::to_value(self.alerts.mutes()).expect("mutes serialize") });
+        }
+    }
+
+    fn alert_event(&mut self, tx: &mut Tx, a: &AlertDoc, now: Timestamp) {
+        if !self.runs.contains_key(&a.run_id) {
+            return;
+        }
+        let state = crate::docs::alert_state_str(a.state);
+        let level = if a.state == dash_proto::api::AlertState::Firing { Level::Warn } else { Level::Info };
+        let msg = format!("alert {:?} {state}: {}", a.rule, a.message);
+        self.sys_event(tx, a.run_id, now, level, "alert", msg, json!({"alert": a.id, "rule": a.rule, "state": state, "acked": a.acked}));
+    }
+
+    fn notify(&self, n: Notification) {
+        for name in channels::unknown_channels(&n, &self.notifier.channels) {
+            tracing::warn!(channel = name, rule = %n.alert.rule, "alert names a channel that isn't configured");
+        }
+        for name in n.channels.iter().filter(|c| c.as_str() != BROWSER) {
+            let Some(ch) = self.notifier.channels.get(name).cloned() else { continue };
+            let http = self.notifier.http.clone();
+            let n = n.clone();
+            let name = name.clone();
+            let url = channels::run_url(self.notifier.public_url.as_deref(), &n.alert.run);
+            let delay = self.notifier.retry_delay.0;
+            let tx = self.notifier.tx.clone();
+            tokio::spawn(async move {
+                if let Err(e) = channels::send(&http, &ch, &n, url.as_deref(), delay).await {
+                    tracing::warn!(channel = %name, rule = %n.alert.rule, "notification failed: {e}");
+                    if let Some(tx) = tx.upgrade() {
+                        let msg = format!("notifying {name} about {:?} failed: {e}", n.alert.rule);
+                        let _ = tx.send(Msg::RecordEvent { run: n.alert.run_id, level: Level::Warn, name: "alert_notify_failed".into(), msg }).await;
+                    }
+                }
+            });
+        }
+    }
+
+    fn handle(&mut self, tx: &mut Tx, m: Msg) {
+        match m {
+            Msg::Ingest { batch, scope, reply } => {
+                let r = self.ingest(tx, batch, scope.as_deref());
+                tx.replies.push((reply, r));
+            }
+            Msg::Command { cmd, reply } => {
+                let r = self.command(tx, cmd);
+                tx.replies.push((reply, r));
+            }
+            Msg::Tick { done } => {
+                self.tick(tx);
+                tx.done.extend(done);
+            }
+            Msg::SetRules { rules, done } => {
+                let out = self.alerts.set_rules(rules.clone(), self.clock.now());
+                self.cfg.rules = rules;
+                tx.alerts.merge(out);
+                tx.done.push(done);
+                let all: Vec<RunId> = self.runs.keys().copied().collect();
+                tx.alert_runs.extend(all);
+            }
+            Msg::RecordEvent { run, level, name, msg } => {
+                let now = self.clock.now();
+                self.sys_event(tx, run, now, level, &name, msg, json!({}));
+            }
+        }
+    }
+}
+
+fn lock_err(e: LockError) -> dash_proto::api::ApiError {
+    match e {
+        LockError::NotFound(_) => err(ErrorCode::NotFound, e.to_string()),
+        LockError::Ended { .. } => err(ErrorCode::Conflict, e.to_string()),
+    }
+}
+
+/// The writer loop: gather up to [`MAX_BATCH`] messages, apply them, commit
+/// once, then answer and broadcast.
+pub(super) async fn run(mut core: Core, mut rx: mpsc::Receiver<Msg>, bus: Bus, tick: Duration) {
+    let mut interval = (!tick.0.is_zero()).then(|| {
+        let mut i = tokio::time::interval(tick.0);
+        i.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        i
+    });
+    loop {
+        let first = match &mut interval {
+            Some(i) => tokio::select! {
+                m = rx.recv() => m,
+                _ = i.tick() => Some(Msg::Tick { done: None }),
+            },
+            None => rx.recv().await,
+        };
+        let Some(first) = first else { break };
+        let mut tx = Tx::default();
+        core.handle(&mut tx, first);
+        while tx.replies.len() + tx.done.len() < MAX_BATCH {
+            match rx.try_recv() {
+                Ok(m) => core.handle(&mut tx, m),
+                Err(_) => break,
+            }
+        }
+        core.flush(&mut tx);
+        let Tx { ops, changes, replies, done, .. } = tx;
+        if ops.is_empty() && changes.is_empty() {
+            for (reply, r) in replies {
+                let _ = reply.send(r);
+            }
+            for d in done {
+                let _ = d.send(());
+            }
+            continue;
+        }
+        match core.store.commit(ops).await {
+            Ok(version) => {
+                let _ = bus.send(Arc::new(Commit { version, changes }));
+                for (reply, r) in replies {
+                    let _ = reply.send(r);
+                }
+            }
+            Err(e) => {
+                tracing::error!("commit failed: {e:#}");
+                for (reply, _) in replies {
+                    let _ = reply.send(Err(err(ErrorCode::Internal, format!("storage error: {e}"))));
+                }
+                // Memory may be ahead of disk now: start again from what is stored.
+                match core.store.load().await {
+                    Ok(l) => core.load(l),
+                    Err(e) => tracing::error!("reloading state failed: {e:#}"),
+                }
+            }
+        }
+        for d in done {
+            let _ = d.send(());
+        }
+    }
+}

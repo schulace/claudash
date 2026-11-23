@@ -1,0 +1,181 @@
+//! The engine: one writer task that owns the in-memory state (runs, series,
+//! leases, alerts, field catalog), turns messages and commands into store
+//! ops, commits them in batched transactions, and then broadcasts what
+//! changed, tagged with the store version of that commit.
+//!
+//! Readers never go through the writer: queries read the store directly,
+//! in a transaction that also reads the version. A watcher subscribes to
+//! the broadcast *before* running its query and then forwards only commits
+//! newer than the version its reply reflects, so nothing is missed or
+//! repeated between the reply and the updates.
+
+mod core;
+
+use crate::alerts::rules::Rule;
+use crate::clock::Clock;
+use crate::config::ChannelConfig;
+use crate::glob::Glob;
+use crate::runstate::Defaults;
+use crate::store::Store;
+use dash_proto::api::{
+    ApiError, Command, ErrorCode, EventView, FieldInfo, LeaseView, Reply, ResourceView, RunId, RunSummary, SeriesData, SeriesInfo,
+    ServerInfo,
+};
+use dash_proto::ingest::Batch;
+use dash_proto::rules::{View, ViewScope};
+use dash_proto::{Duration, PROTOCOL_VERSION, ResourceName, RunRef};
+use jiff::Timestamp;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+/// One thing that changed in a commit.
+#[derive(Debug, Clone)]
+pub enum Change {
+    /// A run's new summary, with its owner chain (nearest first) so
+    /// `descendants_of` watchers can match without a query.
+    Run { summary: RunSummary, ancestors: Vec<RunRef> },
+    RunRemoved { id: RunId, run: RunRef },
+    SeriesAdded(SeriesInfo),
+    /// New raw points of one series.
+    Points(SeriesData),
+    Event(EventView),
+    Alert(dash_proto::api::AlertView),
+    Resource(ResourceView),
+    Lease(LeaseView),
+    Field(FieldInfo),
+    View(View),
+    ViewDeleted(ViewScope),
+}
+
+/// Everything one transaction changed.
+#[derive(Debug)]
+pub struct Commit {
+    pub version: u64,
+    pub changes: Vec<Change>,
+}
+
+pub type Bus = broadcast::Sender<Arc<Commit>>;
+
+pub fn api_error(code: ErrorCode, message: impl Into<String>) -> ApiError {
+    ApiError { code, message: message.into() }
+}
+
+pub type ApiResult = Result<Reply, ApiError>;
+
+enum Msg {
+    Ingest { batch: Batch, scope: Option<Vec<Glob>>, reply: oneshot::Sender<ApiResult> },
+    Command { cmd: Command, reply: oneshot::Sender<ApiResult> },
+    Tick { done: Option<oneshot::Sender<()>> },
+    SetRules { rules: Vec<Rule>, done: oneshot::Sender<()> },
+    /// Recorded on a run: a notification failed, and so on.
+    RecordEvent { run: RunId, level: dash_proto::ingest::Level, name: String, msg: String },
+}
+
+/// What the engine needs from the config.
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    pub defaults: Defaults,
+    pub resources: BTreeMap<ResourceName, u32>,
+    pub rules: Vec<Rule>,
+    pub channels: BTreeMap<String, ChannelConfig>,
+    pub public_url: Option<String>,
+    pub retry_delay: Duration,
+    /// Interval of the state/lease/alert re-check. Zero: no automatic tick
+    /// (tests call [`Engine::tick`]).
+    pub tick: Duration,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            defaults: Defaults::default(),
+            resources: BTreeMap::new(),
+            rules: crate::alerts::rules::default_rules(),
+            channels: BTreeMap::new(),
+            public_url: None,
+            retry_delay: Duration::from_secs(1),
+            tick: Duration::from_secs(1),
+        }
+    }
+}
+
+pub struct Engine {
+    store: Arc<dyn Store>,
+    tx: mpsc::Sender<Msg>,
+    bus: Bus,
+    clock: Arc<dyn Clock>,
+    info: ServerInfo,
+}
+
+const QUEUE: usize = 1024;
+const BUS: usize = 1024;
+
+impl Engine {
+    /// Load the stored state and start the writer task.
+    pub async fn start(store: Arc<dyn Store>, clock: Arc<dyn Clock>, cfg: EngineConfig) -> anyhow::Result<Arc<Engine>> {
+        let loaded = store.load().await?;
+        let info = ServerInfo {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            protocol: PROTOCOL_VERSION,
+            instance_id: loaded.instance_id.clone(),
+            started: clock.now(),
+        };
+        let (tx, rx) = mpsc::channel(QUEUE);
+        let (bus, _) = broadcast::channel(BUS);
+        let core = core::Core::new(store.clone(), clock.clone(), cfg.clone(), loaded, tx.downgrade());
+        tokio::spawn(core::run(core, rx, bus.clone(), cfg.tick));
+        let engine = Arc::new(Engine { store, tx, bus, clock, info });
+        // Persist config-declared resources and settle states once.
+        engine.tick().await;
+        Ok(engine)
+    }
+
+    pub fn store(&self) -> &Arc<dyn Store> {
+        &self.store
+    }
+
+    pub fn now(&self) -> Timestamp {
+        self.clock.now()
+    }
+
+    pub fn info(&self) -> &ServerInfo {
+        &self.info
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<Commit>> {
+        self.bus.subscribe()
+    }
+
+    async fn call(&self, make: impl FnOnce(oneshot::Sender<ApiResult>) -> Msg) -> ApiResult {
+        let (reply, rx) = oneshot::channel();
+        self.tx.send(make(reply)).await.map_err(|_| api_error(ErrorCode::Internal, "server is shutting down"))?;
+        rx.await.map_err(|_| api_error(ErrorCode::Internal, "server is shutting down"))?
+    }
+
+    /// `Command::Ingest`. `scope`: the source globs the caller may write
+    /// (`None`: any).
+    pub async fn ingest(&self, batch: Batch, scope: Option<Vec<Glob>>) -> ApiResult {
+        self.call(|reply| Msg::Ingest { batch, scope, reply }).await
+    }
+
+    /// Any command but `Ingest` and the attr index commands.
+    pub async fn command(&self, cmd: Command) -> ApiResult {
+        self.call(|reply| Msg::Command { cmd, reply }).await
+    }
+
+    /// Re-check states, leases and alerts now, and wait until it's committed.
+    pub async fn tick(&self) {
+        let (done, rx) = oneshot::channel();
+        if self.tx.send(Msg::Tick { done: Some(done) }).await.is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    pub async fn set_alert_rules(&self, rules: Vec<Rule>) {
+        let (done, rx) = oneshot::channel();
+        if self.tx.send(Msg::SetRules { rules, done }).await.is_ok() {
+            let _ = rx.await;
+        }
+    }
+}

@@ -1,6 +1,38 @@
 //! dash server. Entry point: [`run`]. See `docs/design.md` §4 and §9–§12.
 
+pub mod alerts;
+pub mod api;
+pub mod auth;
+pub mod catalog;
+pub mod clock;
+pub mod config;
+pub mod docs;
+pub mod engine;
+pub mod glob;
+pub mod http;
+pub mod instance;
+pub mod interpret;
+pub mod locks;
+pub mod runstate;
+pub mod store;
+pub mod ui;
+pub mod ws;
+
+use anyhow::Context;
 use clap::{Args, Subcommand};
+use clock::{Clock, SystemClock, dur_us, us};
+use config::Config;
+use dash_proto::ResourceName;
+use engine::{Engine, EngineConfig};
+use instance::{Health, InstanceLock, LockInfo};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+use store::sqlite::SqliteStore;
+use store::{Cutoffs, Store};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 #[derive(Subcommand)]
 pub enum ServerCmd {
@@ -8,15 +40,15 @@ pub enum ServerCmd {
     Serve(ServeArgs),
     /// Check that a server answers on /api/health (Docker healthcheck).
     Health(HealthArgs),
-    /// Write a consistent snapshot of the data directory.
+    /// Write a consistent snapshot of the database (SQLite `VACUUM INTO`).
     Backup(BackupArgs),
 }
 
 #[derive(Args)]
 pub struct ServeArgs {
-    /// Path to dash.toml.
+    /// Path to dash.toml (default: ./dash.toml if it exists).
     #[arg(long, env = "DASH_CONFIG")]
-    pub config: Option<std::path::PathBuf>,
+    pub config: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -27,15 +59,220 @@ pub struct HealthArgs {
 
 #[derive(Args)]
 pub struct BackupArgs {
-    pub dest: std::path::PathBuf,
+    /// Destination file; must not exist.
+    pub dest: PathBuf,
     #[arg(long, env = "DASH_CONFIG")]
-    pub config: Option<std::path::PathBuf>,
+    pub config: Option<PathBuf>,
 }
 
 pub async fn run(cmd: ServerCmd) -> anyhow::Result<()> {
     match cmd {
-        ServerCmd::Serve(_) | ServerCmd::Health(_) | ServerCmd::Backup(_) => {
-            anyhow::bail!("not implemented yet")
+        ServerCmd::Serve(a) => serve(Config::load(a.config.as_deref())?).await,
+        ServerCmd::Health(a) => health(&a.url).await,
+        ServerCmd::Backup(a) => {
+            let cfg = Config::load(a.config.as_deref())?;
+            store::sqlite::backup_file(&cfg.db_path(), &a.dest).await?;
+            eprintln!("dash: wrote {}", a.dest.display());
+            Ok(())
         }
+    }
+}
+
+async fn health(url: &str) -> anyhow::Result<()> {
+    let url = format!("{}/api/health", url.trim_end_matches('/'));
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(5)).build()?;
+    let resp = client.get(&url).send().await.with_context(|| format!("no answer from {url}"))?;
+    anyhow::ensure!(resp.status().is_success(), "{url}: HTTP {}", resp.status());
+    let h: Health = resp.json().await.with_context(|| format!("{url} is not a dash"))?;
+    anyhow::ensure!(h.app == "dash", "{url} is not a dash");
+    println!("ok: dash {} (instance {}) at {}", h.version, h.instance_id, h.data_dir);
+    Ok(())
+}
+
+/// `dash serve`: run until Ctrl-C (or SIGTERM on Unix).
+pub async fn serve(cfg: Config) -> anyhow::Result<()> {
+    let server = Server::start(cfg, Arc::new(SystemClock)).await?;
+    eprintln!("dash: listening on http://{} (data in {})", server.addr, server.health.data_dir);
+    shutdown_signal().await;
+    eprintln!("dash: shutting down");
+    server.stop().await;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// A running server.
+pub struct Server {
+    pub addr: SocketAddr,
+    pub engine: Arc<Engine>,
+    pub health: Health,
+    /// The tokens in effect (from `tokens.toml` and the config).
+    pub tokens: auth::TokensFile,
+    store: Arc<SqliteStore>,
+    stop: oneshot::Sender<()>,
+    http: JoinHandle<()>,
+    background: Vec<JoinHandle<()>>,
+    _lock: InstanceLock,
+}
+
+fn engine_config(cfg: &Config, rules: Vec<alerts::rules::Rule>) -> anyhow::Result<EngineConfig> {
+    let mut resources = std::collections::BTreeMap::new();
+    for (name, r) in &cfg.resources {
+        let n = ResourceName::new(name.clone()).with_context(|| format!("[resources.{name}]"))?;
+        resources.insert(n, r.capacity);
+    }
+    Ok(EngineConfig {
+        defaults: runstate::Defaults { silent_after: cfg.runs.silent_after, expect: cfg.runs.expect },
+        resources,
+        rules,
+        channels: cfg.channels.clone(),
+        public_url: cfg.public_url.clone(),
+        retry_delay: cfg.alerts.retry_delay,
+        tick: cfg.runs.tick,
+    })
+}
+
+fn mtime(p: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// Reload `[[rules]]` when the file changes (polling works on every OS and
+/// in Docker bind mounts).
+fn watch_rules(engine: Arc<Engine>, path: PathBuf) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut last = mtime(&path);
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let now = mtime(&path);
+            if now == last {
+                continue;
+            }
+            last = now;
+            match alerts::load_rules_file(&path) {
+                Ok(rules) => {
+                    tracing::info!("alert rules reloaded from {} ({} rules)", path.display(), rules.len());
+                    engine.set_alert_rules(rules).await;
+                }
+                Err(e) => tracing::error!("alert rules not reloaded, keeping the old ones: {e}"),
+            }
+        }
+    })
+}
+
+fn retention(store: Arc<SqliteStore>, clock: Arc<dyn Clock>, cfg: config::RetentionConfig) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(cfg.interval.0.max(Duration::from_secs(1))).await;
+            let now = us(clock.now());
+            let cut = Cutoffs {
+                points_us: now - dur_us(cfg.points),
+                buckets_10s_us: now - dur_us(cfg.buckets_10s),
+                buckets_1m_us: now - dur_us(cfg.buckets_1m),
+            };
+            loop {
+                match store.retention_pass(cut, cfg.batch.max(1)).await {
+                    Ok(0) => break,
+                    Ok(n) => tracing::debug!("retention deleted {n} rows"),
+                    Err(e) => {
+                        tracing::warn!("retention: {e:#}");
+                        break;
+                    }
+                }
+                // Gentle on the disk between batches.
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    })
+}
+
+impl Server {
+    /// Lock the data dir, open the store, bind, and serve in the background.
+    pub async fn start(cfg: Config, clock: Arc<dyn Clock>) -> anyhow::Result<Server> {
+        cfg.check()?;
+        let mut lock = InstanceLock::acquire(&cfg.data_dir)?;
+        if cfg.bind.port() != 0
+            && let Some(h) = instance::probe(instance::probe_addr(cfg.bind)).await
+        {
+            anyhow::bail!(
+                "another dash (instance {}, data dir {}) is already serving {}; stop it or choose another bind",
+                h.instance_id,
+                h.data_dir,
+                cfg.bind
+            );
+        }
+        let rules = alerts::load_rules_file(&cfg.rules_file()).map_err(anyhow::Error::msg)?;
+        let store = Arc::new(SqliteStore::open(&cfg.db_path()).await?);
+        let loaded = auth::Auth::load_or_create(&cfg)?;
+        if let Some(path) = &loaded.created {
+            eprintln!("dash: created tokens in {}", path.display());
+            eprintln!("  UI token (log in with it):  {}", loaded.tokens.ui);
+            for t in &loaded.tokens.ingest {
+                eprintln!("  ingest token (relays):      {}  sources {:?}", t.token, t.sources);
+            }
+        }
+        if cfg.auth.disabled {
+            eprintln!("dash: auth is disabled (loopback only)");
+        }
+        let engine = Engine::start(store.clone() as Arc<dyn Store>, clock.clone(), engine_config(&cfg, rules)?).await?;
+        let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("binding {}", cfg.bind))?;
+        let addr = listener.local_addr()?;
+        lock.write_info(&LockInfo {
+            pid: std::process::id(),
+            port: addr.port(),
+            started: engine.info().started,
+            version: engine.info().version.clone(),
+            instance_id: engine.info().instance_id.clone(),
+        })?;
+        let data_dir = std::fs::canonicalize(&cfg.data_dir).unwrap_or(cfg.data_dir.clone());
+        let health = Health {
+            app: "dash".into(),
+            version: engine.info().version.clone(),
+            instance_id: engine.info().instance_id.clone(),
+            // Windows' canonical paths start with `\\?\`, which nobody wants to read.
+            data_dir: data_dir.display().to_string().trim_start_matches(r"\\?\").to_owned(),
+        };
+        let state = Arc::new(http::AppState { engine: engine.clone(), auth: Arc::new(loaded.auth), health: health.clone() });
+        let (stop, stopped) = oneshot::channel::<()>();
+        let app = http::router(state);
+        let http = tokio::spawn(async move {
+            let r = axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = stopped.await;
+                })
+                .await;
+            if let Err(e) = r {
+                tracing::error!("http server: {e}");
+            }
+        });
+        let background =
+            vec![watch_rules(engine.clone(), cfg.rules_file()), retention(store.clone(), clock, cfg.retention.clone())];
+        Ok(Server { addr, engine, health, tokens: loaded.tokens, store, stop, http, background, _lock: lock })
+    }
+
+    /// Stop serving and release the data dir.
+    pub async fn stop(self) {
+        let _ = self.stop.send(());
+        for b in &self.background {
+            b.abort();
+        }
+        // Open WebSockets don't end a graceful shutdown on their own.
+        if tokio::time::timeout(Duration::from_secs(5), self.http).await.is_err() {
+            tracing::warn!("http server did not stop in time");
+        }
+        drop(self.engine);
+        self.store.close().await;
     }
 }

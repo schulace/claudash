@@ -1,0 +1,503 @@
+//! End-to-end tests: a real server on an ephemeral port with a temp data
+//! dir, driven over HTTP and WebSocket.
+
+use dash_proto::api::{LeaseState, Reply, Response, RunStatus, SeriesData, Update};
+use dash_proto::ws::ServerFrame;
+use dash_server::Server;
+use dash_server::clock::{Clock, ManualClock, SystemClock};
+use dash_server::config::Config;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value as J, json};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+fn config(dir: &Path) -> Config {
+    let mut c = Config { bind: "127.0.0.1:0".parse().unwrap(), data_dir: dir.to_path_buf(), ..Default::default() };
+    c.alerts.retry_delay = dash_proto::Duration::from_millis(10);
+    c
+}
+
+async fn start(dir: &Path) -> Server {
+    Server::start(config(dir), Arc::new(SystemClock)).await.unwrap()
+}
+
+struct Client {
+    http: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+impl Client {
+    fn new(s: &Server) -> Client {
+        Client { http: reqwest::Client::new(), base: format!("http://{}", s.addr), token: s.tokens.ui.clone() }
+    }
+
+    fn with_token(s: &Server, token: &str) -> Client {
+        Client { token: token.to_owned(), ..Client::new(s) }
+    }
+
+    async fn rpc_raw(&self, body: J) -> (u16, Response) {
+        let r = self.http.post(format!("{}/api/v1/rpc", self.base)).bearer_auth(&self.token).json(&body).send().await.unwrap();
+        let status = r.status().as_u16();
+        (status, r.json().await.unwrap())
+    }
+
+    async fn rpc(&self, body: J) -> Reply {
+        match self.rpc_raw(body.clone()).await {
+            (200, Response::Ok(r)) => r,
+            other => panic!("{body}: {other:?}"),
+        }
+    }
+
+    async fn ingest(&self, ndjson: &str) -> Reply {
+        let r = self
+            .http
+            .post(format!("{}/api/v1/ingest", self.base))
+            .bearer_auth(&self.token)
+            .body(ndjson.to_owned())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        match r.json::<Response>().await.unwrap() {
+            Response::Ok(r) => r,
+            e => panic!("{e:?}"),
+        }
+    }
+
+    async fn runs(&self, filter: J) -> Vec<dash_proto::api::RunSummary> {
+        let mut q = json!({"q": "runs"});
+        q.as_object_mut().unwrap().extend(filter.as_object().unwrap().clone());
+        match self.rpc(json!({"query": q})).await {
+            Reply::Runs { runs } => runs,
+            r => panic!("{r:?}"),
+        }
+    }
+}
+
+type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn ws_connect(s: &Server, header: (&'static str, String)) -> Ws {
+    let mut req = format!("ws://{}/api/v1/ws", s.addr).into_client_request().unwrap();
+    req.headers_mut().insert(header.0, header.1.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let hello = next_frame(&mut ws).await;
+    assert!(matches!(hello, ServerFrame::Hello { protocol: 1, .. }), "{hello:?}");
+    ws
+}
+
+async fn next_frame(ws: &mut Ws) -> ServerFrame {
+    loop {
+        let m = tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("frame in time").unwrap().unwrap();
+        if let Message::Text(t) = m {
+            return serde_json::from_str(&t).unwrap();
+        }
+    }
+}
+
+async fn send(ws: &mut Ws, frame: J) {
+    ws.send(Message::Text(frame.to_string().into())).await.unwrap();
+}
+
+#[tokio::test]
+async fn ingest_query_and_watch_series() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+
+    let body = "{\"origin\":{\"relay\":\"r-1\",\"host\":\"pc\"}}\n\
+        {\"seq\":1,\"kind\":\"run\",\"run\":\"claude-code/s1\",\"level\":\"info\",\"title\":\"session\"}\n\
+        {\"seq\":2,\"kind\":\"record\",\"run\":\"train-seg/a\",\"level\":\"info\",\"owner\":\"claude-code/s1\",\"fields\":{\"step\":1,\"loss\":0.5,\"phase\":\"warmup\",\"time\":1795428000}}\n\
+        {\"seq\":3,\"kind\":\"record\",\"run\":\"train-seg/a\",\"level\":\"info\",\"owner\":\"claude-code/s1\",\"fields\":{\"step\":2,\"loss\":\"NaN\",\"phase\":\"main\"}}\n\
+        not json\n";
+    let Reply::Ingested { accepted, duplicates, rejected } = c.ingest(body).await else { panic!() };
+    assert_eq!((accepted, duplicates), (3, 0));
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].index, 4, "rejected lines are reported by line number");
+
+    // Re-sending the same batch: all duplicates.
+    let Reply::Ingested { accepted, duplicates, .. } = c.ingest(body).await else { panic!() };
+    assert_eq!((accepted, duplicates), (0, 3));
+
+    let runs = c.runs(json!({"descendants_of": "claude-code/s1"})).await;
+    assert_eq!(runs.len(), 1);
+    let r = &runs[0];
+    assert_eq!(r.run.to_string(), "train-seg/a");
+    assert_eq!(r.owner.as_ref().unwrap().to_string(), "claude-code/s1");
+    assert_eq!(r.n, 2);
+    assert_eq!(r.attrs["phase"], "main");
+    assert!(r.latest[&"loss".parse().unwrap()].as_f64().is_nan());
+    assert_eq!(c.runs(json!({"attrs": [{"path": ["phase"], "op": "eq", "value": "main"}]})).await.len(), 1);
+    assert_eq!(c.runs(json!({"source": "claude-*"})).await.len(), 1);
+
+    // Field catalog: the numeric `time` is suggested as a unix timestamp.
+    let Reply::Fields { fields } = c.rpc(json!({"query": {"q": "fields", "source": "train-seg"}})).await else { panic!() };
+    let time = fields.iter().find(|f| f.field.as_str() == "time").unwrap();
+    assert_eq!(serde_json::to_value(&time.suggestion).unwrap(), json!({"as": "timestamp", "unit": "unix_s"}));
+
+    // Events: attr_changed for phase, status events are not there (still running).
+    let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "train-seg/a", "name": "attr_changed"}})).await else {
+        panic!()
+    };
+    assert_eq!(events.len(), 2);
+
+    // Watch the series over WebSocket and receive new points.
+    let mut ws = ws_connect(&s, ("Authorization", format!("Bearer {}", s.tokens.ui))).await;
+    send(&mut ws, json!({"op": "watch", "id": 7, "query": {"q": "series", "run": "train-seg/a", "names": ["loss"]}})).await;
+    let ServerFrame::Reply { id: 7, response: Response::Ok(Reply::Series { series }) } = next_frame(&mut ws).await else { panic!() };
+    let SeriesData::Raw { n, .. } = &series[0] else { panic!() };
+    assert_eq!(n, &[0, 1]);
+    send(&mut ws, json!({"op": "watch", "id": 8, "query": {"q": "runs", "source": "train-seg"}})).await;
+    let ServerFrame::Reply { id: 8, .. } = next_frame(&mut ws).await else { panic!() };
+
+    c.ingest("{\"kind\":\"metric\",\"run\":\"train-seg/a\",\"level\":\"info\",\"step\":3,\"values\":{\"loss\":0.25,\"acc\":0.9}}\n").await;
+    let mut got_points = false;
+    let mut got_run = false;
+    while !(got_points && got_run) {
+        match next_frame(&mut ws).await {
+            ServerFrame::Update { id: 7, update: Update::Points(SeriesData::Raw { n, value, step, .. }) } => {
+                assert_eq!(n, [2]);
+                assert_eq!(value[0].as_f64(), 0.25);
+                assert_eq!(step, [Some(3.0)]);
+                got_points = true;
+            }
+            ServerFrame::Update { id: 8, update: Update::Run(r) } => {
+                assert_eq!(r.n, 3);
+                got_run = true;
+            }
+            f => panic!("unexpected {f:?}"),
+        }
+    }
+    // An `active` runs watch drops a run that finishes.
+    send(&mut ws, json!({"op": "watch", "id": 10, "query": {"q": "runs", "active": true, "source": "train-seg"}})).await;
+    let ServerFrame::Reply { id: 10, response: Response::Ok(Reply::Runs { runs }) } = next_frame(&mut ws).await else { panic!() };
+    let rid = runs[0].id;
+    c.ingest("{\"kind\":\"state\",\"run\":\"train-seg/a\",\"level\":\"info\",\"state\":\"done\"}
+").await;
+    loop {
+        match next_frame(&mut ws).await {
+            ServerFrame::Update { id: 10, update: Update::RunRemoved { id } } => {
+                assert_eq!(id, rid);
+                break;
+            }
+            ServerFrame::Update { id: 8 | 7, .. } => {}
+            f => panic!("unexpected {f:?}"),
+        }
+    }
+    // A call over the same socket, then cancel.
+    send(&mut ws, json!({"op": "call", "id": 9, "request": {"query": {"q": "server"}}})).await;
+    let ServerFrame::Reply { id: 9, response: Response::Ok(Reply::Server(info)) } = next_frame(&mut ws).await else { panic!() };
+    assert_eq!(info.instance_id, s.health.instance_id);
+    send(&mut ws, json!({"op": "cancel", "id": 7})).await;
+    assert!(matches!(next_frame(&mut ws).await, ServerFrame::Ended { id: 7, .. }));
+    send(&mut ws, json!({"op": "ping"})).await;
+    assert!(matches!(next_frame(&mut ws).await, ServerFrame::Pong));
+
+    // Run detail.
+    let Reply::Run(d) = c.rpc(json!({"query": {"q": "run", "run": "train-seg/a"}})).await else { panic!() };
+    assert_eq!(d.series.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["acc", "loss", "step", "time"]);
+    assert_eq!(d.ancestors.len(), 1);
+    let (status, _) = c.rpc_raw(json!({"query": {"q": "run", "run": "nope/x"}})).await;
+    assert_eq!(status, 404);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn auth_tokens_cookie_and_health() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let base = format!("http://{}", s.addr);
+    let http = reqwest::Client::new();
+    let h: J = http.get(format!("{base}/api/health")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(h["app"], "dash");
+    assert!(dir.path().join("tokens.toml").exists());
+
+    let r = http.post(format!("{base}/api/v1/rpc")).json(&json!({"query": {"q": "server"}})).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let ingest = Client::with_token(&s, &s.tokens.ingest[0].token);
+    let (status, _) = ingest.rpc_raw(json!({"query": {"q": "runs"}})).await;
+    assert_eq!(status, 401, "ingest tokens can't read runs");
+    ingest.ingest("{\"kind\":\"state\",\"run\":\"t/a\",\"level\":\"info\",\"state\":\"running\"}\n").await;
+
+    // Login swaps the UI token for a cookie.
+    let r = http.post(format!("{base}/api/v1/login")).json(&json!({"token": "wrong"})).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+    let r = http.post(format!("{base}/api/v1/login")).json(&json!({"token": s.tokens.ui})).send().await.unwrap();
+    assert_eq!(r.status(), 204);
+    let cookie = r.headers()["set-cookie"].to_str().unwrap().to_owned();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    let pair = cookie.split(';').next().unwrap().to_owned();
+    let r = http.post(format!("{base}/api/v1/rpc")).header("Cookie", &pair).json(&json!({"query": {"q": "runs"}})).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let sess: J = http.get(format!("{base}/api/v1/session")).header("Cookie", &pair).send().await.unwrap().json().await.unwrap();
+    assert_eq!(sess["authenticated"], true);
+    // The WebSocket accepts the cookie.
+    let mut ws = ws_connect(&s, ("Cookie", pair.clone())).await;
+    send(&mut ws, json!({"op": "call", "id": 1, "request": {"query": {"q": "runs"}}})).await;
+    let ServerFrame::Reply { id: 1, response: Response::Ok(Reply::Runs { runs }) } = next_frame(&mut ws).await else { panic!() };
+    assert_eq!(runs.len(), 1);
+    let r = http.post(format!("{base}/api/v1/logout")).header("Cookie", &pair).send().await.unwrap();
+    assert_eq!(r.status(), 204);
+    let r = http.post(format!("{base}/api/v1/rpc")).header("Cookie", &pair).json(&json!({"query": {"q": "runs"}})).send().await.unwrap();
+    assert_eq!(r.status(), 401);
+
+    // The UI (placeholder or built) is served for app routes, not for /api.
+    for route in ["/run?r=t/a", "/fields/my.source", "/"] {
+        let r = http.get(format!("{base}{route}")).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{route}");
+        assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/html"), "{route}");
+    }
+    let r = http.get(format!("{base}/api/nope")).send().await.unwrap();
+    assert_eq!(r.status(), 404);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn second_instance_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let e = Server::start(config(dir.path()), Arc::new(SystemClock)).await.err().unwrap().to_string();
+    assert!(e.contains("already running on this data dir"), "{e}");
+    assert!(e.contains(&format!("port {}", s.addr.port())), "{e}");
+    // Another data dir on the same port is caught by the health probe.
+    let other = tempfile::tempdir().unwrap();
+    let mut c = config(other.path());
+    c.bind = s.addr;
+    let e = Server::start(c, Arc::new(SystemClock)).await.err().unwrap().to_string();
+    assert!(e.contains("another dash"), "{e}");
+    s.stop().await;
+    // Free again after stopping.
+    let s2 = start(dir.path()).await;
+    s2.stop().await;
+}
+
+#[tokio::test]
+async fn locks_queue_wait_and_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config(dir.path());
+    cfg.resources.insert("gpu0".into(), dash_server::config::ResourceConfig { capacity: 1 });
+    let s = Server::start(cfg, Arc::new(SystemClock)).await.unwrap();
+    let c = Client::new(&s);
+    let acquire = |holder: &str, wait: Option<&str>| {
+        let mut a = json!({"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": holder, "note": "bench"});
+        if let Some(w) = wait {
+            a["wait"] = json!(w);
+        }
+        json!({"command": a})
+    };
+    let Reply::Lease(a) = c.rpc(acquire("bench/a", None)).await else { panic!() };
+    let LeaseState::Granted { fence: fa, .. } = a.state else { panic!("{a:?}") };
+    let Reply::Lease(b) = c.rpc(acquire("bench/b", None)).await else { panic!() };
+    assert_eq!(b.state, LeaseState::Queued { position: 1 });
+
+    // Waiting with a timeout that runs out: 408, still queued.
+    let (status, r) = c.rpc_raw(acquire("bench/c", Some("200ms"))).await;
+    assert_eq!(status, 408, "{r:?}");
+
+    // B waits over WebSocket (watch the lease); D waits over HTTP.
+    let mut ws = ws_connect(&s, ("Authorization", format!("Bearer {}", s.tokens.ui))).await;
+    send(&mut ws, json!({"op": "watch", "id": 1, "query": {"q": "lease", "lease": b.id}})).await;
+    let ServerFrame::Reply { id: 1, response: Response::Ok(Reply::Lease(_)) } = next_frame(&mut ws).await else { panic!() };
+
+    // Release C's queued request so B is next, then release A.
+    let Reply::Resources { resources } = c.rpc(json!({"query": {"q": "resources"}})).await else { panic!() };
+    assert_eq!(resources[0].holders.len(), 1);
+    assert_eq!(resources[0].queue.len(), 2);
+    let cid = resources[0].queue[1].id;
+    c.rpc(json!({"command": {"cmd": "release", "lease": cid}})).await;
+    c.rpc(json!({"command": {"cmd": "release", "lease": a.id}})).await;
+    loop {
+        if let ServerFrame::Update { id: 1, update: Update::Lease(l) } = next_frame(&mut ws).await
+            && let LeaseState::Granted { fence, .. } = l.state
+        {
+            assert!(fence > fa);
+            break;
+        }
+    }
+    // D blocks over HTTP until B releases.
+    let c2 = Client::new(&s);
+    let waiter = tokio::spawn(async move { c2.rpc(acquire("bench/d", Some("10s"))).await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!waiter.is_finished());
+    // Renew, then release.
+    let Reply::Lease(rb) = c.rpc(json!({"command": {"cmd": "renew", "lease": b.id}})).await else { panic!() };
+    assert!(rb.expires.is_some());
+    c.rpc(json!({"command": {"cmd": "release", "lease": b.id}})).await;
+    let Reply::Lease(d) = waiter.await.unwrap() else { panic!() };
+    assert!(matches!(d.state, LeaseState::Granted { .. }));
+    let (status, _) = c.rpc_raw(json!({"command": {"cmd": "renew", "lease": b.id}})).await;
+    assert_eq!(status, 409, "renewing a released lease");
+
+    // The holder run finishing releases its lease.
+    c.ingest("{\"kind\":\"state\",\"run\":\"bench/d\",\"level\":\"info\",\"state\":\"done\"}\n").await;
+    let Reply::Lease(d2) = c.rpc(json!({"query": {"q": "lease", "lease": d.id}})).await else { panic!() };
+    assert_eq!(d2.state, LeaseState::Expired);
+
+    // Durable: restart and the stored lease state is still there.
+    let Reply::Lease(e) = c.rpc(acquire("bench/e", None)).await else { panic!() };
+    s.stop().await;
+    let mut cfg = config(dir.path());
+    cfg.resources.insert("gpu0".into(), dash_server::config::ResourceConfig { capacity: 1 });
+    let s = Server::start(cfg, Arc::new(SystemClock)).await.unwrap();
+    let c = Client::new(&s);
+    let Reply::Lease(e2) = c.rpc(json!({"query": {"q": "lease", "lease": e.id}})).await else { panic!() };
+    assert!(matches!(e2.state, LeaseState::Granted { .. }));
+    let Reply::Lease(f) = c.rpc(acquire("bench/f", None)).await else { panic!() };
+    assert!(f.id > e.id, "ids continue after a restart");
+    assert_eq!(f.state, LeaseState::Queued { position: 1 });
+    s.stop().await;
+}
+
+/// A webhook receiver for notification tests.
+async fn webhook_sink() -> (String, tokio::sync::mpsc::Receiver<J>) {
+    use axum::routing::post;
+    let (tx, rx) = tokio::sync::mpsc::channel(16);
+    let app = axum::Router::new().route(
+        "/hook",
+        post(move |body: axum::body::Bytes| {
+            let tx = tx.clone();
+            async move {
+                let _ = tx.send(serde_json::from_slice::<J>(&body).unwrap_or(J::Null)).await;
+                "ok"
+            }
+        }),
+    );
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/hook", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    (url, rx)
+}
+
+#[tokio::test]
+async fn state_machine_and_alerts_with_a_manual_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hook, mut hooks) = webhook_sink().await;
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = dash_proto::Duration::from_secs(0);
+    cfg.channels.insert(
+        "phone".into(),
+        dash_server::config::ChannelConfig::Webhook {
+            url: dash_server::config::Secret(hook),
+            template: dash_server::config::WebhookTemplate::Json,
+            body: None,
+            headers: Default::default(),
+        },
+    );
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let status = |runs: &[dash_proto::api::RunSummary], name: &str| runs.iter().find(|r| r.run.to_string() == name).unwrap().status;
+
+    c.ingest(
+        "{\"kind\":\"state\",\"run\":\"claude-code/s1\",\"level\":\"warn\",\"state\":\"needs_input\",\"reason\":\"Bash(cargo build)\"}\n\
+         {\"kind\":\"heartbeat\",\"run\":\"train-seg/a\",\"level\":\"trace\",\"expect\":\"10s\",\"alive\":true}\n\
+         {\"kind\":\"state\",\"run\":\"train-seg/a\",\"level\":\"info\",\"state\":\"running\"}\n",
+    )
+    .await;
+    c.rpc(json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": "train-seg/a"}})).await;
+    let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].state, dash_proto::api::AlertState::Pending);
+
+    clock.advance(Duration::from_secs(31));
+    s.engine.tick().await;
+    let runs = c.runs(json!({})).await;
+    assert_eq!(status(&runs, "train-seg/a"), RunStatus::Lost, "3x expect without messages");
+    let Reply::Resources { resources } = c.rpc(json!({"query": {"q": "resources"}})).await else { panic!() };
+    assert!(resources[0].holders.is_empty(), "a lost holder loses its lease");
+    let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+    let firing: Vec<_> = alerts.iter().filter(|a| a.state == dash_proto::api::AlertState::Firing).map(|a| a.rule.as_str()).collect();
+    assert!(firing.contains(&"agent needs me") && firing.contains(&"run went quiet"), "{alerts:?}");
+    let mut rules = Vec::new();
+    for _ in 0..2 {
+        let n = tokio::time::timeout(Duration::from_secs(10), hooks.recv()).await.unwrap().unwrap();
+        assert_eq!(n["state"], "firing");
+        rules.push(n["rule"].as_str().unwrap().to_owned());
+    }
+    rules.sort();
+    assert_eq!(rules, ["agent needs me", "run went quiet"]);
+
+    // A heartbeat brings it back; the alert resolves.
+    c.ingest("{\"kind\":\"heartbeat\",\"run\":\"train-seg/a\",\"level\":\"trace\",\"alive\":true}\n").await;
+    assert_eq!(status(&c.runs(json!({})).await, "train-seg/a"), RunStatus::Running);
+    // Alive but quiet for 5 minutes (heartbeats only): silent.
+    for _ in 0..30 {
+        clock.advance(Duration::from_secs(10));
+        c.ingest("{\"kind\":\"heartbeat\",\"run\":\"train-seg/a\",\"level\":\"trace\",\"alive\":true}\n").await;
+    }
+    s.engine.tick().await;
+    assert_eq!(status(&c.runs(json!({})).await, "train-seg/a"), RunStatus::Silent);
+    // Done, then a new message reopens it.
+    c.ingest("{\"kind\":\"state\",\"run\":\"train-seg/a\",\"level\":\"info\",\"state\":\"done\"}\n").await;
+    assert_eq!(status(&c.runs(json!({"active": false})).await, "train-seg/a"), RunStatus::Done);
+    assert!(c.runs(json!({"active": true, "source": "train-seg"})).await.is_empty());
+    c.ingest("{\"kind\":\"metric\",\"run\":\"train-seg/a\",\"level\":\"info\",\"values\":{\"loss\":1}}\n").await;
+    assert_eq!(status(&c.runs(json!({})).await, "train-seg/a"), RunStatus::Running);
+    let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "train-seg/a", "name": "status"}})).await else { panic!() };
+    let trail: Vec<String> = events.iter().rev().map(|e| e.event.attrs["status"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(trail, ["running", "lost", "running", "silent", "done", "running"]);
+    assert!(events.last().unwrap().event.attrs["from"].is_null(), "the first status event has from: null");
+    let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "train-seg/a", "name": "reopened"}})).await else { panic!() };
+    assert_eq!(events.len(), 1);
+
+    // Ack and mute.
+    let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+    let a = alerts.iter().find(|a| a.rule == "agent needs me").unwrap();
+    c.rpc(json!({"command": {"cmd": "ack_alert", "alert": a.id}})).await;
+    let (st, _) = c.rpc_raw(json!({"command": {"cmd": "ack_alert", "alert": 9999}})).await;
+    assert_eq!(st, 404);
+    c.rpc(json!({"command": {"cmd": "mute", "target": {"mute": "source", "source": "claude-code"}, "for": "1h"}})).await;
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn rules_views_indexes_and_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    c.rpc(json!({"command": {"cmd": "put_ingest_rules", "source": "train-seg", "fields": {
+        "time": {"use": {"as": "timestamp", "unit": "unix_s"}},
+        "it": {"use": {"as": "step"}},
+        "val/loss": {"use": {"as": "metric"}, "rename": "loss.val"}}}}))
+    .await;
+    c.ingest("{\"kind\":\"record\",\"run\":\"train-seg/b\",\"level\":\"info\",\"fields\":{\"time\":1795428000,\"it\":5,\"val/loss\":\"0.5\"}}\n")
+        .await;
+    let Reply::Series { series } = c.rpc(json!({"query": {"q": "series", "run": "train-seg/b", "names": ["loss.val"]}})).await else {
+        panic!()
+    };
+    let SeriesData::Raw { ts_us, step, value, .. } = &series[0] else { panic!() };
+    assert_eq!(ts_us, &[1_795_428_000_000_000]);
+    assert_eq!(step, &[Some(5.0)]);
+    assert_eq!(value[0].as_f64(), 0.5);
+    let Reply::IngestRules(r) = c.rpc(json!({"query": {"q": "ingest_rules", "source": "train-seg"}})).await else { panic!() };
+    assert_eq!(r.fields.len(), 3);
+
+    c.rpc(json!({"command": {"cmd": "put_view", "scope": {"scope": "source", "source": "train-seg"}, "x_axis": {"x": "step"}}})).await;
+    let Reply::Views { views } =
+        c.rpc(json!({"query": {"q": "views", "scope": {"scope": "run", "run": "train-seg/b"}}})).await
+    else {
+        panic!()
+    };
+    assert_eq!(views.len(), 1, "a run's views include its source's view");
+
+    c.rpc(json!({"command": {"cmd": "create_attr_index", "path": ["opt", "lr"]}})).await;
+    let (st, _) = c.rpc_raw(json!({"command": {"cmd": "create_attr_index", "path": ["x'); drop table runs; --"]}})).await;
+    assert_eq!(st, 400);
+    c.rpc(json!({"command": {"cmd": "drop_attr_index", "path": ["opt", "lr"]}})).await;
+    let (st, _) = c.rpc_raw(json!({"command": {"cmd": "drop_attr_index", "path": ["opt", "lr"]}})).await;
+    assert_eq!(st, 404);
+
+    c.rpc(json!({"command": {"cmd": "delete_run", "run": "train-seg/b"}})).await;
+    assert!(c.runs(json!({})).await.is_empty());
+    let (st, _) = c.rpc_raw(json!({"query": {"q": "series", "run": "train-seg/b", "names": ["loss.val"]}})).await;
+    assert_eq!(st, 404);
+
+    // Backup while running.
+    let dest = dir.path().join("backup.db");
+    s.engine.store().backup(&dest).await.unwrap();
+    assert!(dest.exists());
+    s.stop().await;
+}

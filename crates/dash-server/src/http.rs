@@ -1,0 +1,255 @@
+//! HTTP routes. Transports only: decoding, auth, and status codes. All data
+//! logic is in [`crate::api`].
+//!
+//! | Route | |
+//! |---|---|
+//! | `GET /api/health` | no auth |
+//! | `POST /api/v1/rpc` | `Request` → `Response` |
+//! | `POST /api/v1/ingest` | NDJSON messages → `Command::Ingest` |
+//! | `GET /api/v1/ws` | WebSocket |
+//! | `POST /api/v1/login` | `{"token": ui token}` → 204 + session cookie, or 401 |
+//! | `POST /api/v1/logout` | clears the cookie |
+//! | `GET /api/v1/session` | `{"authenticated", "auth_disabled"}`, no auth |
+//! | anything else | the UI |
+
+use crate::api::{self, Access, Transport};
+use crate::auth::{self, Auth};
+use crate::engine::{Engine, api_error};
+use crate::instance::Health;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use dash_proto::api::{Command, ErrorCode, Rejected, Reply, Request, Response as ApiResponse};
+use dash_proto::ingest::{Batch, Message, Origin};
+use serde::Deserialize;
+use std::sync::Arc;
+
+pub const BODY_LIMIT: usize = 16 * 1024 * 1024;
+
+pub struct AppState {
+    pub engine: Arc<Engine>,
+    pub auth: Arc<Auth>,
+    pub health: Health,
+}
+
+type St = State<Arc<AppState>>;
+
+pub fn status_for(code: ErrorCode) -> StatusCode {
+    match code {
+        ErrorCode::BadRequest => StatusCode::BAD_REQUEST,
+        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
+        ErrorCode::NotFound => StatusCode::NOT_FOUND,
+        ErrorCode::Conflict => StatusCode::CONFLICT,
+        ErrorCode::Timeout => StatusCode::REQUEST_TIMEOUT,
+        ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+fn json_response(status: StatusCode, r: &ApiResponse) -> Response {
+    (status, [(header::CONTENT_TYPE, "application/json")], serde_json::to_string(r).expect("responses serialize")).into_response()
+}
+
+fn respond(r: ApiResponse) -> Response {
+    let status = match &r {
+        ApiResponse::Ok(_) => StatusCode::OK,
+        ApiResponse::Error(e) => status_for(e.code),
+    };
+    json_response(status, &r)
+}
+
+fn error(code: ErrorCode, msg: impl Into<String>) -> Response {
+    respond(ApiResponse::Error(api_error(code, msg)))
+}
+
+fn header_str(h: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    h.get(name).and_then(|v| v.to_str().ok())
+}
+
+fn authenticate(st: &AppState, h: &HeaderMap) -> Result<(Access, bool), Box<Response>> {
+    st.auth
+        .check(header_str(h, header::AUTHORIZATION), header_str(h, header::COOKIE))
+        .ok_or_else(|| Box::new(error(ErrorCode::Unauthorized, "missing or wrong token; send Authorization: Bearer <token>")))
+}
+
+async fn health(State(st): St) -> Response {
+    axum::Json(st.health.clone()).into_response()
+}
+
+async fn rpc(State(st): St, h: HeaderMap, body: Bytes) -> Response {
+    let (access, _) = match authenticate(&st, &h) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let req: Request = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => return error(ErrorCode::BadRequest, format!("bad request: {e}")),
+    };
+    respond(api::request(&st.engine, req, &access, Transport::Http).await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    #[serde(default)]
+    #[allow(dead_code)]
+    v: Option<u16>,
+    origin: Origin,
+}
+
+/// Decode NDJSON: one message per line, optionally a first line
+/// `{"origin": {...}}` naming the sender (needed for duplicate removal).
+/// Returns the batch, the line number of each message, and the lines that
+/// didn't parse (by line number, 0-based).
+pub fn decode_ndjson(body: &str) -> (Batch, Vec<u32>, Vec<Rejected>) {
+    let mut batch = Batch { v: dash_proto::PROTOCOL_VERSION, origin: None, messages: Vec::new() };
+    let (mut lines, mut rejected) = (Vec::new(), Vec::new());
+    for (i, line) in body.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if batch.messages.is_empty()
+            && batch.origin.is_none()
+            && let Ok(h) = serde_json::from_str::<Header>(line)
+        {
+            batch.origin = Some(h.origin);
+            continue;
+        }
+        match serde_json::from_str::<Message>(line) {
+            Ok(m) => {
+                batch.messages.push(m);
+                lines.push(i as u32);
+            }
+            Err(e) => rejected.push(Rejected { index: i as u32, message: e.to_string() }),
+        }
+    }
+    (batch, lines, rejected)
+}
+
+async fn ingest(State(st): St, h: HeaderMap, body: Bytes) -> Response {
+    let (access, _) = match authenticate(&st, &h) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    let Ok(text) = std::str::from_utf8(&body) else { return error(ErrorCode::BadRequest, "body is not UTF-8") };
+    let (batch, lines, mut bad) = decode_ndjson(text);
+    let r = api::request(&st.engine, Request::Command(Command::Ingest(batch)), &access, Transport::Http).await;
+    match r {
+        ApiResponse::Ok(Reply::Ingested { accepted, duplicates, rejected }) => {
+            for mut r in rejected {
+                r.index = lines.get(r.index as usize).copied().unwrap_or(r.index);
+                bad.push(r);
+            }
+            bad.sort_by_key(|r| r.index);
+            respond(ApiResponse::Ok(Reply::Ingested { accepted, duplicates, rejected: bad }))
+        }
+        other => respond(other),
+    }
+}
+
+fn is_loopback_host(host_port: &str) -> bool {
+    let host = match host_port.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(""),
+        None => host_port.rsplit_once(':').map_or(host_port, |(h, _)| h),
+    };
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// With cookie auth, the WebSocket must come from the same origin (browsers
+/// send cookies on cross-site WebSocket requests). Loopback to loopback is
+/// allowed too, for a dev server proxying from another port.
+fn same_origin(h: &HeaderMap) -> bool {
+    let Some(origin) = header_str(h, header::ORIGIN) else { return true };
+    let Some(host) = header_str(h, header::HOST) else { return false };
+    let origin_host = origin.split("://").nth(1).unwrap_or(origin);
+    origin_host == host || (is_loopback_host(origin_host) && is_loopback_host(host))
+}
+
+async fn ws(State(st): St, h: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+    let (access, cookie) = match authenticate(&st, &h) {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    if cookie && !same_origin(&h) {
+        return error(ErrorCode::Unauthorized, "cross-origin WebSocket with a session cookie");
+    }
+    let engine = st.engine.clone();
+    upgrade.on_upgrade(move |socket| crate::ws::serve(socket, engine, access)).into_response()
+}
+
+#[derive(Deserialize)]
+struct Login {
+    token: String,
+}
+
+async fn login(State(st): St, body: Bytes) -> Response {
+    let Ok(l) = serde_json::from_slice::<Login>(&body) else {
+        return error(ErrorCode::BadRequest, "expected {\"token\": \"...\"}");
+    };
+    match st.auth.login(&l.token) {
+        Some(id) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, auth::set_cookie(&id))]).into_response(),
+        None => error(ErrorCode::Unauthorized, "wrong token"),
+    }
+}
+
+async fn logout(State(st): St, h: HeaderMap) -> Response {
+    st.auth.logout(header_str(&h, header::COOKIE));
+    (StatusCode::NO_CONTENT, [(header::SET_COOKIE, auth::clear_cookie())]).into_response()
+}
+
+async fn session(State(st): St, h: HeaderMap) -> Response {
+    let ok = st.auth.check(header_str(&h, header::AUTHORIZATION), header_str(&h, header::COOKIE)).is_some();
+    axum::Json(serde_json::json!({"authenticated": ok, "auth_disabled": st.auth.disabled()})).into_response()
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/api/health", get(health))
+        .route("/api/v1/rpc", post(rpc))
+        .route("/api/v1/ingest", post(ingest))
+        .route("/api/v1/ws", get(ws))
+        .route("/api/v1/login", post(login))
+        .route("/api/v1/logout", post(logout))
+        .route("/api/v1/session", get(session))
+        .fallback(get(crate::ui::serve))
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
+        .with_state(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ndjson_decoding() {
+        let body = "{\"origin\":{\"relay\":\"r1\",\"host\":\"pc\"}}\n\
+                    {\"kind\":\"metric\",\"run\":\"t/a\",\"level\":\"info\",\"values\":{\"x\":1}}\n\
+                    \n\
+                    {\"kind\":\"bogus\",\"run\":\"t/a\",\"level\":\"info\"}\n\
+                    {\"kind\":\"state\",\"run\":\"t/a\",\"level\":\"info\",\"state\":\"done\"}\n";
+        let (b, lines, bad) = decode_ndjson(body);
+        assert_eq!(b.origin.unwrap().relay, "r1");
+        assert_eq!(b.messages.len(), 2);
+        assert_eq!(lines, [1, 4]);
+        assert_eq!(bad.len(), 1);
+        assert_eq!(bad[0].index, 3);
+        let (b, _, _) = decode_ndjson("{\"kind\":\"metric\",\"run\":\"t/a\",\"level\":\"info\",\"values\":{\"x\":1}}");
+        assert!(b.origin.is_none());
+    }
+
+    #[test]
+    fn origins() {
+        let mut h = HeaderMap::new();
+        assert!(same_origin(&h));
+        h.insert(header::HOST, "127.0.0.1:7700".parse().unwrap());
+        h.insert(header::ORIGIN, "http://127.0.0.1:7700".parse().unwrap());
+        assert!(same_origin(&h));
+        h.insert(header::ORIGIN, "http://localhost:5173".parse().unwrap());
+        assert!(same_origin(&h), "a dev server on another loopback port");
+        h.insert(header::ORIGIN, "http://evil.example".parse().unwrap());
+        assert!(!same_origin(&h));
+    }
+}
