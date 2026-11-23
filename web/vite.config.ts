@@ -3,8 +3,8 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
 // Where `/api` (HTTP and WebSocket) is proxied in dev. Point it at the mock
-// with DASH_API=http://127.0.0.1:7799 (what `bun run dev:mock` does).
-const target = process.env.DASH_API ?? "http://127.0.0.1:7700";
+// with CLAUDASH_API=http://127.0.0.1:7799 (what `bun run dev:mock` does).
+const target = process.env.CLAUDASH_API ?? "http://127.0.0.1:7700";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],

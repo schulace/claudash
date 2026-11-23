@@ -1,4 +1,4 @@
-// Helpers over the generated wire types (src/gen, from dash-proto via ts-rs).
+// Helpers over the generated wire types (src/gen, from claudash-proto via ts-rs).
 // Nothing here defines a wire shape; it only narrows the generated ones.
 import type { Query } from "../gen/Query";
 import type { Reply } from "../gen/Reply";
@@ -21,7 +21,7 @@ export type UpdateOf<K extends Update["update"]> = Extract<
 >;
 
 /**
- * Which reply each command answers with (dash-proto api.rs doc comments).
+ * Which reply each command answers with (claudash-proto api.rs doc comments).
  * Exhaustive: a new command is a type error here until it's listed.
  */
 export const COMMAND_REPLY = {
@@ -48,12 +48,12 @@ export type CommandReplyKind<C extends Command> =
   (typeof COMMAND_REPLY)[C["cmd"]];
 export type ReplyForCommand<C extends Command> = ReplyOf<CommandReplyKind<C>>;
 
-export class DashError extends Error {
+export class ClaudashError extends Error {
   readonly code: ApiError["code"] | "network" | "disconnected" | "protocol";
-  constructor(code: DashError["code"], message: string) {
+  constructor(code: ClaudashError["code"], message: string) {
     super(message);
     this.code = code;
-    this.name = "DashError";
+    this.name = "ClaudashError";
   }
 }
 
@@ -65,10 +65,10 @@ export function commandRequest(command: Command): Request {
   return { command };
 }
 
-/** Unwrap a `Response`, throwing a `DashError` for `{error}`. */
+/** Unwrap a `Response`, throwing a `ClaudashError` for `{error}`. */
 export function unwrap(resp: Response): Reply {
   if ("ok" in resp) return resp.ok;
-  throw new DashError(resp.error.code, resp.error.message);
+  throw new ClaudashError(resp.error.code, resp.error.message);
 }
 
 /** Unwrap and check the reply's variant. */
@@ -78,7 +78,7 @@ export function expectReply<K extends ReplyKind>(
 ): ReplyOf<K> {
   const r = unwrap(resp);
   if (r.reply !== kind)
-    throw new DashError(
+    throw new ClaudashError(
       "protocol",
       `expected reply "${kind}", got "${r.reply}"`,
     );

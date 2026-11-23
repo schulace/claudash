@@ -1,0 +1,18 @@
+[package]
+name = "claudash"
+description = "claudash: dashboard server and relay in one binary"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "claudash"
+path = "src/main.rs"
+
+[dependencies]
+claudash-server.workspace = true
+claudash-relay.workspace = true
+tokio.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing-subscriber.workspace = true

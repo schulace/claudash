@@ -84,7 +84,7 @@ function Nav() {
     <header className="sticky top-0 z-10 border-b border-surface0 bg-mantle/95 backdrop-blur">
       <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2">
         <NavLink to="/" className="mr-2 font-bold text-text no-underline">
-          dash
+          claudash
         </NavLink>
         <nav className="flex flex-wrap items-center gap-1">
           <NavLink to="/" end className={linkCls}>

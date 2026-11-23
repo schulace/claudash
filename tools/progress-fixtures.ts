@@ -1,13 +1,13 @@
-// Golden cases for the Rust port of the progress/ETA math (dash-mcp).
+// Golden cases for the Rust port of the progress/ETA math (claudash-mcp).
 //
 // Runs the browser's implementation (web/src/lib/progress.ts) on ~30 varied
 // inputs and writes inputs plus outputs to
-// crates/dash-mcp/tests/progress_cases.json. The Rust test
-// `crates/dash-mcp/tests/progress_golden.rs` checks its port against it, so
+// crates/claudash-mcp/tests/progress_cases.json. The Rust test
+// `crates/claudash-mcp/tests/progress_golden.rs` checks its port against it, so
 // the dashboard and agents agree on fractions and ETAs.
 //
 // Rerun after changing web/src/lib/progress.ts (deterministic: same output
-// every time), then `cargo test -p dash-mcp`:
+// every time), then `cargo test -p claudash-mcp`:
 //
 //   bun tools/progress-fixtures.ts
 //
@@ -255,6 +255,6 @@ const out = {
   suggest: suggestCases.map((c) => ({ name: c.name, input: c.names, expected: suggestProgress(c.names) })),
 };
 
-const path = `${import.meta.dir}/../crates/dash-mcp/tests/progress_cases.json`;
+const path = `${import.meta.dir}/../crates/claudash-mcp/tests/progress_cases.json`;
 await Bun.write(path, JSON.stringify(out, null, 1) + "\n");
 console.log(`wrote ${out.pipeline.length + out.estimate.length + out.suggest.length} cases to ${path}`);

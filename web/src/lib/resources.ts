@@ -1,4 +1,4 @@
-// Process metrics (design §7b, dash-proto `ingest::stats`): the run page's
+// Process metrics (design §7b, claudash-proto `ingest::stats`): the run page's
 // "Resources" panel and the overview's tiny readout. Pure; unit-tested.
 import type { MetricName } from "../gen/MetricName";
 import type { Value } from "../gen/Value";

@@ -1,4 +1,4 @@
-// WebSocket client for `GET /api/v1/ws`, framing per dash-proto ws.rs.
+// WebSocket client for `GET /api/v1/ws`, framing per claudash-proto ws.rs.
 //
 // - Waits for `hello`, then (re)sends every active watch.
 // - `call` → one `reply`; `watch` → `reply`, then `update`s; `cancel` → `ended`.
@@ -13,7 +13,7 @@ import type { Reply } from "../gen/Reply";
 import type { Request } from "../gen/Request";
 import type { Response } from "../gen/Response";
 import { applyUpdate } from "./reducers";
-import { DashError, queryKey } from "./types";
+import { ClaudashError, queryKey } from "./types";
 
 export const WS_PATH = "/api/v1/ws";
 export const PING_EVERY_MS = 20_000;
@@ -26,7 +26,7 @@ export type ConnState = "connecting" | "open" | "reconnecting" | "unauthorized";
 
 export interface WatchSnapshot {
   reply: Reply | undefined;
-  error: DashError | undefined;
+  error: ClaudashError | undefined;
   /** True until the first reply arrives (also after a resync / reconnect, while `reply` keeps the old data). */
   loading: boolean;
   /** Not currently live (disconnected); `reply` is the last one seen. */
@@ -46,7 +46,7 @@ interface WatchEntry {
 interface PendingCall {
   frame: ClientFrame & { op: "call" };
   resolve: (r: Response) => void;
-  reject: (e: DashError) => void;
+  reject: (e: ClaudashError) => void;
   timer: ReturnType<typeof setTimeout> | null;
   sent: boolean;
 }
@@ -196,7 +196,7 @@ export class WsClient {
     for (const [id, c] of this.calls) {
       if (c.timer) clearTimeout(c.timer);
       c.reject(
-        new DashError("disconnected", "connection lost before the reply"),
+        new ClaudashError("disconnected", "connection lost before the reply"),
       );
       this.calls.delete(id);
     }
@@ -268,7 +268,7 @@ export class WsClient {
           });
         else
           this.patch(w, {
-            error: new DashError(
+            error: new ClaudashError(
               f.response.error.code,
               f.response.error.message,
             ),
@@ -340,7 +340,7 @@ export class WsClient {
     this.calls.set(c.frame.id, c);
     c.timer = setTimeout(() => {
       this.calls.delete(c.frame.id);
-      c.reject(new DashError("timeout", "no reply within 30 s"));
+      c.reject(new ClaudashError("timeout", "no reply within 30 s"));
     }, CALL_TIMEOUT_MS);
     if (!this.send(c.frame)) {
       this.calls.delete(c.frame.id);

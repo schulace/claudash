@@ -60,7 +60,7 @@ class Producer {
     if (r.rejected.length) console.warn("mock ingest rejected", r.rejected);
   }
   state(now: number, state: ReportedState, reason?: string) {
-    // What `dash relay run` sends when the wrapped process exits.
+    // What `claudash relay run` sends when the wrapped process exits.
     const exit = reason ? /^exit (\d+)(?::\s*(.*))?$/.exec(reason) : null;
     if (exit) {
       const code = Number(exit[1]);
@@ -152,7 +152,7 @@ const TOOLS = ["Bash", "Read", "Edit", "Grep", "Write", "Glob"];
 const PERMISSIONS = [
   "Bash(cargo build --release)",
   "Bash(git push)",
-  "Edit(crates/dash-server/src/store.rs)",
+  "Edit(crates/claudash-server/src/store.rs)",
   "Bash(rm -rf target/debug)",
 ];
 
@@ -269,7 +269,7 @@ class Training implements Actor {
   readonly batches = 200;
   private rssPeak = 0;
   private startedAt = 0;
-  /** What `dash relay run` samples (ingest::stats): RSS grows, CPU varies, GPU busy. */
+  /** What `claudash relay run` samples (ingest::stats): RSS grows, CPU varies, GPU busy. */
   private stats(now: number): { [k: string]: number } {
     if (!this.startedAt) this.startedAt = now;
     const mins = (now - this.startedAt) / 60_000;
@@ -495,7 +495,7 @@ class Bench implements Actor {
       now,
       "cargo bench --bench detector",
       {
-        cmd: "dash relay lock gpu0 --exclusive -- cargo bench --bench detector",
+        cmd: "claudash relay lock gpu0 --exclusive -- cargo bench --bench detector",
       },
       "30s",
       "2m",
@@ -677,7 +677,7 @@ class Relay implements Actor {
     store: Store,
     private start: number,
   ) {
-    this.p = new Producer(store, "dash-relay/desktop", null);
+    this.p = new Producer(store, "claudash-relay/desktop", null);
   }
   step(now: number) {
     if (now < this.start || now < this.next) return;
@@ -787,8 +787,8 @@ export function startScenario(
   const agentB = new Agent(
     store,
     "claude-code/5ab9d7c1",
-    "dash: docs pass",
-    "~/prog/dash",
+    "claudash: docs pass",
+    "~/prog/claudash",
     t0 - 49 * min,
     [
       { state: "running", secs: 40 * 60 },
@@ -800,7 +800,7 @@ export function startScenario(
     {
       // Claude desktop app, Remote Control off: no link, only the title to look for.
       claude_surface: "claude-desktop",
-      claude_title: "Docs pass for dash",
+      claude_title: "Docs pass for claudash",
     },
   );
   // A terminal session: only the resume command.
@@ -848,7 +848,7 @@ export function startScenario(
 function projectAttrs(cwd: string): { [k: string]: JsonValue } {
   const remotes: { [dir: string]: string } = {
     "~/prog/adfucker": "github.com/schulace/adfucker",
-    "~/prog/dash": "github.com/schulace/dash",
+    "~/prog/claudash": "github.com/schulace/claudash",
   };
   const root = cwd.replace(/^~/, "C:/Users/schulace");
   const id = remotes[cwd] ?? cwd;

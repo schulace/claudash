@@ -91,8 +91,8 @@ test("archived events read nicely", () => {
 
 test("the delete confirmation shows the run count and that it can't be undone", () => {
   const t = deleteProjectPrompt({
-    name: "dash",
-    id: "github.com/you/dash",
+    name: "claudash",
+    id: "github.com/you/claudash",
     runs: 12,
   });
   expect(t).toContain("12 runs");

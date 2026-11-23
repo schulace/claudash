@@ -1,14 +1,14 @@
-# dash — design
+# claudash — design
 
 A self-hosted dashboard for coding agents and the programs they spawn. Agents
 and processes push small messages (stats, state changes, logs) through a
-relay. dash stores them, graphs every metric over time, tracks each run's
+relay. claudash stores them, graphs every metric over time, tracks each run's
 state and its owner, hands out locks on shared resources such as the GPU,
 and alerts a human when something needs attention: an agent waiting for
 input or done with its turn, a run that went silent, a loss that turned NaN.
 
 Status: draft v0.3, 2026-11-23.
-**Wire types: `crates/dash-proto` is the source of truth.** This document
+**Wire types: `crates/claudash-proto` is the source of truth.** This document
 summarizes them and must follow the code.
 
 ---
@@ -70,7 +70,7 @@ so no cardinality blow-up.
 
 ## 3. Ingest messages
 
-Types: [`dash-proto/src/ingest.rs`](../crates/dash-proto/src/ingest.rs).
+Types: [`claudash-proto/src/ingest.rs`](../crates/claudash-proto/src/ingest.rs).
 Encoding is JSON. RON was considered for its types, but it has no date or
 duration type either and almost nothing outside Rust can write it.
 
@@ -134,13 +134,13 @@ can make any field the level (`FieldUse::Level`).
 Every message carries `owner`. **The relay decides it once, when it starts**
 and stamps it on everything it sends. In priority order:
 1. `--owner source/run`;
-2. the `DASH_OWNER` environment variable, inherited;
+2. the `CLAUDASH_OWNER` environment variable, inherited;
 3. `owner` in the relay config, or for a watched path, in that path's config;
 4. otherwise none.
 
-`dash relay run` exports `DASH_OWNER=<its own run>` to the process it wraps,
+`claudash relay run` exports `CLAUDASH_OWNER=<its own run>` to the process it wraps,
 so chains nest: agent → script → subprocess. For Claude Code, the
-`SessionStart` hook appends `export DASH_OWNER=claude-code/<session_id>` to
+`SessionStart` hook appends `export CLAUDASH_OWNER=claude-code/<session_id>` to
 `$CLAUDE_ENV_FILE`, which should reach every Bash command the agent runs
 (to verify, §15).
 
@@ -167,8 +167,8 @@ sends batches in order. The server keeps a high-water mark per
 
 ## 4. API: one request type, two transports
 
-Types: [`dash-proto/src/api.rs`](../crates/dash-proto/src/api.rs) and
-[`ws.rs`](../crates/dash-proto/src/ws.rs).
+Types: [`claudash-proto/src/api.rs`](../crates/claudash-proto/src/api.rs) and
+[`ws.rs`](../crates/claudash-proto/src/ws.rs).
 
 ```rust
 enum Request { Query(Query), Command(Command) }
@@ -200,7 +200,7 @@ between. The transports have no data logic:
 ← {"type":"update","id":1,"update":{"update":"run", …}}
 ```
 
-- **TypeScript types are generated from `dash-proto` with ts-rs** (M1), so
+- **TypeScript types are generated from `claudash-proto` with ts-rs** (M1), so
   the React app uses exactly the same shapes, with no handwritten client
   types.
 - Slow WebSocket clients: each connection has a bounded queue. When it
@@ -223,7 +223,7 @@ built into GraphQL. jsonrpsee was the runner-up.
 
 ### 5.1 Ingest rules (server-side, new data only)
 
-Types: [`dash-proto/src/rules.rs`](../crates/dash-proto/src/rules.rs) (`IngestRules`).
+Types: [`claudash-proto/src/rules.rs`](../crates/claudash-proto/src/rules.rs) (`IngestRules`).
 One document per source maps field names to a use:
 
 | use | effect |
@@ -274,21 +274,21 @@ time. Accepted for v1.
 
 ## 6. Relay
 
-`dash relay …`. Producers write a line; the relay handles parsing, level,
+`claudash relay …`. Producers write a line; the relay handles parsing, level,
 owner, batching, retries and the on-disk queue.
 
 ### 6.1 Modes
 
 | Command | What it does |
 |---|---|
-| `dash relay daemon` | One per machine (own lock). Watches configured paths, listens on UDP `127.0.0.1:7701` and HTTP `127.0.0.1:7702`, drains queued hook messages, sends everything to the server. |
-| `dash relay run [--source S] [--run R] [--owner O] [--expect 30s] -- <cmd…>` | Wraps a process: sends `run` (command line, cwd, host, git commit if present), `state: running`, heartbeats with `alive`; on exit `done` or `error` with the exit code and the last ~50 lines of stderr. Reads stdout and stderr through loose parsing (§6.5) while passing them through to the terminal unchanged. Exports `DASH_OWNER=<this run>` and `DASH_RELAY` to the child. Works with or without a daemon. |
-| `dash relay watch <path…>` | Watch files in the foreground, without a daemon. |
-| `dash relay send [--run S/R] key=value… [words…]` | One record from a shell, in logfmt: `dash relay send step=10 loss=0.3 msg="saved ckpt"`. Bare words become the message. Picks up `DASH_OWNER`, and `DASH_RUN` as the default run. |
-| `dash relay lock <resource> [--exclusive] [--timeout 30m] [--fail-open] -- <cmd…>` | Acquire a lease, run the command, release (§8). |
-| `dash relay acquire` / `release` | The same, as separate steps, for agents. |
-| `dash relay hook <EventName>` | Claude Code hook entry point (§6.4). Returns in under 50 ms and never fails the hook. |
-| `dash relay install-hooks [--project DIR \| --user]` | Adds the hook entries to `settings.json`, showing a diff first. |
+| `claudash relay daemon` | One per machine (own lock). Watches configured paths, listens on UDP `127.0.0.1:7701` and HTTP `127.0.0.1:7702`, drains queued hook messages, sends everything to the server. |
+| `claudash relay run [--source S] [--run R] [--owner O] [--expect 30s] -- <cmd…>` | Wraps a process: sends `run` (command line, cwd, host, git commit if present), `state: running`, heartbeats with `alive`; on exit `done` or `error` with the exit code and the last ~50 lines of stderr. Reads stdout and stderr through loose parsing (§6.5) while passing them through to the terminal unchanged. Exports `CLAUDASH_OWNER=<this run>` and `CLAUDASH_RELAY` to the child. Works with or without a daemon. |
+| `claudash relay watch <path…>` | Watch files in the foreground, without a daemon. |
+| `claudash relay send [--run S/R] key=value… [words…]` | One record from a shell, in logfmt: `claudash relay send step=10 loss=0.3 msg="saved ckpt"`. Bare words become the message. Picks up `CLAUDASH_OWNER`, and `CLAUDASH_RUN` as the default run. |
+| `claudash relay lock <resource> [--exclusive] [--timeout 30m] [--fail-open] -- <cmd…>` | Acquire a lease, run the command, release (§8). |
+| `claudash relay acquire` / `release` | The same, as separate steps, for agents. |
+| `claudash relay hook <EventName>` | Claude Code hook entry point (§6.4). Returns in under 50 ms and never fails the hook. |
+| `claudash relay install-hooks [--project DIR \| --user]` | Adds the hook entries to `settings.json`, showing a diff first. |
 
 ### 6.2 File watching
 
@@ -306,13 +306,13 @@ jitter up to 30 s. A segment is deleted when the server has accepted all of
 it. The queue size is capped (default 512 MB); when full, the oldest
 `record`/`metric` segments are dropped first and state messages are kept.
 Drops are reported later. The relay reports its own stats as the run
-`dash-relay/<host>`.
+`claudash-relay/<host>`.
 
 ### 6.4 Claude Code hooks
 
 | Hook event | Messages |
 |---|---|
-| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: cwd, model, transcript path), `state: running`; writes `DASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `DASH_OWNER` if Claude Code was started under another run. |
+| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: cwd, model, transcript path), `state: running`; writes `CLAUDASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `CLAUDASH_OWNER` if Claude Code was started under another run. |
 | `UserPromptSubmit` | `state: running` |
 | `PreToolUse` / `PostToolUse` | `event` `tool_use` (tool name, a short input summary, duration); a record with `tools.calls`; `state: running` |
 | **Task list updates** (`PostToolUse` for the todo or task tool) | record with `todo.total`, `todo.done`, `todo.in_progress`, and `todo.current` (the active item's text → attr). The default `claude-code` view turns this into a progress bar: "step 3 of 7: Write the migration" (§7) |
@@ -372,12 +372,12 @@ regex = 'Epoch (?P<epoch>\d+)/(?P<epoch_total>\d+)'
   number, and the dashboard decides what it means (§5).
 - Errors (lines that can't be parsed, lines over 1 MiB) are counted per
   input and reported, with up to 3 sample lines per minute, as `warn` events
-  on `dash-relay/<host>`. A bad line never stops the input.
+  on `claudash-relay/<host>`. A bad line never stops the input.
 
 Writing from bash:
 ```bash
-echo "step=$i loss=$loss phase=warmup"           # stdout under `dash relay run`, or a watched file
-dash relay send epoch=$e epoch_total=30          # or one record at a time
+echo "step=$i loss=$loss phase=warmup"           # stdout under `claudash relay run`, or a watched file
+claudash relay send epoch=$e epoch_total=30          # or one record at a time
 ```
 
 ---
@@ -416,9 +416,9 @@ Alerting on progress uses ordinary series rules (`flat_for` on `epoch`).
 The user unblocks work in the order *they* care about, so the dashboard
 can be narrowed and sorted by project and by owner.
 
-**Project identity** ([`dash-proto/src/project.rs`](../crates/dash-proto/src/project.rs)):
+**Project identity** ([`claudash-proto/src/project.rs`](../crates/claudash-proto/src/project.rs)):
 the checkout's git remote `origin`, normalized
-(`git@github.com:You/Dash.git` → `github.com/you/dash`), so the same repo in
+(`git@github.com:You/Claudash.git` → `github.com/you/claudash`), so the same repo in
 WSL, on Windows and on another machine is one project. Without a remote it's
 the normalized root directory (`/mnt/c/...` ≡ `C:\...` → `c:/...`). Display
 name = the repo name.
@@ -439,7 +439,7 @@ name = the repo name.
   `active` and `needs_you` counts, in display order, and is watched live.
 
 **Drill-down** in the UI, all reflected in the URL so views can be
-bookmarked (`/?project=github.com/you/dash&under=claude-code/8c1e…`):
+bookmarked (`/?project=github.com/you/claudash&under=claude-code/8c1e…`):
 - project chips across the top of the overview with "needs you" counts;
   selecting one filters everything (`RunFilter.project`);
 - **focus** on any run: only its subtree (`RunFilter.descendants_of`), with
@@ -497,7 +497,7 @@ unit "cores" by default.
 
 ## 8. Resources and locks
 
-Agents and scripts ask dash for **leases** on named resources, so that, for
+Agents and scripts ask claudash for **leases** on named resources, so that, for
 example, a benchmark gets the GPU to itself.
 
 - **Resources** (`gpu0`, `bench`, `disk-heavy`) are declared in config with a
@@ -520,9 +520,9 @@ example, a benchmark gets the GPU to itself.
   error), so the caller has its id and can cancel it with `Release`. Over
   WebSocket, the client watches `Query::Lease` and is pushed the grant.
   `Renew`, `Release`, and `Query::Resources` for the UI.
-- **Relay:** `dash relay lock gpu0 --exclusive --timeout 30m -- cargo bench`
+- **Relay:** `claudash relay lock gpu0 --exclusive --timeout 30m -- cargo bench`
   acquires (holder = this run), renews while the command runs, and releases
-  on exit. If dash can't be reached it fails with a clear error, unless
+  on exit. If claudash can't be reached it fails with a clear error, unless
   `--fail-open` is given.
 - **Durable:** leases and queues are stored, so a server restart doesn't
   drop them. On restart, expiry clocks continue from the stored times.
@@ -678,21 +678,21 @@ memory (state machine, timers), so the overview never waits on disk.
 - **Retention:** raw points 30 days, 10 s buckets 30 days, 1 min buckets
   180 days, 1 h buckets and events kept, runs kept until deleted. A
   background task deletes in small batches, gently on disk.
-- **Backup:** `dash backup <dest>` uses `VACUUM INTO` (SQLite; `pg_dump` for
+- **Backup:** `claudash backup <dest>` uses `VACUUM INTO` (SQLite; `pg_dump` for
   Postgres).
 
 ---
 
 ## 12. Single instance, config, auth
 
-- **Single instance:** `dash serve` takes an exclusive OS lock (`fs4`) on
-  `<data_dir>/dash.lock` and writes `{pid, port, started, version,
+- **Single instance:** `claudash serve` takes an exclusive OS lock (`fs4`) on
+  `<data_dir>/claudash.lock` and writes `{pid, port, started, version,
   instance_id}` into it. If the lock is held, it exits with
-  `dash is already running on this data dir (pid 1234, port 7700, since …)`.
-  Before binding the port it checks `/api/health` there, to catch a dash
+  `claudash is already running on this data dir (pid 1234, port 7700, since …)`.
+  Before binding the port it checks `/api/health` there, to catch a claudash
   using a different data directory on the same port. The relay daemon does
   the same with `relay.lock`.
-- **Config:** `dash.toml` plus `DASH_<SECTION>__<KEY>` environment
+- **Config:** `claudash.toml` plus `CLAUDASH_<SECTION>__<KEY>` environment
   variables (figment). Secrets as `env:` or `file:`.
 - **Auth:** ingest tokens (can be limited to source globs) and a UI token
   that a login page swaps for an HttpOnly cookie. With `auth.disabled =
@@ -741,15 +741,15 @@ usable for streaming ingest) and receives commands for runs it sends for
 
 ## 14a. MCP server (for agents)
 
-Agents ask dash directly ("pull up the dashboard for this project", "what
+Agents ask claudash directly ("pull up the dashboard for this project", "what
 needs input?", "how far along is training?") through MCP. **One tool call
 answers one question**: tools return a short readable answer plus
 structured content, not raw data.
 
-- **Transport:** MCP Streamable HTTP at `/mcp` on the dash server. To add
-  it: `claude mcp add --transport http dash http://<host>:7700/mcp --header
+- **Transport:** MCP Streamable HTTP at `/mcp` on the claudash server. To add
+  it: `claude mcp add --transport http claudash http://<host>:7700/mcp --header
   "Authorization: Bearer <agent token>"`.
-- **Code:** the `dash-mcp` crate. Its `router()` is mounted by dash-server.
+- **Code:** the `claudash-mcp` crate. Its `router()` is mounted by claudash-server.
   Tools go through the same `Request` dispatcher as `/rpc` (behind a small
   `ApiHandle` trait), so there is no second data path.
 - **Auth:** a new **agent token** (generated into `tokens.toml` as
@@ -761,10 +761,10 @@ structured content, not raw data.
   prefix, paths normalized with `project::id_from_path`). An explicit
   `project` (id or name) also works. Tool descriptions tell agents to
   always pass `cwd`.
-- **Progress and ETA** are computed in Rust in dash-mcp: a port of
+- **Progress and ETA** are computed in Rust in claudash-mcp: a port of
   `web/src/lib/progress.ts`, including the view rules and suggested
   defaults. Both are checked against shared golden cases
-  (`tools/progress-fixtures.ts` writes `crates/dash-mcp/tests/progress_cases.json`
+  (`tools/progress-fixtures.ts` writes `crates/claudash-mcp/tests/progress_cases.json`
   from the TS implementation), so the dashboard and agents agree.
 - **Links** use `public_url` from config, else the request's `Host`.
 
@@ -798,20 +798,20 @@ lease ttl 5 min by default, renewed every ttl/3.
 ## 16. Code layout and build
 
 ```
-dash/
+claudash/
   Cargo.toml                 # workspace
   crates/
-    dash-proto/              # SOURCE OF TRUTH: ingest.rs, api.rs, ws.rs, rules.rs, names.rs, time.rs
-    dash/                    # the binary (clap)
+    claudash-proto/              # SOURCE OF TRUTH: ingest.rs, api.rs, ws.rs, rules.rs, names.rs, time.rs
+    claudash/                    # the binary (clap)
       src/serve/             # axum transports (rpc, ws, ingest), query/command handlers, run state,
                              # timer wheel, interpreter (ingest rules), alerts, locks, channels
       src/store/             # Store trait, Dialect trait, SQLite implementation, buckets, retention
       src/relay/             # daemon, run, watch, send, lock, hook, parsers, spool, cursors, shipper
       src/otlp/              # (M5)
-  web/                       # React app; src/gen/ = TS types generated from dash-proto (ts-rs)
+  web/                       # React app; src/gen/ = TS types generated from claudash-proto (ts-rs)
   docs/
   Dockerfile
-  docker-compose.yml         # dash + optional ntfy
+  docker-compose.yml         # claudash + optional ntfy
   decisions.md
 ```
 
@@ -831,7 +831,7 @@ amd64 and arm64.
 
 | # | Scope | Done when |
 |---|---|---|
-| **M0** | Workspace, `dash serve` with the lock and health check, config and auth skeleton, placeholder UI built in, Dockerfile and compose, CI | `docker compose up` serves the page; a second `dash serve` refuses with a clear message |
+| **M0** | Workspace, `claudash serve` with the lock and health check, config and auth skeleton, placeholder UI built in, Dockerfile and compose, CI | `docker compose up` serves the page; a second `claudash serve` refuses with a clear message |
 | **M1** | Store (SQLite with the portable subset, all tables), ingest with default interpretation, run state (silent/lost), the request API over `/rpc` and `/ws` with watch, ts-rs types, UI overview and run page with live charts, views (x-axis, display, progress bars with ETA) | `curl` records in; a chart updates live; a numeric `time` field displayed as a time via a view; a progress bar with ETA; a killed producer goes `lost` |
 | **M2** | Relay: send, run, watch, daemon, parsers (logfmt, json, text, tqdm), level rules, owner propagation, spool, cursors, dedupe; Claude Code hooks (including the todo list) + install-hooks; field catalog, suggestions, ingest rules editable in the UI | A bash script writing logfmt and a Claude Code session both show up, the script nested under the session; the agent's task list is a progress bar; a server restart loses nothing |
 | **M3** | Locks: resources, leases, queue, fencing, expiry, `relay lock`; alerts: conditions, ntfy, webhook, browser, ack and mute | Two agents run `relay lock gpu0 --exclusive` and take turns; phone ping when an agent is waiting or done |

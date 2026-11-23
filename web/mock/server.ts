@@ -1,4 +1,4 @@
-// Mock dash server (Bun.serve) for UI development: `/api/v1/rpc`,
+// Mock claudash server (Bun.serve) for UI development: `/api/v1/rpc`,
 // `/api/v1/ws` (hello, call/watch/cancel, ping), `/api/v1/ingest` (NDJSON),
 // `/api/v1/login`, `/api/v1/session`, `/api/health`, with live fake data.
 //
@@ -20,7 +20,7 @@ import { newWatch, updateFor, type WatchState } from "./watch";
 const PORT = Number(process.env.MOCK_PORT ?? 7799);
 const TOKEN = process.env.MOCK_TOKEN ?? "";
 const CHAOS = process.env.MOCK_CHAOS === "1";
-const COOKIE = "dash_session";
+const COOKIE = "claudash_session";
 const MAX_BUFFERED = 1 << 20;
 
 const store = new Store();
@@ -108,7 +108,7 @@ const server = Bun.serve<Conn, never>({
     const path = url.pathname;
     if (path === "/api/health")
       return json({
-        app: "dash",
+        app: "claudash",
         version: "0.0.0-mock",
         instance_id: store.instanceId,
         data_dir: "(mock)",
@@ -220,5 +220,5 @@ const server = Bun.serve<Conn, never>({
 });
 
 console.log(
-  `dash mock on http://${server.hostname}:${server.port}${TOKEN ? " (token required)" : ""}${CHAOS ? " (chaos)" : ""}`,
+  `claudash mock on http://${server.hostname}:${server.port}${TOKEN ? " (token required)" : ""}${CHAOS ? " (chaos)" : ""}`,
 );

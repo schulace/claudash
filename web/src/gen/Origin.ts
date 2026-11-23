@@ -9,6 +9,6 @@ export type Origin = {
  */
 relay: string, host: string, pid?: number | null, 
 /**
- * `dash` version of the sender.
+ * `claudash` version of the sender.
  */
 version?: string | null, };

@@ -318,6 +318,105 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
+name = "claudash"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "claudash-relay",
+ "claudash-server",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "claudash-mcp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "claudash-proto",
+ "jiff",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "claudash-proto"
+version = "0.1.0"
+dependencies = [
+ "humantime",
+ "jiff",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ts-rs",
+]
+
+[[package]]
+name = "claudash-relay"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "claudash-proto",
+ "dirs",
+ "fastrand",
+ "gethostname",
+ "glob",
+ "humantime",
+ "jiff",
+ "notify",
+ "nvml-wrapper",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "similar",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "claudash-server"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "clap",
+ "claudash-mcp",
+ "claudash-proto",
+ "figment",
+ "fs4",
+ "futures-util",
+ "getrandom 0.3.4",
+ "humantime",
+ "jiff",
+ "mime_guess",
+ "reqwest",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite",
+ "toml 0.9.12+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -469,105 +568,6 @@ dependencies = [
  "darling_core 0.24.1",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "dash"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "dash-relay",
- "dash-server",
- "tokio",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "dash-mcp"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "axum",
- "dash-proto",
- "jiff",
- "reqwest",
- "rmcp",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "dash-proto"
-version = "0.1.0"
-dependencies = [
- "humantime",
- "jiff",
- "regex",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "ts-rs",
-]
-
-[[package]]
-name = "dash-relay"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "axum",
- "clap",
- "dash-proto",
- "dirs",
- "fastrand",
- "gethostname",
- "glob",
- "humantime",
- "jiff",
- "notify",
- "nvml-wrapper",
- "regex",
- "reqwest",
- "serde",
- "serde_json",
- "similar",
- "sysinfo",
- "tempfile",
- "tokio",
- "toml 0.9.12+spec-1.1.0",
- "tracing",
-]
-
-[[package]]
-name = "dash-server"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "axum",
- "clap",
- "dash-mcp",
- "dash-proto",
- "figment",
- "fs4",
- "futures-util",
- "getrandom 0.3.4",
- "humantime",
- "jiff",
- "mime_guess",
- "reqwest",
- "rust-embed",
- "serde",
- "serde_json",
- "sqlx",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-tungstenite",
- "toml 0.9.12+spec-1.1.0",
- "tracing",
 ]
 
 [[package]]

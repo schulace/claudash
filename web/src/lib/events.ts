@@ -1,5 +1,5 @@
 // Readable text for the events the server and relay record themselves
-// (dash-proto `api::events`). Other names fall back to msg + attrs.
+// (claudash-proto `api::events`). Other names fall back to msg + attrs.
 import type { EventView } from "../gen/EventView";
 import type { JsonValue } from "../gen/serde_json/JsonValue";
 import type { RunStatus } from "../gen/RunStatus";

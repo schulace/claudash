@@ -1,0 +1,977 @@
+//! Claude Code hooks (design §6.4). `claudash relay hook <EventName>` reads the
+//! hook JSON from stdin, maps it to messages for the run
+//! `claude-code/<session_id>`, and hands them to the daemon's queue or
+//! straight to the server. It never fails the hook: every error is logged
+//! to `<state>/hook-errors.log` and the exit code is 0. It prints nothing
+//! on stdout (SessionStart stdout would become Claude's context).
+//!
+//! Per-session state (tool call count, the task list) lives in
+//! `<state>/claude/<session_id>.json`, locked while a hook updates it.
+
+use crate::config::{Env, ProcessEnv};
+use crate::context::{self, Ctx, enqueue};
+use crate::ident;
+use crate::rawhttp;
+use crate::project::{self, Project};
+use claudash_proto::api::{Command, Reply, Request, Response, attrs as keys, events};
+use claudash_proto::ingest::{
+    Batch, Body, Event, Level, Message, Record, ReportedState, RunMeta, Scalar, StateChange, StreamKind,
+};
+use claudash_proto::{Attrs, FieldName, PROTOCOL_VERSION, RunRef};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const SOURCE: &str = "claude-code";
+/// Time allowed for a direct POST when no daemon is running.
+pub const DIRECT_BUDGET: Duration = Duration::from_millis(25);
+const MAX_STDIN: u64 = 32 << 20;
+/// After a failed direct POST, hooks queue without trying for this long.
+const DOWN_MEMO: Duration = Duration::from_secs(5);
+/// At most this many queued messages ride along with a direct POST.
+const MAX_DIRECT_BACKLOG: usize = 500;
+const SUMMARY_LEN: usize = 200;
+
+/// The hook events `install-hooks` registers.
+pub const EVENTS: &[&str] = &[
+    "SessionStart",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "SubagentStart",
+    "SubagentStop",
+    "TaskCreated",
+    "TaskCompleted",
+    "Elicitation",
+    "ElicitationResult",
+    "SessionEnd",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub subject: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_form: Option<String>,
+}
+
+/// What the hooks of one session remember between calls.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionState {
+    #[serde(default)]
+    pub tool_calls: u64,
+    /// The latest `TodoWrite` list.
+    #[serde(default)]
+    pub todos: Vec<Task>,
+    /// Tasks from `TaskCreate` / `TaskUpdate` / `TaskCreated` / `TaskCompleted`, by id.
+    #[serde(default)]
+    pub tasks: BTreeMap<String, Task>,
+    /// PreToolUse times (unix ms) by tool_use_id, for durations when
+    /// PostToolUse has no `duration_ms`.
+    #[serde(default)]
+    pub started: BTreeMap<String, u64>,
+    /// The last `cwd` sent, per run (project attrs follow it).
+    #[serde(default)]
+    pub last_cwd: BTreeMap<String, String>,
+    /// The session-link attrs last sent (`claude_url`, …).
+    #[serde(default)]
+    pub links: Attrs,
+}
+
+/// What a hook call produces.
+#[derive(Debug, Default)]
+pub struct HookOutput {
+    pub messages: Vec<Message>,
+    /// A line to append to `$CLAUDE_ENV_FILE`.
+    pub env_line: Option<String>,
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
+}
+
+fn truncate(s: &str, n: usize) -> String {
+    let one_line: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= n {
+        return one_line;
+    }
+    let mut t: String = one_line.chars().take(n).collect();
+    t.push('…');
+    t
+}
+
+/// A short, human-readable summary of a tool's input.
+pub fn input_summary(tool: &str, input: &Value) -> String {
+    let keys: &[&str] = match tool {
+        "Bash" | "PowerShell" | "Monitor" => &["command"],
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => &["file_path", "notebook_path"],
+        "Grep" | "Glob" => &["pattern"],
+        "WebFetch" => &["url"],
+        "WebSearch" => &["query"],
+        "Agent" | "Task" => &["description", "subagent_type"],
+        "TaskCreate" => &["subject"],
+        "TaskUpdate" => &["taskId", "status"],
+        _ => &[],
+    };
+    let mut parts: Vec<String> = keys.iter().filter_map(|k| s(input, k)).map(str::to_owned).collect();
+    if parts.is_empty()
+        && let Some(obj) = input.as_object()
+    {
+        parts.extend(obj.values().filter_map(Value::as_str).take(1).map(str::to_owned));
+    }
+    truncate(&parts.join(" "), SUMMARY_LEN)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+fn field(fields: &mut BTreeMap<FieldName, Scalar>, k: &str, v: Scalar) {
+    if let Ok(n) = FieldName::new(k) {
+        fields.insert(n, v);
+    }
+}
+
+fn task_from(v: &Value) -> Option<(Option<String>, Task)> {
+    let subject = s(v, "subject").or_else(|| s(v, "content")).or_else(|| s(v, "title"))?;
+    let id = match v.get("id").or_else(|| v.get("taskId")) {
+        Some(Value::String(s)) => Some(s.clone()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    };
+    let task = Task {
+        subject: subject.to_owned(),
+        status: s(v, "status").unwrap_or("pending").to_owned(),
+        active_form: s(v, "activeForm").map(str::to_owned),
+    };
+    Some((id, task))
+}
+
+/// The task id in a TaskCreate tool response (shape not documented: tries
+/// `task.id`, `id`, `taskId`, then "#12" / "Task 12" in text).
+fn created_id(resp: &Value) -> Option<String> {
+    for v in [resp.get("task").and_then(|t| t.get("id")), resp.get("id"), resp.get("taskId")].into_iter().flatten() {
+        match v {
+            Value::String(s) => return Some(s.clone()),
+            Value::Number(n) => return Some(n.to_string()),
+            _ => {}
+        }
+    }
+    let text = match resp {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    let re = regex::Regex::new(r"(?i)(?:#|task\s+#?)(\d+)").ok()?;
+    re.captures(&text).map(|c| c[1].to_owned())
+}
+
+impl SessionState {
+    fn upsert_task(&mut self, id: Option<String>, t: Task) {
+        let key = id.unwrap_or_else(|| format!("subject:{}", t.subject));
+        // The same task can arrive from TaskCreated (documented id) and the
+        // TaskCreate tool response (guessed id): match by subject.
+        if !self.tasks.contains_key(&key)
+            && let Some(dup) = self.tasks.iter().find(|(_, v)| v.subject == t.subject).map(|(k, _)| k.clone())
+        {
+            let old = self.tasks.remove(&dup).unwrap_or_default();
+            let merged = Task { active_form: t.active_form.or(old.active_form), ..t };
+            let key = if dup.starts_with("subject:") { key } else { dup };
+            self.tasks.insert(key, merged);
+            return;
+        }
+        let entry = self.tasks.entry(key).or_default();
+        entry.subject = t.subject;
+        entry.status = t.status;
+        if t.active_form.is_some() {
+            entry.active_form = t.active_form;
+        }
+    }
+
+    fn set_status(&mut self, id: &str, status: &str) {
+        if status == "deleted" {
+            self.tasks.remove(id);
+        } else if let Some(t) = self.tasks.get_mut(id) {
+            t.status = status.to_owned();
+        }
+    }
+
+    /// Applies a task or todo tool call. Returns whether the list changed.
+    fn apply_tool(&mut self, tool: &str, input: &Value, resp: &Value) -> bool {
+        match tool {
+            "TodoWrite" => {
+                let Some(items) = input.get("todos").and_then(Value::as_array) else { return false };
+                self.todos = items.iter().filter_map(task_from).map(|(_, t)| t).collect();
+                true
+            }
+            "TaskCreate" => {
+                let Some((_, t)) = task_from(input) else { return false };
+                self.upsert_task(created_id(resp), t);
+                true
+            }
+            "TaskUpdate" => {
+                let id = match input.get("taskId").or_else(|| input.get("id")) {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(Value::Number(n)) => n.to_string(),
+                    _ => return false,
+                };
+                if let Some(st) = s(input, "status") {
+                    self.set_status(&id, st);
+                }
+                if let Some(t) = self.tasks.get_mut(&id) {
+                    if let Some(subj) = s(input, "subject") {
+                        t.subject = subj.to_owned();
+                    }
+                    if let Some(af) = s(input, "activeForm") {
+                        t.active_form = Some(af.to_owned());
+                    }
+                }
+                true
+            }
+            "TaskList" => {
+                let list = resp.get("tasks").or(Some(resp)).and_then(Value::as_array);
+                let Some(list) = list else { return false };
+                let parsed: Vec<_> = list.iter().filter_map(task_from).collect();
+                if parsed.is_empty() || parsed.iter().any(|(id, _)| id.is_none()) {
+                    return false;
+                }
+                self.tasks = parsed.into_iter().map(|(id, t)| (id.unwrap_or_default(), t)).collect();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// `todo.total`, `todo.done`, `todo.in_progress`, `todo.current`.
+    pub fn todo_record(&self) -> Record {
+        let list: Vec<&Task> = if self.todos.is_empty() { self.tasks.values().collect() } else { self.todos.iter().collect() };
+        let done = list.iter().filter(|t| t.status == "completed").count();
+        let active: Vec<&&Task> = list.iter().filter(|t| t.status == "in_progress").collect();
+        let current = active.first().map(|t| t.active_form.clone().unwrap_or_else(|| t.subject.clone())).unwrap_or_default();
+        let mut fields = BTreeMap::new();
+        field(&mut fields, "todo.total", Scalar::Num(list.len() as f64));
+        field(&mut fields, "todo.done", Scalar::Num(done as f64));
+        field(&mut fields, "todo.in_progress", Scalar::Num(active.len() as f64));
+        field(&mut fields, "todo.current", Scalar::Str(current));
+        Record { stream: Some(StreamKind::Hook), msg: None, fields }
+    }
+}
+
+fn state(st: ReportedState, reason: Option<String>) -> Body {
+    Body::State(StateChange { state: st, reason })
+}
+
+/// `export CLAUDASH_OWNER=…` in a form both bash and Claude Code's PowerShell
+/// import accept (a plain assignment when the value is simple).
+pub fn env_export(name: &str, value: &str) -> String {
+    let simple = value.chars().all(|c| c.is_ascii_alphanumeric() || "._-/:@".contains(c));
+    if simple { format!("export {name}={value}") } else { format!("export {name}='{}'", value.replace('\'', "'\\''")) }
+}
+
+/// Maps one hook call to messages (pure, apart from `state`).
+pub fn map_hook(
+    event: &str,
+    p: &Value,
+    st: &mut SessionState,
+    env_owner: Option<RunRef>,
+    project_of: &mut dyn FnMut(&str) -> Option<Project>,
+) -> HookOutput {
+    let mut out = HookOutput::default();
+    let Some(session_id) = s(p, "session_id") else { return out };
+    let session = ident::run_ref(SOURCE, session_id);
+    let owner = env_owner.filter(|o| *o != session && !o.to_string().starts_with(&format!("{session}/")));
+    let agent = s(p, "agent_id");
+    let agent_run = agent.map(|a| ident::run_ref(SOURCE, &format!("{session_id}/{a}")));
+    // Messages about the session itself, and about the (sub)agent this hook ran in.
+    let to_session = |lvl: Level, body: Body| ident::message(session.clone(), owner.clone(), lvl, body);
+    let here = |lvl: Level, body: Body| match &agent_run {
+        Some(r) => ident::message(r.clone(), Some(session.clone()), lvl, body),
+        None => ident::message(session.clone(), owner.clone(), lvl, body),
+    };
+    // The project follows the cwd: sent on SessionStart and whenever it changes.
+    let here_run = agent_run.clone().unwrap_or_else(|| session.clone()).to_string();
+    let mut where_attrs = None;
+    if let Some(cwd) = s(p, "cwd")
+        && (event == "SessionStart" || st.last_cwd.get(&here_run).map(String::as_str) != Some(cwd))
+    {
+        st.last_cwd.insert(here_run, cwd.to_owned());
+        let mut a = project_of(cwd).map(|pr| pr.attrs()).unwrap_or_else(project::cleared_attrs);
+        a.insert(keys::CWD.into(), cwd.into());
+        where_attrs = Some(a);
+    }
+    let msgs = &mut out.messages;
+    if event != "SessionStart"
+        && let Some(attrs) = where_attrs.take()
+    {
+        msgs.push(here(Level::Info, Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None })));
+    }
+    match event {
+        "SessionStart" => {
+            let mut attrs = where_attrs.take().unwrap_or_default();
+            for k in ["cwd", "model", "transcript_path", "source", "permission_mode", "agent_type", "session_title"] {
+                if let Some(v) = s(p, k) {
+                    attrs.insert(k.into(), v.into());
+                }
+            }
+            let title = s(p, "session_title").map(str::to_owned);
+            msgs.push(to_session(Level::Info, Body::Run(RunMeta { title, attrs, expect: None, silent_after: None })));
+            msgs.push(to_session(Level::Info, state(ReportedState::Running, s(p, "source").map(|x| format!("session {x}")))));
+            out.env_line = Some(env_export("CLAUDASH_OWNER", &session.to_string()));
+        }
+        "UserPromptSubmit" | "ElicitationResult" => msgs.push(here(Level::Info, state(ReportedState::Running, None))),
+        "PreToolUse" => {
+            if let Some(id) = s(p, "tool_use_id") {
+                st.started.insert(id.to_owned(), now_ms());
+                // Don't let abandoned entries pile up.
+                while st.started.len() > 256 {
+                    let k = st.started.keys().next().cloned().unwrap_or_default();
+                    st.started.remove(&k);
+                }
+            }
+            msgs.push(here(Level::Info, state(ReportedState::Running, None)));
+        }
+        "PostToolUse" | "PostToolUseFailure" => {
+            let failed = event == "PostToolUseFailure";
+            let tool = s(p, "tool_name").unwrap_or("?");
+            let input = p.get("tool_input").cloned().unwrap_or(Value::Null);
+            let resp = p.get("tool_response").cloned().unwrap_or(Value::Null);
+            let summary = input_summary(tool, &input);
+            let started = s(p, "tool_use_id").and_then(|id| st.started.remove(id));
+            let duration_ms = p.get("duration_ms").and_then(Value::as_u64).or_else(|| started.map(|t| now_ms().saturating_sub(t)));
+            st.tool_calls += 1;
+            let mut attrs = Attrs::new();
+            attrs.insert("tool".into(), tool.into());
+            attrs.insert("input".into(), summary.clone().into());
+            if let Some(d) = duration_ms {
+                attrs.insert("duration_ms".into(), d.into());
+            }
+            if let Some(id) = s(p, "tool_use_id") {
+                attrs.insert("tool_use_id".into(), id.into());
+            }
+            if failed {
+                attrs.insert("failed".into(), true.into());
+                if let Some(e) = p.get("error").or(p.get("tool_response")) {
+                    let e = e.as_str().map(str::to_owned).unwrap_or_else(|| e.to_string());
+                    attrs.insert("error".into(), truncate(&e, SUMMARY_LEN).into());
+                }
+            }
+            let msg = if summary.is_empty() { tool.to_owned() } else { format!("{tool}: {summary}") };
+            let level = if failed { Level::Warn } else { Level::Debug };
+            msgs.push(here(level, Body::Event(Event { name: Some(events::TOOL_USE.into()), msg: Some(msg), attrs })));
+            let mut fields = BTreeMap::new();
+            field(&mut fields, "tools.calls", Scalar::Num(st.tool_calls as f64));
+            msgs.push(here(Level::Debug, Body::Record(Record { stream: Some(StreamKind::Hook), msg: None, fields })));
+            if !failed && st.apply_tool(tool, &input, &resp) {
+                msgs.push(to_session(Level::Info, Body::Record(st.todo_record())));
+            }
+            msgs.push(here(Level::Info, state(ReportedState::Running, None)));
+        }
+        "TaskCreated" => {
+            if let (Some(id), Some(subject)) = (s(p, "task_id"), s(p, "task_subject")) {
+                st.upsert_task(Some(id.to_owned()), Task { subject: subject.to_owned(), status: "pending".into(), active_form: None });
+                msgs.push(to_session(Level::Info, Body::Record(st.todo_record())));
+            }
+        }
+        "TaskCompleted" => {
+            if let Some(id) = s(p, "task_id") {
+                if !st.tasks.contains_key(id)
+                    && let Some(subject) = s(p, "task_subject")
+                {
+                    st.upsert_task(Some(id.to_owned()), Task { subject: subject.to_owned(), status: "pending".into(), active_form: None });
+                }
+                st.set_status(id, "completed");
+                msgs.push(to_session(Level::Info, Body::Record(st.todo_record())));
+            }
+        }
+        "PermissionRequest" => {
+            let tool = s(p, "tool_name").unwrap_or("?");
+            let summary = p.get("tool_input").map(|i| input_summary(tool, i)).unwrap_or_default();
+            let reason = format!("Permission: {tool}({summary})");
+            msgs.push(here(Level::Warn, state(ReportedState::NeedsInput, Some(reason))));
+        }
+        "Elicitation" => {
+            let reason = s(p, "message").map(str::to_owned).unwrap_or_else(|| "an MCP server asks for input".into());
+            msgs.push(here(Level::Warn, state(ReportedState::NeedsInput, Some(reason))));
+        }
+        "Notification" => {
+            let message = s(p, "message").unwrap_or("").to_owned();
+            let kind = s(p, "notification_type").map(str::to_owned).unwrap_or_else(|| {
+                // Older versions have no notification_type; guess from the text.
+                let m = message.to_ascii_lowercase();
+                if m.contains("permission") {
+                    "permission_prompt".into()
+                } else if m.contains("waiting for your input") {
+                    "idle_prompt".into()
+                } else {
+                    "other".into()
+                }
+            });
+            let reason = (!message.is_empty()).then(|| message.clone());
+            match kind.as_str() {
+                "permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input" => {
+                    msgs.push(to_session(Level::Warn, state(ReportedState::NeedsInput, reason)))
+                }
+                "idle_prompt" => msgs.push(to_session(Level::Info, state(ReportedState::Idle, reason))),
+                _ => {
+                    let mut attrs = Attrs::new();
+                    attrs.insert("notification_type".into(), kind.into());
+                    if let Some(t) = s(p, "title") {
+                        attrs.insert("title".into(), t.into());
+                    }
+                    msgs.push(to_session(Level::Info, Body::Event(Event { name: Some("notification".into()), msg: reason, attrs })));
+                }
+            }
+        }
+        "Stop" => msgs.push(to_session(Level::Info, state(ReportedState::Idle, None))),
+        "StopFailure" => {
+            let reason = s(p, "error").or_else(|| s(p, "reason")).or_else(|| s(p, "message")).unwrap_or("the turn ended with an error");
+            msgs.push(to_session(Level::Error, state(ReportedState::Error, Some(reason.to_owned()))));
+        }
+        "SubagentStart" => {
+            if let Some(r) = &agent_run {
+                let mut attrs = Attrs::new();
+                if let Some(t) = s(p, "agent_type") {
+                    attrs.insert("agent_type".into(), t.into());
+                }
+                let title = s(p, "agent_type").map(|t| format!("subagent {t}"));
+                let m = |lvl, body| ident::message(r.clone(), Some(session.clone()), lvl, body);
+                msgs.push(m(Level::Info, Body::Run(RunMeta { title, attrs, expect: None, silent_after: None })));
+                msgs.push(m(Level::Info, state(ReportedState::Running, None)));
+            }
+        }
+        "SubagentStop" => {
+            if let Some(r) = &agent_run {
+                let mut attrs = Attrs::new();
+                if let Some(t) = s(p, "agent_transcript_path") {
+                    attrs.insert("agent_transcript_path".into(), t.into());
+                    msgs.push(ident::message(
+                        r.clone(),
+                        Some(session.clone()),
+                        Level::Info,
+                        Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None }),
+                    ));
+                }
+                msgs.push(ident::message(r.clone(), Some(session.clone()), Level::Info, state(ReportedState::Done, None)));
+            }
+        }
+        "SessionEnd" => msgs.push(to_session(Level::Info, state(ReportedState::Done, s(p, "reason").map(str::to_owned)))),
+        _ => {}
+    }
+    out
+}
+
+/// The only environment variables a hook reads for session links. The
+/// environment also holds the user's email, account ids and tokens:
+/// nothing outside this list is ever read for sending.
+pub const LINK_ENV_VARS: [&str; 4] =
+    ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"];
+
+/// What the allowlisted variables say about where the session runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinkEnv {
+    /// `CLAUDE_CODE_REMOTE=true`: a cloud session.
+    pub remote: bool,
+    /// `CLAUDE_CODE_REMOTE_SESSION_ID` (cloud, `cse_…`).
+    pub remote_session: Option<String>,
+    /// `CLAUDE_CODE_BRIDGE_SESSION_ID` (Remote Control, while connected).
+    pub bridge_session: Option<String>,
+    /// `CLAUDE_CODE_ENTRYPOINT` (undocumented): `cli`, `claude-desktop`, …
+    pub entrypoint: Option<String>,
+}
+
+impl LinkEnv {
+    pub fn from_env(env: &dyn Env) -> Self {
+        let [remote, remote_session, bridge_session, entrypoint] = LINK_ENV_VARS.map(|k| env.var(k));
+        Self {
+            remote: remote.is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+            remote_session,
+            bridge_session,
+            entrypoint,
+        }
+    }
+
+    /// `https://claude.ai/code/session_…`, if the session can be opened there.
+    pub fn url(&self) -> Option<String> {
+        let id = match (&self.remote_session, &self.bridge_session) {
+            (Some(r), _) => match r.strip_prefix("cse_") {
+                Some(rest) => format!("session_{rest}"),
+                None => r.clone(),
+            },
+            (None, Some(b)) => b.clone(),
+            (None, None) => return None,
+        };
+        let safe = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        safe.then(|| format!("https://claude.ai/code/{id}"))
+    }
+
+    pub fn surface(&self) -> Option<String> {
+        if self.remote || self.remote_session.is_some() {
+            Some("cloud".into())
+        } else if self.bridge_session.is_some() {
+            Some("remote_control".into())
+        } else {
+            self.entrypoint.clone()
+        }
+    }
+}
+
+/// `run` meta for the session when its link attrs (`claude_url`,
+/// `claude_surface`, `claude_title`, `claude_resume`) changed since the
+/// last hook. `claude_url` goes `null` when Remote Control disconnects.
+pub fn link_update(p: &Value, st: &mut SessionState, link: &LinkEnv, env_owner: Option<RunRef>) -> Option<Message> {
+    let session_id = s(p, "session_id")?;
+    let session = ident::run_ref(SOURCE, session_id);
+    let owner = env_owner.filter(|o| *o != session && !o.to_string().starts_with(&format!("{session}/")));
+    let mut want = Attrs::new();
+    want.insert(keys::CLAUDE_URL.into(), link.url().map_or(Value::Null, Value::from));
+    if let Some(sfc) = link.surface() {
+        want.insert(keys::CLAUDE_SURFACE.into(), sfc.into());
+    }
+    if let Some(t) = s(p, "session_title") {
+        want.insert(keys::CLAUDE_TITLE.into(), t.into());
+    }
+    want.insert(keys::CLAUDE_RESUME.into(), format!("claude --resume {session_id}").into());
+    let mut changed = Attrs::new();
+    for (k, v) in want {
+        // Never sent counts as null, so a missing url isn't sent as null first.
+        let last = st.links.get(&k).cloned().unwrap_or(Value::Null);
+        if last != v {
+            st.links.insert(k.clone(), v.clone());
+            changed.insert(k, v);
+        }
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    Some(ident::message(session, owner, Level::Info, Body::Run(RunMeta { title: None, attrs: changed, expect: None, silent_after: None })))
+}
+
+fn state_path(state_dir: &Path, session: &str) -> PathBuf {
+    let safe: String = session.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+    state_dir.join("claude").join(format!("{safe}.json"))
+}
+
+/// Runs `f` on the session's state with the state file locked.
+fn with_session_state<T>(state_dir: &Path, session: &str, f: impl FnOnce(&mut SessionState) -> T) -> anyhow::Result<T> {
+    let path = state_path(state_dir, session);
+    fs::create_dir_all(path.parent().expect("parent"))?;
+    let lock = OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock"))?;
+    lock.lock()?;
+    let mut st: SessionState = fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let before = st.clone();
+    let r = f(&mut st);
+    if st != before {
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec(&st)?)?;
+        fs::rename(&tmp, &path)?;
+    }
+    drop(lock);
+    Ok(r)
+}
+
+fn append_env_line(env_file: &Path, line: &str) -> std::io::Result<()> {
+    let existing = fs::read_to_string(env_file).unwrap_or_default();
+    if existing.lines().any(|l| l.trim() == line) {
+        return Ok(());
+    }
+    let mut f = OpenOptions::new().create(true).append(true).open(env_file)?;
+    let sep = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
+    writeln!(f, "{sep}{line}")
+}
+
+/// Tries a direct POST of the messages (no `seq`: a one-shot send needs no
+/// dedupe). Returns whether the server accepted them.
+fn post_direct(ctx: &Ctx, relay_id: &str, msgs: &[Message], budget: Duration) -> bool {
+    let batch = Batch {
+        v: PROTOCOL_VERSION,
+        origin: Some(ident::origin(&format!("{relay_id}.direct"))),
+        messages: msgs.to_vec(),
+    };
+    let Ok(body) = serde_json::to_vec(&Request::Command(Command::Ingest(batch))) else { return false };
+    match rawhttp::post_json(&ctx.server, "/api/v1/rpc", ctx.token.as_deref(), &body, budget) {
+        Ok((_, body)) => matches!(serde_json::from_slice(&body), Ok(Response::Ok(Reply::Ingested { .. }))),
+        Err(_) => false,
+    }
+}
+
+/// Delivers messages from a short-lived command: the daemon's queue if a
+/// daemon is running, else a direct POST, else the queue (for a daemon
+/// that starts later). Returns how they went.
+pub fn deliver_quick(ctx: &Ctx, msgs: &[Message], budget: Duration) -> anyhow::Result<&'static str> {
+    if msgs.is_empty() {
+        return Ok("nothing to send");
+    }
+    let queue = ctx.queue_dir();
+    if ctx.daemon_running() {
+        enqueue(&queue, msgs)?;
+        return Ok("queued for the daemon");
+    }
+    // The server just failed us: don't spend the budget again for a while.
+    let memo = ctx.state_dir.join("direct-down");
+    let recently_down = fs::metadata(&memo)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().unwrap_or_default() < DOWN_MEMO);
+    if recently_down {
+        enqueue(&queue, msgs)?;
+        return Ok("queued (the server was unreachable moments ago)");
+    }
+    // Queued messages go first, so states arrive in order.
+    let Some(_lock) = context::try_lock_queue(&queue) else {
+        enqueue(&queue, msgs)?;
+        return Ok("queued (another process is sending the queue)");
+    };
+    let mut files = Vec::new();
+    let mut all = Vec::new();
+    for f in context::queued_files(&queue) {
+        if all.len() >= MAX_DIRECT_BACKLOG {
+            break;
+        }
+        if let Ok(text) = fs::read_to_string(&f) {
+            all.extend(text.lines().filter_map(|l| serde_json::from_str::<Message>(l).ok()));
+            files.push(f);
+        }
+    }
+    all.extend_from_slice(msgs);
+    let relay_id = ctx.relay_id()?;
+    if post_direct(ctx, &relay_id, &all, budget) {
+        for f in files {
+            let _ = fs::remove_file(f);
+        }
+        let _ = fs::remove_file(&memo);
+        return Ok("sent");
+    }
+    let _ = fs::write(&memo, b"");
+    enqueue(&queue, msgs)?;
+    Ok("queued (no daemon running and the server didn't answer in time)")
+}
+
+fn log_error(state_dir: &Path, event: &str, e: &anyhow::Error) {
+    let _ = fs::create_dir_all(state_dir);
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(state_dir.join("hook-errors.log")) {
+        let _ = writeln!(f, "{} {event}: {e:#}", jiff::Timestamp::now());
+    }
+}
+
+fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyhow::Result<()> {
+    let mut raw = Vec::new();
+    stdin.take(MAX_STDIN).read_to_end(&mut raw)?;
+    let payload: Value = serde_json::from_slice(&raw)?;
+    let event = s(&payload, "hook_event_name").unwrap_or(event).to_owned();
+    let Some(session) = s(&payload, "session_id").map(str::to_owned) else { return Ok(()) };
+    let env_owner = env.var("CLAUDASH_OWNER").and_then(|o| o.parse().ok());
+    let cache = ctx.state_dir.join("projects.json");
+    let mut project_of = |cwd: &str| project::detect_persisted(&cache, Path::new(cwd));
+    let link = LinkEnv::from_env(env);
+    let out = with_session_state(&ctx.state_dir, &session, |st| {
+        let mut out = map_hook(&event, &payload, st, env_owner.clone(), &mut project_of);
+        out.messages.extend(link_update(&payload, st, &link, env_owner));
+        out
+    })?;
+    if let (Some(line), Some(file)) = (&out.env_line, env.var("CLAUDE_ENV_FILE")) {
+        append_env_line(Path::new(&file), line)?;
+    }
+    deliver_quick(ctx, &out.messages, DIRECT_BUDGET)?;
+    if event == "SessionEnd" {
+        let _ = fs::remove_file(state_path(&ctx.state_dir, &session));
+        let _ = fs::remove_file(state_path(&ctx.state_dir, &session).with_extension("lock"));
+    }
+    Ok(())
+}
+
+/// `claudash relay hook <EventName>`: always succeeds.
+pub fn hook(g: &crate::GlobalOpts, event: &str, stdin: &mut dyn Read) {
+    hook_with(g, event, &ProcessEnv, stdin)
+}
+
+/// [`hook`] with an explicit environment.
+pub fn hook_with(g: &crate::GlobalOpts, event: &str, env: &dyn Env, stdin: &mut dyn Read) {
+    let ctx = match Ctx::load(g, env) {
+        Ok(c) => c,
+        Err(e) => {
+            let fallback = crate::config::state_dir(g.state_dir.as_deref(), env, &Default::default());
+            log_error(&fallback, event, &e);
+            return;
+        }
+    };
+    if let Err(e) = run_hook(&ctx, event, env, stdin) {
+        log_error(&ctx.state_dir, event, &e);
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn map(event: &str, p: Value, st: &mut SessionState) -> HookOutput {
+        map_hook(event, &p, st, None, &mut |_| None)
+    }
+
+    fn states(out: &HookOutput) -> Vec<(String, ReportedState, Option<String>, Level)> {
+        out.messages
+            .iter()
+            .filter_map(|m| match &m.body {
+                Body::State(s) => Some((m.run.to_string(), s.state, s.reason.clone(), m.level)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn todo(out: &HookOutput) -> Option<(f64, f64, f64, String)> {
+        out.messages.iter().find_map(|m| match &m.body {
+            Body::Record(r) if r.fields.contains_key(&FieldName::new("todo.total").unwrap()) => {
+                let num = |k: &str| match r.fields[&FieldName::new(k).unwrap()] {
+                    Scalar::Num(x) => x,
+                    _ => panic!(),
+                };
+                let cur = match &r.fields[&FieldName::new("todo.current").unwrap()] {
+                    Scalar::Str(s) => s.clone(),
+                    _ => panic!(),
+                };
+                Some((num("todo.total"), num("todo.done"), num("todo.in_progress"), cur))
+            }
+            _ => None,
+        })
+    }
+
+    fn links(out: Option<Message>) -> Option<Attrs> {
+        out.map(|m| match m.body {
+            Body::Run(r) => r.attrs,
+            _ => panic!(),
+        })
+    }
+
+    fn link_env(pairs: &[(&str, &str)]) -> LinkEnv {
+        LinkEnv::from_env(&crate::config::tests::MapEnv::new(pairs))
+    }
+
+    #[test]
+    fn session_links_cloud() {
+        let mut st = SessionState::default();
+        let env = link_env(&[("CLAUDE_CODE_REMOTE", "true"), ("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01AbC"), ("CLAUDE_CODE_ENTRYPOINT", "remote")]);
+        let p = json!({"session_id":"s1","session_title":"Fix the bug"});
+        let a = links(link_update(&p, &mut st, &env, None)).unwrap();
+        assert_eq!(a[keys::CLAUDE_URL], "https://claude.ai/code/session_01AbC");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "cloud");
+        assert_eq!(a[keys::CLAUDE_TITLE], "Fix the bug");
+        assert_eq!(a[keys::CLAUDE_RESUME], "claude --resume s1");
+        // nothing changed: nothing sent
+        assert!(link_update(&json!({"session_id":"s1"}), &mut st, &env, None).is_none());
+        // a new title
+        let a = links(link_update(&json!({"session_id":"s1","session_title":"Renamed"}), &mut st, &env, None)).unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[keys::CLAUDE_TITLE], "Renamed");
+    }
+
+    #[test]
+    fn session_links_remote_control_connect_and_disconnect() {
+        let mut st = SessionState::default();
+        let p = json!({"session_id":"s2"});
+        let local = link_env(&[("CLAUDE_CODE_ENTRYPOINT", "cli")]);
+        let a = links(link_update(&p, &mut st, &local, None)).unwrap();
+        assert!(!a.contains_key(keys::CLAUDE_URL), "no url and none before: not sent");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "cli");
+        let rc = link_env(&[("CLAUDE_CODE_ENTRYPOINT", "cli"), ("CLAUDE_CODE_BRIDGE_SESSION_ID", "session_xyz")]);
+        let a = links(link_update(&p, &mut st, &rc, None)).unwrap();
+        assert_eq!(a[keys::CLAUDE_URL], "https://claude.ai/code/session_xyz");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "remote_control");
+        assert!(link_update(&p, &mut st, &rc, None).is_none());
+        let a = links(link_update(&p, &mut st, &local, None)).unwrap();
+        assert!(a[keys::CLAUDE_URL].is_null(), "disconnected: url removed");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "cli");
+    }
+
+    #[test]
+    fn session_links_desktop_and_plain_cli() {
+        let mut st = SessionState::default();
+        let a = links(link_update(&json!({"session_id":"d"}), &mut st, &link_env(&[("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")]), None)).unwrap();
+        assert_eq!(a[keys::CLAUDE_SURFACE], "claude-desktop");
+        assert!(!a.contains_key(keys::CLAUDE_URL));
+        let mut st = SessionState::default();
+        let a = links(link_update(&json!({"session_id":"c"}), &mut st, &LinkEnv::default(), None)).unwrap();
+        assert_eq!(a.len(), 1, "only the resume command: {a:?}");
+        assert_eq!(a[keys::CLAUDE_RESUME], "claude --resume c");
+        // a malformed id never makes a URL
+        assert_eq!(link_env(&[("CLAUDE_CODE_BRIDGE_SESSION_ID", "x/../evil")]).url(), None);
+    }
+
+    #[test]
+    fn project_follows_cwd() {
+        let mut st = SessionState::default();
+        let mut calls = Vec::new();
+        let mut lookup = |cwd: &str| {
+            calls.push(cwd.to_owned());
+            (cwd != "/tmp").then(|| Project { id: format!("h/{cwd}"), name: "w".into(), root: cwd.into() })
+        };
+        let start = json!({"session_id":"s","cwd":"/w","hook_event_name":"SessionStart","source":"startup"});
+        let out = map_hook("SessionStart", &start, &mut st, None, &mut lookup);
+        let Body::Run(meta) = &out.messages[0].body else { panic!() };
+        assert_eq!(meta.attrs[keys::PROJECT], "h//w");
+        assert_eq!(meta.attrs[keys::PROJECT_ROOT], "/w");
+        assert_eq!(meta.attrs[keys::CWD], "/w");
+        // same cwd: nothing extra
+        let pre = json!({"session_id":"s","cwd":"/w","tool_name":"Bash","tool_input":{}});
+        let out = map_hook("PreToolUse", &pre, &mut st, None, &mut lookup);
+        assert!(!out.messages.iter().any(|m| matches!(m.body, Body::Run(_))));
+        // moved out of the repo: project cleared (inherit from the owner)
+        let pre = json!({"session_id":"s","cwd":"/tmp","tool_name":"Bash","tool_input":{}});
+        let out = map_hook("PreToolUse", &pre, &mut st, None, &mut lookup);
+        let Body::Run(meta) = &out.messages[0].body else { panic!("{:?}", out.messages) };
+        assert!(meta.attrs[keys::PROJECT].is_null());
+        assert_eq!(meta.attrs[keys::CWD], "/tmp");
+        assert_eq!(calls, vec!["/w", "/tmp"]);
+    }
+
+    #[test]
+    fn session_start() {
+        let mut st = SessionState::default();
+        let p = json!({"session_id":"abc123","transcript_path":"/t.jsonl","cwd":"/w","hook_event_name":"SessionStart","source":"startup","model":"claude-opus-5"});
+        let out = map_hook("SessionStart", &p, &mut st, Some("train/x".parse().unwrap()), &mut |_| Some(Project::fixed("github.com/me/w")));
+        assert_eq!(out.env_line.as_deref(), Some("export CLAUDASH_OWNER=claude-code/abc123"));
+        let Body::Run(meta) = &out.messages[0].body else { panic!() };
+        assert_eq!(meta.attrs["model"], "claude-opus-5");
+        assert_eq!(meta.attrs["cwd"], "/w");
+        assert_eq!(meta.attrs["transcript_path"], "/t.jsonl");
+        assert_eq!(out.messages[0].owner.as_ref().unwrap().to_string(), "train/x");
+        assert_eq!(states(&out)[0].1, ReportedState::Running);
+        // Our own CLAUDASH_OWNER (from CLAUDE_ENV_FILE) is not an owner.
+        let out = map_hook("SessionStart", &p, &mut st, Some("claude-code/abc123".parse().unwrap()), &mut |_| None);
+        assert!(out.messages.iter().all(|m| m.owner.is_none()));
+    }
+
+    #[test]
+    fn tool_use_and_states() {
+        let mut st = SessionState::default();
+        let pre = json!({"session_id":"s","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"cargo build","description":"build"},"tool_use_id":"toolu_1"});
+        let out = map("PreToolUse", pre, &mut st);
+        assert_eq!(states(&out), vec![("claude-code/s".into(), ReportedState::Running, None, Level::Info)]);
+        assert!(st.started.contains_key("toolu_1"));
+        let post = json!({"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cargo build"},"tool_response":{"stdout":"ok"},"tool_use_id":"toolu_1","duration_ms":1234});
+        let out = map("PostToolUse", post, &mut st);
+        let Body::Event(ev) = &out.messages[0].body else { panic!() };
+        assert_eq!(ev.name.as_deref(), Some(events::TOOL_USE));
+        assert_eq!(ev.msg.as_deref(), Some("Bash: cargo build"));
+        assert_eq!(ev.attrs["duration_ms"], 1234);
+        let Body::Record(r) = &out.messages[1].body else { panic!() };
+        assert_eq!(r.fields[&FieldName::new("tools.calls").unwrap()], Scalar::Num(1.0));
+        assert!(st.started.is_empty());
+        let fail = json!({"session_id":"s","tool_name":"Read","tool_input":{"file_path":"/x"},"error":"not found","tool_use_id":"t2"});
+        let out = map("PostToolUseFailure", fail, &mut st);
+        assert_eq!(out.messages[0].level, Level::Warn);
+        assert_eq!(st.tool_calls, 2);
+
+        let perm = json!({"session_id":"s","tool_name":"Bash","tool_input":{"command":"rm -rf node_modules"}});
+        let out = map("PermissionRequest", perm, &mut st);
+        assert_eq!(
+            states(&out),
+            vec![("claude-code/s".into(), ReportedState::NeedsInput, Some("Permission: Bash(rm -rf node_modules)".into()), Level::Warn)]
+        );
+        let n = json!({"session_id":"s","message":"Claude needs your permission","notification_type":"permission_prompt"});
+        assert_eq!(states(&map("Notification", n, &mut st))[0].1, ReportedState::NeedsInput);
+        let n = json!({"session_id":"s","message":"Claude is waiting for your input","notification_type":"idle_prompt"});
+        assert_eq!(states(&map("Notification", n, &mut st))[0].1, ReportedState::Idle);
+        let n = json!({"session_id":"s","message":"Claude is waiting for your input"});
+        assert_eq!(states(&map("Notification", n, &mut st))[0].1, ReportedState::Idle, "guessed without a type");
+        let n = json!({"session_id":"s","message":"Logged in","notification_type":"auth_success"});
+        let out = map("Notification", n, &mut st);
+        assert!(states(&out).is_empty());
+        assert!(matches!(out.messages[0].body, Body::Event(_)));
+        assert_eq!(states(&map("Stop", json!({"session_id":"s","stop_hook_active":false}), &mut st))[0].1, ReportedState::Idle);
+        assert_eq!(states(&map("UserPromptSubmit", json!({"session_id":"s","prompt":"hi"}), &mut st))[0].1, ReportedState::Running);
+        let end = states(&map("SessionEnd", json!({"session_id":"s","reason":"prompt_input_exit"}), &mut st));
+        assert_eq!(end[0].1, ReportedState::Done);
+        assert_eq!(end[0].2.as_deref(), Some("prompt_input_exit"));
+        assert!(map("Bogus", json!({"session_id":"s"}), &mut st).messages.is_empty());
+        assert!(map("Stop", json!({"no_session": 1}), &mut st).messages.is_empty());
+    }
+
+    #[test]
+    fn subagents() {
+        let mut st = SessionState::default();
+        let out = map("SubagentStart", json!({"session_id":"s","agent_id":"agent-1","agent_type":"Explore"}), &mut st);
+        assert_eq!(out.messages[0].run.to_string(), "claude-code/s/agent-1");
+        assert_eq!(out.messages[0].owner.as_ref().unwrap().to_string(), "claude-code/s");
+        // a tool call inside the subagent goes to the subagent's run
+        let out = map("PreToolUse", json!({"session_id":"s","agent_id":"agent-1","tool_name":"Grep","tool_input":{"pattern":"x"}}), &mut st);
+        assert_eq!(out.messages[0].run.to_string(), "claude-code/s/agent-1");
+        let out = map(
+            "SubagentStop",
+            json!({"session_id":"s","agent_id":"agent-1","agent_type":"Explore","agent_transcript_path":"/a.jsonl","stop_hook_active":false}),
+            &mut st,
+        );
+        assert_eq!(states(&out), vec![("claude-code/s/agent-1".into(), ReportedState::Done, None, Level::Info)]);
+    }
+
+    #[test]
+    fn todo_write_list() {
+        let mut st = SessionState::default();
+        let p = json!({"session_id":"s","tool_name":"TodoWrite","tool_input":{"todos":[
+            {"content":"Read the code","status":"completed","activeForm":"Reading the code"},
+            {"content":"Write the migration","status":"in_progress","activeForm":"Writing the migration"},
+            {"content":"Test","status":"pending","activeForm":"Testing"}]},"tool_response":{}});
+        let out = map("PostToolUse", p, &mut st);
+        assert_eq!(todo(&out), Some((3.0, 1.0, 1.0, "Writing the migration".into())));
+        let t = out.messages.iter().find(|m| matches!(&m.body, Body::Record(r) if r.fields.len() == 4)).unwrap();
+        assert_eq!(t.level, Level::Info);
+        assert_eq!(t.run.to_string(), "claude-code/s");
+    }
+
+    #[test]
+    fn task_tools_and_events() {
+        let mut st = SessionState::default();
+        // TaskCreate tool; the id comes from the response (shape guessed)
+        let c = |subject: &str, resp: Value| {
+            json!({"session_id":"s","tool_name":"TaskCreate","tool_input":{"subject":subject,"description":"d","activeForm":format!("{subject}ing")},"tool_response":resp})
+        };
+        map("PostToolUse", c("Write", json!({"task":{"id":"1","subject":"Write"}})), &mut st);
+        map("PostToolUse", c("Test", json!("Task #2 created successfully: Test")), &mut st);
+        // TaskCreated hook for the same task: merged by subject, not counted twice
+        let out = map("TaskCreated", json!({"session_id":"s","task_id":"2","task_subject":"Test"}), &mut st);
+        assert_eq!(todo(&out), Some((2.0, 0.0, 0.0, "".into())));
+        let out = map("TaskCreated", json!({"session_id":"s","task_id":"3","task_subject":"Ship"}), &mut st);
+        assert_eq!(todo(&out).unwrap().0, 3.0);
+        let u = json!({"session_id":"s","tool_name":"TaskUpdate","tool_input":{"taskId":"1","status":"in_progress"},"tool_response":{}});
+        assert_eq!(todo(&map("PostToolUse", u, &mut st)), Some((3.0, 0.0, 1.0, "Writeing".into())));
+        let out = map("TaskCompleted", json!({"session_id":"s","task_id":"1","task_subject":"Write"}), &mut st);
+        assert_eq!(todo(&out), Some((3.0, 1.0, 0.0, "".into())));
+        let del = json!({"session_id":"s","tool_name":"TaskUpdate","tool_input":{"taskId":"3","status":"deleted"},"tool_response":{}});
+        assert_eq!(todo(&map("PostToolUse", del, &mut st)).unwrap().0, 2.0);
+        // TaskList replaces the list when its response has ids
+        let list = json!({"session_id":"s","tool_name":"TaskList","tool_input":{},"tool_response":{"tasks":[
+            {"id":"1","subject":"Write","status":"completed"},{"id":"2","subject":"Test","status":"in_progress"},{"id":"4","subject":"Docs","status":"pending"}]}});
+        assert_eq!(todo(&map("PostToolUse", list, &mut st)), Some((3.0, 1.0, 1.0, "Test".into())));
+        // TaskCompleted for a task we never saw
+        let out = map("TaskCompleted", json!({"session_id":"s","task_id":"9","task_subject":"Extra"}), &mut st);
+        assert_eq!(todo(&out).unwrap().1, 2.0);
+    }
+
+    #[test]
+    fn env_lines() {
+        assert_eq!(env_export("CLAUDASH_OWNER", "claude-code/8c1e-x"), "export CLAUDASH_OWNER=claude-code/8c1e-x");
+        assert_eq!(env_export("X", "a b'c"), "export X='a b'\\''c'");
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("env");
+        fs::write(&f, "export A=1").unwrap();
+        append_env_line(&f, "export CLAUDASH_OWNER=claude-code/s").unwrap();
+        append_env_line(&f, "export CLAUDASH_OWNER=claude-code/s").unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "export A=1\nexport CLAUDASH_OWNER=claude-code/s\n");
+    }
+
+    #[test]
+    fn state_file_round_trip() {
+        let d = tempfile::tempdir().unwrap();
+        with_session_state(d.path(), "s/../x", |st| st.tool_calls = 5).unwrap();
+        let n = with_session_state(d.path(), "s/../x", |st| st.tool_calls).unwrap();
+        assert_eq!(n, 5);
+        assert!(state_path(d.path(), "s/../x").starts_with(d.path().join("claude")));
+    }
+}

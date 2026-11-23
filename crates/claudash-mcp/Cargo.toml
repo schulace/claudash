@@ -1,0 +1,20 @@
+[package]
+name = "claudash-mcp"
+description = "claudash MCP server (Streamable HTTP): one-call tools for agents over the claudash API"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+claudash-proto.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+async-trait = "0.1"
+axum = "0.8"
+rmcp = { version = "3.11", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+
+[dev-dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

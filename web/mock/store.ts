@@ -1,4 +1,4 @@
-// In-memory model of the dash server for the mock backend: ingest with the
+// In-memory model of the claudash server for the mock backend: ingest with the
 // default interpretation plus ingest rules, run state (silent / lost), the
 // query `run` functions, commands, alerts and leases. Every change is
 // reported to listeners as a `Change`, which the WebSocket layer turns

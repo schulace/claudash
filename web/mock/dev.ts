@@ -4,7 +4,7 @@ const port = process.env.MOCK_PORT ?? "7799";
 const env = {
   ...process.env,
   MOCK_PORT: port,
-  DASH_API: `http://127.0.0.1:${port}`,
+  CLAUDASH_API: `http://127.0.0.1:${port}`,
 };
 const mock = Bun.spawn([process.execPath, "run", "mock/server.ts"], {
   env,

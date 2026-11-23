@@ -73,7 +73,7 @@ function NotifyCard() {
     <Card>
       <div className="mb-1 font-semibold">Browser notifications</div>
       <p className="mt-0 text-sm text-subtext1">
-        Notify on newly firing alerts while a dash tab is open (permission:{" "}
+        Notify on newly firing alerts while a claudash tab is open (permission:{" "}
         {perm}).
       </p>
       <button

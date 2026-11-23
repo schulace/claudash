@@ -5,7 +5,7 @@ import { cycleNext } from "./exhaustive";
 
 export type ThemeChoice = "auto" | "frappe" | "latte";
 export type Flavor = "frappe" | "latte";
-const KEY = "dash.theme";
+const KEY = "claudash.theme";
 
 const listeners = new Set<() => void>();
 

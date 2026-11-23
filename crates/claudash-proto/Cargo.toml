@@ -1,0 +1,18 @@
+[package]
+name = "claudash-proto"
+description = "Wire types for claudash: the source of truth for the ingest protocol and the live (WebSocket) API"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+humantime.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts = ["dep:ts-rs"]

@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useWatch } from "../api/hooks";
 import { runPath } from "./bits";
 
-const KEY = "dash.notify";
+const KEY = "claudash.notify";
 
 export function notifyEnabled(): boolean {
   try {
@@ -46,7 +46,7 @@ export function Notifier() {
       try {
         const n = new Notification(a.rule, {
           body: `${a.run}: ${a.message}`,
-          tag: `dash-alert-${a.id}`,
+          tag: `claudash-alert-${a.id}`,
         });
         n.onclick = () => {
           window.focus();

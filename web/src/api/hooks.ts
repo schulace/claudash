@@ -12,7 +12,7 @@ import type { Response } from "../gen/Response";
 import type { Reply } from "../gen/Reply";
 import { rpc } from "./http";
 import {
-  DashError,
+  ClaudashError,
   expectReply,
   queryKey,
   unwrap,
@@ -39,7 +39,7 @@ export function useConnState(): ConnState {
 
 export interface WatchResult<R> {
   data: R | undefined;
-  error: DashError | undefined;
+  error: ClaudashError | undefined;
   loading: boolean;
   stale: boolean;
 }
@@ -75,7 +75,7 @@ export function useWatch<Q extends Query>(
   if (snap.reply && q) {
     if (snap.reply.reply === q.q) data = snap.reply as ReplyFor<Q>;
     else
-      error = new DashError(
+      error = new ClaudashError(
         "protocol",
         `expected reply "${q.q}", got "${snap.reply.reply}"`,
       );
@@ -92,7 +92,7 @@ async function send(
     try {
       return await c.call(request);
     } catch (e) {
-      if (!(e instanceof DashError) || e.code !== "disconnected") throw e;
+      if (!(e instanceof ClaudashError) || e.code !== "disconnected") throw e;
     }
   }
   return rpc(request);
@@ -119,12 +119,12 @@ export function useCall<Q extends Query>(
 
 /**
  * Send commands. `run(cmd)` resolves with the command's reply (throws a
- * `DashError` on `{error}`). One-off queries are refetched after success.
+ * `ClaudashError` on `{error}`). One-off queries are refetched after success.
  */
 export function useCommand() {
   const c = useClient();
   const qc = useQueryClient();
-  const m = useMutation<Reply, DashError, Command>({
+  const m = useMutation<Reply, ClaudashError, Command>({
     mutationFn: async (command) => unwrap(await send(c, { command })),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["call"] });

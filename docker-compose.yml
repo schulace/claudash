@@ -1,26 +1,26 @@
 # docker compose up -d
 # Then open http://<this machine>:7700 and log in with the UI token from
-#   docker compose logs dash   (first start)   or   /data/tokens.toml
+#   docker compose logs claudash   (first start)   or   /data/tokens.toml
 services:
-  dash:
+  claudash:
     build: .
-    image: dash:latest
+    image: claudash:latest
     ports:
       - "7700:7700"
     volumes:
-      - dash-data:/data
-      # Optional config (then also set DASH_CONFIG below):
-      # - ./dash.toml:/etc/dash/dash.toml:ro
+      - claudash-data:/data
+      # Optional config (then also set CLAUDASH_CONFIG below):
+      # - ./claudash.toml:/etc/claudash/claudash.toml:ro
     # Machine-specific settings (not committed), e.g.
-    #   DASH_PUBLIC_URL=http://192.168.1.10:7700   (links in notifications and MCP replies)
-    #   DASH_CONFIG=/etc/dash/dash.toml
+    #   CLAUDASH_PUBLIC_URL=http://192.168.1.10:7700   (links in notifications and MCP replies)
+    #   CLAUDASH_CONFIG=/etc/claudash/claudash.toml
     env_file:
-      - path: ./dash.env
+      - path: ./claudash.env
         required: false
     restart: unless-stopped
 
   # Optional: self-hosted push notifications. Point a channel at it:
-  #   [channels.phone]  type = "ntfy"  url = "http://ntfy/dash-alerts"
+  #   [channels.phone]  type = "ntfy"  url = "http://ntfy/claudash-alerts"
   ntfy:
     image: binwiederhier/ntfy:v2.14.0
     command: serve
@@ -30,4 +30,4 @@ services:
     restart: unless-stopped
 
 volumes:
-  dash-data:
+  claudash-data:

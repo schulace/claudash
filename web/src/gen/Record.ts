@@ -4,7 +4,7 @@ import type { Scalar } from "./Scalar";
 import type { StreamKind } from "./StreamKind";
 
 /**
- * A bag of raw fields from one line (or one `dash relay send`). The server
+ * A bag of raw fields from one line (or one `claudash relay send`). The server
  * applies the source's ingest rules ([`crate::rules::IngestRules`]) to turn
  * fields into metric points, run attrs, the timestamp, the step, and so on.
  * The record itself is not stored.

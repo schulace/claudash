@@ -1,5 +1,5 @@
 // Applying watch updates to the latest reply. Pure functions; unit-tested.
-// Which updates each query gets is documented on `Query` in dash-proto api.rs.
+// Which updates each query gets is documented on `Query` in claudash-proto api.rs.
 import type { Query } from "../gen/Query";
 import type { Reply } from "../gen/Reply";
 import type { Update } from "../gen/Update";

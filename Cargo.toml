@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dash-proto", "crates/dash-server", "crates/dash-relay", "crates/dash-mcp", "crates/dash"]
+members = ["crates/claudash-proto", "crates/claudash-server", "crates/claudash-relay", "crates/claudash-mcp", "crates/claudash"]
 
 [workspace.package]
 edition = "2024"
@@ -19,8 +19,8 @@ clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-dash-proto = { path = "crates/dash-proto" }
-dash-server = { path = "crates/dash-server" }
-dash-relay = { path = "crates/dash-relay" }
-dash-mcp = { path = "crates/dash-mcp" }
+claudash-proto = { path = "crates/claudash-proto" }
+claudash-server = { path = "crates/claudash-server" }
+claudash-relay = { path = "crates/claudash-relay" }
+claudash-mcp = { path = "crates/claudash-mcp" }
 ts-rs = { version = "12", features = ["serde-json-impl", "jiff-impl", "no-serde-warnings"] }

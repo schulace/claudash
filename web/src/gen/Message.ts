@@ -29,7 +29,7 @@ run: RunRef,
 /**
  * The run that launched this producer (an agent session, a wrapping
  * job), as decided by the relay when it started. `None`: started by a
- * person or by something dash doesn't know about.
+ * person or by something claudash doesn't know about.
  *
  * The first owner seen for a run becomes its parent. A later, different
  * owner is recorded as an event and does not change the parent.
