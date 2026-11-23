@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { claudeLink, safeClaudeUrl, surfaceLabel } from "./claude";
+import {
+  claudeLink,
+  openLinks,
+  safeClaudeAppUrl,
+  safeClaudeUrl,
+  surfaceLabel,
+} from "./claude";
+
+const APP =
+  "claude://code/continue?session=local_00000000-0000-4000-8000-000000000001";
 
 test("only https://claude.ai/ URLs become links", () => {
   expect(safeClaudeUrl("https://claude.ai/code/session_01ABC")).toBe(
@@ -60,4 +69,48 @@ test("claudeLink: only for claude-code runs with something to offer", () => {
       claude_resume: "claude --resume c",
     }),
   ).toMatchObject({ url: null, resume: "claude --resume c" });
+});
+
+test("only claude://code/ URLs become app links", () => {
+  expect(safeClaudeAppUrl(APP)).toBe(APP);
+  expect(safeClaudeAppUrl(`  ${APP}  `)).toBe(APP);
+  for (const bad of [
+    "claude://settings",
+    "claude://code",
+    "CLAUDE://code/continue",
+    "https://claude.ai/code/x",
+    "javascript:claude://code/",
+    "claude://code/continue?session=a b",
+    "claude://code/continue?session=a\nb",
+    "claude://code/\u0000",
+    42,
+    null,
+    undefined,
+    "",
+  ])
+    expect(safeClaudeAppUrl(bad as never)).toBeNull();
+});
+
+test("openLinks: claude.ai first, then the app; both when both exist", () => {
+  const both = claudeLink("claude-code/a", {
+    claude_url: "https://claude.ai/code/session_1",
+    claude_app_url: APP,
+  });
+  expect(both).not.toBeNull();
+  expect(openLinks(both!)).toEqual([
+    { kind: "web", href: "https://claude.ai/code/session_1" },
+    { kind: "app", href: APP },
+  ]);
+  // An app link alone is enough to make a ClaudeLink.
+  const app = claudeLink("claude-code/b", { claude_app_url: APP });
+  expect(app).toMatchObject({ url: null, appUrl: APP });
+  expect(openLinks(app!)).toEqual([{ kind: "app", href: APP }]);
+  // A bad app link is dropped: back to the resume fallback.
+  const bad = claudeLink("claude-code/c", {
+    claude_app_url: "https://evil.com/",
+    claude_resume: "claude --resume c",
+  });
+  expect(bad).toMatchObject({ appUrl: null, resume: "claude --resume c" });
+  expect(openLinks(bad!)).toEqual([]);
+  expect(claudeLink("claude-code/d", { claude_app_url: "nope" })).toBeNull();
 });

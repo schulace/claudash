@@ -51,6 +51,7 @@ import {
 } from "../components/actions";
 import { compactReadout } from "../lib/resources";
 import { ClaudeActions } from "../components/ClaudeLink";
+import { runGoal } from "../lib/attrs";
 import { logsHref } from "../lib/logs";
 
 const FINISHED_WINDOW_MS = 48 * 3_600_000;
@@ -100,6 +101,7 @@ function NeedsYouCard({
         </span>
       </div>
       <RunLink run={r.run} title={r.title} className="truncate" />
+      <Goal attrs={r.attrs} />
       <div className="truncate text-xs text-muted">{r.title ? r.run : ""}</div>
       {r.reason && (
         <div className="truncate text-xs text-subtext1" title={r.reason}>
@@ -109,6 +111,17 @@ function NeedsYouCard({
       <div className="mt-0.5 flex flex-wrap gap-2 empty:hidden">
         <ClaudeActions run={r.run} attrs={r.attrs} compact />
       </div>
+    </div>
+  );
+}
+
+/** The run's goal (`attrs.goal`) as a one-line muted subtitle. */
+function Goal({ attrs }: { attrs: RunSummary["attrs"] }) {
+  const goal = runGoal(attrs);
+  if (!goal) return null;
+  return (
+    <div className="truncate text-xs text-muted" title={goal}>
+      {goal}
     </div>
   );
 }
@@ -155,6 +168,7 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
             </button>
           )}
         </div>
+        <Goal attrs={r.attrs} />
         {r.title && <div className="truncate text-xs text-muted">{r.run}</div>}
         {r.reason && !isFinal(r.status) && (
           <div className="truncate text-xs text-subtext1">{r.reason}</div>

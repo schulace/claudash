@@ -767,7 +767,7 @@ export function startScenario(
   const agentA = new Agent(
     store,
     "claude-code/8c1e2f4a",
-    "adfucker: segmenter refactor",
+    "Refactor the segmenter into a streaming pass",
     "~/prog/adfucker",
     t0 - 35 * min,
     [
@@ -781,13 +781,17 @@ export function startScenario(
       // Remote Control connected: a documented link.
       claude_url: "https://claude.ai/code/session_01J8C1E2F4AREMOTECONTROL",
       claude_surface: "remote_control",
-      claude_title: "adfucker: segmenter refactor",
+      claude_title: "Refactor the segmenter into a streaming pass",
+      // Started from the desktop app, so it opens there too: both buttons.
+      claude_app_url:
+        "claude://code/continue?session=local_00000000-0000-4000-8000-000000000001",
+      goal: "Split the ad segmenter into a streaming pass so long recordings no longer load into memory at once.",
     },
   );
   const agentB = new Agent(
     store,
     "claude-code/5ab9d7c1",
-    "claudash: docs pass",
+    "Docs pass for claudash",
     "~/prog/claudash",
     t0 - 49 * min,
     [
@@ -798,16 +802,20 @@ export function startScenario(
     ],
     null,
     {
-      // Claude desktop app, Remote Control off: no link, only the title to look for.
+      // Claude desktop app, Remote Control off: no claude.ai link, only the
+      // app deep link (works on the PC running the app).
       claude_surface: "claude-desktop",
       claude_title: "Docs pass for claudash",
+      claude_app_url:
+        "claude://code/continue?session=local_00000000-0000-4000-8000-000000000002",
+      goal: "Bring the README and design doc in line with the relay's current wire protocol and config.",
     },
   );
   // A terminal session: only the resume command.
   const agentC = new Agent(
     store,
     "claude-code/3f7a90bd",
-    "cls48: tidy notebooks",
+    "Tidy the cls48 notebooks",
     "/home/schulace/scratch/cls48",
     t0 - 15 * min,
     [
@@ -815,7 +823,10 @@ export function startScenario(
       { state: "idle", secs: 240 },
     ],
     null,
-    { claude_surface: "cli" },
+    {
+      claude_surface: "cli",
+      goal: "Clear stale outputs from the cls48 notebooks and pin their kernel versions.",
+    },
   );
   const actors: Actor[] = [
     new Relay(store, t0 - 3 * 60 * min),

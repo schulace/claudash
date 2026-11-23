@@ -674,6 +674,13 @@ pub mod attrs {
     /// Shell command that resumes the session in a terminal:
     /// `claude --resume <session_id>`.
     pub const CLAUDE_RESUME: &str = "claude_resume";
+    /// Opens the session in the Claude desktop app on the machine that runs
+    /// it: `claude://code/continue?session=local_…` (from the undocumented
+    /// `CLAUDE_CODE_HOST_SESSION_ID`). Works only in a browser on that machine.
+    pub const CLAUDE_APP_URL: &str = "claude_app_url";
+    /// What the run is working towards, in one sentence. Agents report it
+    /// with `claudash relay describe --goal …`.
+    pub const GOAL: &str = "goal";
 }
 
 /// Names of events the server and relay record themselves, with the shape

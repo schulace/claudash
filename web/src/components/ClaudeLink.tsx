@@ -1,6 +1,11 @@
 import { useState } from "react";
 import type { JsonValue } from "../gen/serde_json/JsonValue";
-import { claudeLink, type ClaudeLink } from "../lib/claude";
+import {
+  claudeLink,
+  openLinks,
+  type ClaudeLink,
+  type OpenKind,
+} from "../lib/claude";
 
 export function SurfaceBadge({ l }: { l: ClaudeLink }) {
   if (!l.surface) return null;
@@ -44,10 +49,50 @@ function CopyResume({ cmd }: { cmd: string }) {
   );
 }
 
+/** How each "open" button looks and opens (claude.ai in a new tab; the app in place). */
+const OPEN: Record<
+  OpenKind,
+  { label: string; tip: string; target?: string; rel?: string }
+> = {
+  web: {
+    label: "Open in Claude ↗",
+    tip: "Open this session on claude.ai",
+    target: "_blank",
+    rel: "noopener noreferrer",
+  },
+  // A custom scheme: `target="_blank"` would only leave an empty tab behind.
+  app: {
+    label: "Open in Claude app ↗",
+    tip: "Opens the Claude desktop app; works only in a browser on the machine running this session",
+  },
+};
+
+function OpenButtons({ links }: { links: ReturnType<typeof openLinks> }) {
+  return (
+    <span className="inline-flex flex-wrap gap-2">
+      {links.map(({ kind, href }) => (
+        <a
+          key={kind}
+          href={href}
+          target={OPEN[kind].target}
+          rel={OPEN[kind].rel}
+          title={OPEN[kind].tip}
+          className="btn inline-flex items-center px-2 text-xs no-underline"
+          style={{ color: "inherit" }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {OPEN[kind].label}
+        </a>
+      ))}
+    </span>
+  );
+}
+
 /**
- * "Open in Claude ↗" when the session has a link; otherwise the resume
- * command, and for desktop sessions where to find it in the app.
- * `compact` (rows, cards): just the button, the hint goes in its tooltip.
+ * "Open in Claude ↗" (claude.ai) and/or "Open in Claude app ↗" when the
+ * session has links; otherwise the resume command, and for desktop sessions
+ * where to find it in the app.
+ * `compact` (rows, cards): just the buttons, the hint goes in a tooltip.
  */
 export function ClaudeActions({
   run,
@@ -60,19 +105,8 @@ export function ClaudeActions({
 }) {
   const l = claudeLink(run, attrs);
   if (!l) return null;
-  if (l.url)
-    return (
-      <a
-        href={l.url}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="btn inline-flex items-center px-2 text-xs no-underline"
-        style={{ color: "inherit" }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        Open in Claude ↗
-      </a>
-    );
+  const links = openLinks(l);
+  if (links.length > 0) return <OpenButtons links={links} />;
   const desktop = l.surface === "desktop";
   if (compact) return l.resume ? <CopyResume cmd={l.resume} /> : null;
   return (

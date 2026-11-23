@@ -2,21 +2,23 @@
 // Attrs come from producers, so they're only used to build links, after
 // checking them; never rendered as HTML.
 import type { JsonValue } from "../gen/serde_json/JsonValue";
+import { attrText as str } from "./attrs";
 
 export const CLAUDE_URL_PREFIX = "https://claude.ai/";
+/** Deep links into the Claude desktop app (`api::attrs::CLAUDE_APP_URL`). */
+export const CLAUDE_APP_URL_PREFIX = "claude://code/";
 
 export interface ClaudeLink {
   /** A checked `https://claude.ai/...` URL, or null. */
   url: string | null;
+  /** A checked `claude://code/...` desktop-app deep link, or null. */
+  appUrl: string | null;
   resume: string | null;
   title: string | null;
   surface: "cloud" | "remote control" | "desktop" | "cli" | null;
   /** Raw `claude_surface`, for the badge's tooltip. */
   rawSurface: string | null;
 }
-
-const str = (v: JsonValue | undefined): string | null =>
-  typeof v === "string" && v.trim() ? v.trim() : null;
 
 /** A safe link: https on claude.ai itself (no lookalike hosts, no `javascript:`). */
 export function safeClaudeUrl(v: JsonValue | undefined): string | null {
@@ -30,6 +32,27 @@ export function safeClaudeUrl(v: JsonValue | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A safe desktop-app link: `claude://code/...` only, with no whitespace or
+ * control characters (it goes straight into an `href`).
+ */
+export function safeClaudeAppUrl(v: JsonValue | undefined): string | null {
+  const s = str(v);
+  if (!s || !s.startsWith(CLAUDE_APP_URL_PREFIX)) return null;
+  return [...s].some((c) => c <= " " || c === "\x7f") ? null : s;
+}
+
+export type OpenKind = "web" | "app";
+
+/** The "open" buttons for a session, best first: claude.ai, then the desktop app. */
+export function openLinks(l: ClaudeLink): { kind: OpenKind; href: string }[] {
+  const all: { kind: OpenKind; href: string | null }[] = [
+    { kind: "web", href: l.url },
+    { kind: "app", href: l.appUrl },
+  ];
+  return all.flatMap(({ kind, href }) => (href ? [{ kind, href }] : []));
 }
 
 export function surfaceLabel(
@@ -60,12 +83,14 @@ export function claudeLink(
 ): ClaudeLink | null {
   if (!run.startsWith("claude-code/")) return null;
   const url = safeClaudeUrl(attrs.claude_url);
+  const appUrl = safeClaudeAppUrl(attrs.claude_app_url);
   const resume = str(attrs.claude_resume);
   const title = str(attrs.claude_title);
   const rawSurface = str(attrs.claude_surface);
-  if (!url && !resume && !title) return null;
+  if (!url && !appUrl && !resume && !title) return null;
   return {
     url,
+    appUrl,
     resume,
     title,
     surface: surfaceLabel(rawSurface, url !== null),

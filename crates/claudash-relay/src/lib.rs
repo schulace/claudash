@@ -31,7 +31,7 @@ use crate::parse::{Format, ParseOpts};
 use anyhow::{Context as _, bail};
 use clap::{Args, Subcommand};
 use claudash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LockMode};
-use claudash_proto::ingest::{Body, Event, Level, ReportedState, StateChange};
+use claudash_proto::ingest::{Body, Event, Level, ReportedState, RunMeta, StateChange};
 use claudash_proto::{Attrs, Duration as WireDuration, ResourceName, RunRef};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -154,6 +154,20 @@ pub enum RelayCmd {
         /// Polling interval (in addition to file notifications).
         #[arg(long, default_value = "1s", value_parser = parse_duration)]
         poll: Duration,
+    },
+    /// Give an agent session a title and goal on the dashboard:
+    /// `claudash relay describe --title "Fix login" --goal "Make SSO logins survive a restart"`.
+    Describe {
+        /// Run (source/run). Default: the Claude Code session this runs in
+        /// ($CLAUDE_CODE_SESSION_ID), else $CLAUDASH_OWNER.
+        #[arg(long, value_name = "S/R")]
+        run: Option<String>,
+        /// A short title (a few words).
+        #[arg(long)]
+        title: Option<String>,
+        /// What the run is working towards, in one sentence.
+        #[arg(long)]
+        goal: Option<String>,
     },
     /// Send one record: `claudash relay send step=10 loss=0.3 msg="saved ckpt"`.
     Send {
@@ -336,6 +350,30 @@ fn holder_from(flag: Option<&str>, env: &dyn Env) -> anyhow::Result<RunRef> {
     h.parse().with_context(|| format!("holder {h:?} is not \"source/run\""))
 }
 
+/// Which run `relay describe` describes: `--run`, else the Claude Code
+/// session it runs in, else `$CLAUDASH_OWNER`.
+fn describe_target(flag: Option<String>, env: &dyn Env) -> anyhow::Result<RunRef> {
+    let session = env.var("CLAUDE_CODE_SESSION_ID").map(|id| ident::run_ref(hook::SOURCE, &id).to_string());
+    let r = flag.or(session).or_else(|| env.var("CLAUDASH_OWNER"));
+    let Some(r) = r else { bail!("no run: pass --run source/run, or run inside a Claude Code session") };
+    r.parse().with_context(|| format!("run {r:?} is not \"source/run\""))
+}
+
+/// The run meta for `relay describe`: the title, and the goal as an attr.
+/// `None` if both are missing or blank.
+fn describe_meta(title: Option<String>, goal: Option<String>) -> Option<RunMeta> {
+    let clean = |s: Option<String>| s.map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty());
+    let (title, goal) = (clean(title), clean(goal));
+    if title.is_none() && goal.is_none() {
+        return None;
+    }
+    let mut attrs = Attrs::new();
+    if let Some(g) = goal {
+        attrs.insert(claudash_proto::api::attrs::GOAL.into(), g.into());
+    }
+    Some(RunMeta { title, attrs, expect: None, silent_after: None })
+}
+
 /// Runs a relay command and returns the process exit code.
 pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
     let g = args.global;
@@ -381,6 +419,18 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
                 })
                 .collect();
             watch_foreground(&ctx, specs, poll, None).await.map(|_| 0)
+        }
+        RelayCmd::Describe { run, title, goal } => {
+            let run = describe_target(run, env)?;
+            let Some(meta) = describe_meta(title, goal) else { bail!("nothing to describe: give --title and/or --goal") };
+            let titled = meta.title.is_some();
+            let m = ident::message(run.clone(), None, Level::Info, Body::Run(meta));
+            send::deliver(&ctx, &[m]).await?;
+            if titled && run.source.as_str() == hook::SOURCE {
+                hook::mark_titled(&ctx.state_dir, run.run.as_str())?;
+            }
+            eprintln!("claudash relay: described {run}");
+            Ok(0)
         }
         RelayCmd::Send { run, owner, level, args } => {
             let run = run.or_else(|| env.var("CLAUDASH_RUN"));
@@ -466,4 +516,26 @@ pub async fn run(args: RelayArgs) -> anyhow::Result<()> {
         std::process::exit(code);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::tests::MapEnv;
+
+    #[test]
+    fn describe_finds_its_session_and_cleans_text() {
+        let env = MapEnv::new(&[("CLAUDE_CODE_SESSION_ID", "abc-123"), ("CLAUDASH_OWNER", "train/x")]);
+        assert_eq!(describe_target(None, &env).unwrap().to_string(), "claude-code/abc-123");
+        assert_eq!(describe_target(Some("bench/b".into()), &env).unwrap().to_string(), "bench/b");
+        let only_owner = MapEnv::new(&[("CLAUDASH_OWNER", "train/x")]);
+        assert_eq!(describe_target(None, &only_owner).unwrap().to_string(), "train/x");
+        assert!(describe_target(None, &MapEnv::new(&[])).is_err());
+
+        let m = describe_meta(Some("  Fix\n login ".into()), Some("Make SSO logins\tsurvive a restart.".into())).unwrap();
+        assert_eq!(m.title.as_deref(), Some("Fix login"));
+        assert_eq!(m.attrs["goal"], "Make SSO logins survive a restart.");
+        assert!(describe_meta(Some(" ".into()), None).is_none());
+        assert!(describe_meta(None, Some("g".into())).unwrap().title.is_none());
+    }
 }

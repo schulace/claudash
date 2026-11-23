@@ -13,6 +13,7 @@ import { describeEvent } from "../lib/events";
 import { overviewHref, projectName } from "../lib/projects";
 import { logsHref } from "../lib/logs";
 import { claudeLink } from "../lib/claude";
+import { runGoal } from "../lib/attrs";
 import { ClaudeActions, SurfaceBadge } from "../components/ClaudeLink";
 import { isResourceSeries, resourceReadouts } from "../lib/resources";
 import { ArchiveRunButton, ArchivedBadge } from "../components/actions";
@@ -108,6 +109,7 @@ function Header({ d }: { d: RunDetail }) {
   const cmd = useCommand();
   const nav = useNavigate();
   const claude = claudeLink(r.run, r.attrs);
+  const goal = runGoal(r.attrs);
   return (
     <div className="mb-5">
       {chain.length > 0 && (
@@ -133,6 +135,9 @@ function Header({ d }: { d: RunDetail }) {
         {r.archived && <ArchivedBadge />}
         {claude && <SurfaceBadge l={claude} />}
       </div>
+      {goal && (
+        <div className="mt-0.5 text-sm break-words text-muted">{goal}</div>
+      )}
       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
         {r.title && <span className="break-all">{r.run}</span>}
         <span>

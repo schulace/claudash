@@ -332,9 +332,22 @@ tokens):
   `claude_surface`.
 - `session_title` from the SessionStart payload gives `claude_title`.
 - `claude_resume = claude --resume <session_id>` is always set.
+- `CLAUDE_CODE_HOST_SESSION_ID` (undocumented, set by the desktop app:
+  `local_…`) gives `claude_app_url = claude://code/continue?session=local_…`,
+  the app's own deep link to the session. It opens only on the machine
+  running the app. The app accepts `local_[A-Za-z0-9-]+`, and so does the relay.
 
-Local sessions with Remote Control off have no documented link. The UI
-then offers the resume command and the title to look for in the app.
+A session with neither link (a plain CLI with Remote Control off) gets the
+resume command in the UI.
+
+**Title and goal.** The desktop app's chat titles aren't available to
+hooks: they aren't in the payload, the transcript or local files. So the agent reports
+them itself. SessionStart prints `additionalContext` asking it to run
+`claudash relay describe --title … --goal …` once it understands the
+task, and again when the task changes. `describe` targets the session
+from `$CLAUDE_CODE_SESSION_ID` and sets the run's title and `attrs.goal`.
+Until the agent does, the session's first prompt (first line, 60 chars) is
+its title, and `describe` marks the session so later prompts don't replace it.
 
 Event names, the Notification `type` values, the todo or task tool's name
 and input shape, and `CLAUDE_ENV_FILE` behaviour need checking against the

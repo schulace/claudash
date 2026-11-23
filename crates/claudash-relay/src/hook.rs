@@ -3,7 +3,8 @@
 //! `claude-code/<session_id>`, and hands them to the daemon's queue or
 //! straight to the server. It never fails the hook: every error is logged
 //! to `<state>/hook-errors.log` and the exit code is 0. It prints nothing
-//! on stdout (SessionStart stdout would become Claude's context).
+//! on stdout, except at SessionStart: there it prints `additionalContext`
+//! asking the agent to report a title and goal (`claudash relay describe`).
 //!
 //! Per-session state (tool call count, the task list) lives in
 //! `<state>/claude/<session_id>.json`, locked while a hook updates it.
@@ -85,6 +86,44 @@ pub struct SessionState {
     /// The session-link attrs last sent (`claude_url`, …).
     #[serde(default)]
     pub links: Attrs,
+    /// The session has a title (from its first prompt, or from
+    /// `relay describe`), so later prompts don't replace it.
+    #[serde(default)]
+    pub titled: bool,
+}
+
+/// Longest title taken from a prompt.
+const PROMPT_TITLE_LEN: usize = 60;
+
+/// The title a session gets from its first prompt until the agent describes
+/// itself: the first non-empty line, shortened.
+pub fn title_from_prompt(prompt: &str) -> Option<String> {
+    let line = prompt.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(truncate(line, PROMPT_TITLE_LEN))
+}
+
+/// What SessionStart adds to the agent's context: how to give the session a
+/// title and goal on the dashboard. `exe` is this binary's path.
+pub fn describe_prompt(exe: &str) -> String {
+    format!(
+        "This Claude Code session reports to the claudash dashboard. As soon as you understand the user's task, \
+         give the session a title and goal by running:\n\
+         \"{exe}\" relay describe --title \"<3-6 word title>\" --goal \"<one sentence: what this session is working towards>\"\n\
+         Run it again whenever the task changes. It takes no time and needs no follow-up."
+    )
+}
+
+/// SessionStart's stdout: `additionalContext` for the agent.
+pub fn session_start_output(exe: &str) -> String {
+    serde_json::json!({
+        "hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": describe_prompt(exe)}
+    })
+    .to_string()
+}
+
+/// `relay describe` gave the session a title: prompts no longer set it.
+pub fn mark_titled(state_dir: &Path, session: &str) -> anyhow::Result<()> {
+    with_session_state(state_dir, session, |st| st.titled = true)
 }
 
 /// What a hook call produces.
@@ -322,11 +361,23 @@ pub fn map_hook(
                 }
             }
             let title = s(p, "session_title").map(str::to_owned);
+            st.titled |= title.is_some();
             msgs.push(to_session(Level::Info, Body::Run(RunMeta { title, attrs, expect: None, silent_after: None })));
             msgs.push(to_session(Level::Info, state(ReportedState::Running, s(p, "source").map(|x| format!("session {x}")))));
             out.env_line = Some(env_export("CLAUDASH_OWNER", &session.to_string()));
         }
-        "UserPromptSubmit" | "ElicitationResult" => msgs.push(here(Level::Info, state(ReportedState::Running, None))),
+        "UserPromptSubmit" => {
+            if agent_run.is_none()
+                && !st.titled
+                && let Some(title) = s(p, "prompt").and_then(title_from_prompt)
+            {
+                st.titled = true;
+                let meta = RunMeta { title: Some(title), attrs: Attrs::new(), expect: None, silent_after: None };
+                msgs.push(to_session(Level::Info, Body::Run(meta)));
+            }
+            msgs.push(here(Level::Info, state(ReportedState::Running, None)));
+        }
+        "ElicitationResult" => msgs.push(here(Level::Info, state(ReportedState::Running, None))),
         "PreToolUse" => {
             if let Some(id) = s(p, "tool_use_id") {
                 st.started.insert(id.to_owned(), now_ms());
@@ -471,8 +522,13 @@ pub fn map_hook(
 /// The only environment variables a hook reads for session links. The
 /// environment also holds the user's email, account ids and tokens:
 /// nothing outside this list is ever read for sending.
-pub const LINK_ENV_VARS: [&str; 4] =
-    ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"];
+pub const LINK_ENV_VARS: [&str; 5] = [
+    "CLAUDE_CODE_REMOTE",
+    "CLAUDE_CODE_REMOTE_SESSION_ID",
+    "CLAUDE_CODE_BRIDGE_SESSION_ID",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_HOST_SESSION_ID",
+];
 
 /// What the allowlisted variables say about where the session runs.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -485,17 +541,30 @@ pub struct LinkEnv {
     pub bridge_session: Option<String>,
     /// `CLAUDE_CODE_ENTRYPOINT` (undocumented): `cli`, `claude-desktop`, …
     pub entrypoint: Option<String>,
+    /// `CLAUDE_CODE_HOST_SESSION_ID` (undocumented): the desktop app's own
+    /// id for the session, `local_…`.
+    pub host_session: Option<String>,
 }
 
 impl LinkEnv {
     pub fn from_env(env: &dyn Env) -> Self {
-        let [remote, remote_session, bridge_session, entrypoint] = LINK_ENV_VARS.map(|k| env.var(k));
+        let [remote, remote_session, bridge_session, entrypoint, host_session] = LINK_ENV_VARS.map(|k| env.var(k));
         Self {
             remote: remote.is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
             remote_session,
             bridge_session,
             entrypoint,
+            host_session,
         }
+    }
+
+    /// `claude://code/continue?session=local_…`: opens the session in the
+    /// desktop app (the app accepts `local_` followed by letters, digits and `-`).
+    pub fn app_url(&self) -> Option<String> {
+        let id = self.host_session.as_deref()?;
+        let rest = id.strip_prefix("local_")?;
+        let safe = !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        safe.then(|| format!("claude://code/continue?session={id}"))
     }
 
     /// `https://claude.ai/code/session_…`, if the session can be opened there.
@@ -532,6 +601,7 @@ pub fn link_update(p: &Value, st: &mut SessionState, link: &LinkEnv, env_owner: 
     let owner = env_owner.filter(|o| *o != session && !o.to_string().starts_with(&format!("{session}/")));
     let mut want = Attrs::new();
     want.insert(keys::CLAUDE_URL.into(), link.url().map_or(Value::Null, Value::from));
+    want.insert(keys::CLAUDE_APP_URL.into(), link.app_url().map_or(Value::Null, Value::from));
     if let Some(sfc) = link.surface() {
         want.insert(keys::CLAUDE_SURFACE.into(), sfc.into());
     }
@@ -681,6 +751,10 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     if let (Some(line), Some(file)) = (&out.env_line, env.var("CLAUDE_ENV_FILE")) {
         append_env_line(Path::new(&file), line)?;
     }
+    if event == "SessionStart" {
+        let exe = std::env::current_exe().map(|p| p.display().to_string().replace('\\', "/")).unwrap_or_else(|_| "claudash".into());
+        println!("{}", session_start_output(&exe));
+    }
     deliver_quick(ctx, &out.messages, DIRECT_BUDGET)?;
     if event == "SessionEnd" {
         let _ = fs::remove_file(state_path(&ctx.state_dir, &session));
@@ -805,6 +879,52 @@ mod tests {
         assert_eq!(a[keys::CLAUDE_RESUME], "claude --resume c");
         // a malformed id never makes a URL
         assert_eq!(link_env(&[("CLAUDE_CODE_BRIDGE_SESSION_ID", "x/../evil")]).url(), None);
+    }
+
+    #[test]
+    fn desktop_app_link() {
+        let mut st = SessionState::default();
+        let env = link_env(&[("CLAUDE_CODE_ENTRYPOINT", "claude-desktop"), ("CLAUDE_CODE_HOST_SESSION_ID", "local_3da0-95fe")]);
+        let a = links(link_update(&json!({"session_id":"d"}), &mut st, &env, None)).unwrap();
+        assert_eq!(a[keys::CLAUDE_APP_URL], "claude://code/continue?session=local_3da0-95fe");
+        for bad in ["3da0", "local_", "local_x&y=1", "local_../x"] {
+            assert_eq!(link_env(&[("CLAUDE_CODE_HOST_SESSION_ID", bad)]).app_url(), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_first_prompt_titles_the_session_until_it_describes_itself() {
+        assert_eq!(title_from_prompt("\n  fix the login bug \nmore detail").as_deref(), Some("fix the login bug"));
+        assert_eq!(title_from_prompt(" \n "), None);
+        let long = "x".repeat(100);
+        assert_eq!(title_from_prompt(&long).unwrap().chars().count(), PROMPT_TITLE_LEN + 1, "shortened with …");
+        let title = |out: &HookOutput| {
+            out.messages.iter().find_map(|m| match &m.body {
+                Body::Run(r) => r.title.clone(),
+                _ => None,
+            })
+        };
+        let mut st = SessionState::default();
+        let out = map("UserPromptSubmit", json!({"session_id":"s","prompt":"Make the theme button cycle"}), &mut st);
+        assert_eq!(title(&out).as_deref(), Some("Make the theme button cycle"));
+        let out = map("UserPromptSubmit", json!({"session_id":"s","prompt":"also fix the tests"}), &mut st);
+        assert_eq!(title(&out), None, "only the first prompt");
+        // subagent prompts never title the session
+        let mut st = SessionState::default();
+        let out = map("UserPromptSubmit", json!({"session_id":"s","agent_id":"a1","prompt":"sub task"}), &mut st);
+        assert_eq!(title(&out), None);
+        // after `relay describe` (titled), prompts don't either
+        let mut st = SessionState { titled: true, ..Default::default() };
+        assert_eq!(title(&map("UserPromptSubmit", json!({"session_id":"s","prompt":"x"}), &mut st)), None);
+    }
+
+    #[test]
+    fn session_start_asks_for_a_title_and_goal() {
+        let out: Value = serde_json::from_str(&session_start_output("C:/bin/claudash.exe")).unwrap();
+        assert_eq!(out["hookSpecificOutput"]["hookEventName"], "SessionStart");
+        let ctx = out["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+        assert!(ctx.contains("\"C:/bin/claudash.exe\" relay describe --title"), "{ctx}");
+        assert!(ctx.contains("--goal"));
     }
 
     #[test]

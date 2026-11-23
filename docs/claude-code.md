@@ -186,8 +186,8 @@ machine; a second one refuses to start.
 
 | Claude Code event | On the dashboard |
 |---|---|
-| SessionStart | a run `claude-code/<session id>` (cwd, model, project), status **running** |
-| UserPromptSubmit, PreToolUse | **running** |
+| SessionStart | a run `claude-code/<session id>` (cwd, model, project), status **running**; asks the agent to report a title and goal (`claudash relay describe --title … --goal …`) |
+| UserPromptSubmit, PreToolUse | **running**; the first prompt is the title until the agent describes itself |
 | PostToolUse | a `tool_use` event, `tools.calls` metric |
 | Task list changes (TaskCreate/TaskUpdate/TodoWrite) | `todo.done` / `todo.total` / `todo.current` → a progress bar "step 3 of 7: …" |
 | PermissionRequest, Notification (permission prompt) | **needs input** + alert after 30 s |
