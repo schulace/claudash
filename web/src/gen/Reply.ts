@@ -6,6 +6,7 @@ import type { FieldInfo } from "./FieldInfo";
 import type { IngestRules } from "./IngestRules";
 import type { LeaseView } from "./LeaseView";
 import type { MuteView } from "./MuteView";
+import type { ProjectInfo } from "./ProjectInfo";
 import type { Rejected } from "./Rejected";
 import type { ResourceView } from "./ResourceView";
 import type { RunDetail } from "./RunDetail";
@@ -14,4 +15,4 @@ import type { SeriesData } from "./SeriesData";
 import type { ServerInfo } from "./ServerInfo";
 import type { View } from "./View";
 
-export type Reply = { "reply": "ok" } | { "reply": "runs", runs: Array<RunSummary>, } | { "reply": "run" } & RunDetail | { "reply": "series", series: Array<SeriesData>, } | { "reply": "events", events: Array<EventView>, } | { "reply": "alerts", alerts: Array<AlertView>, } | { "reply": "resources", resources: Array<ResourceView>, } | { "reply": "lease" } & LeaseView | { "reply": "fields", fields: Array<FieldInfo>, } | { "reply": "ingest_rules" } & IngestRules | { "reply": "views", views: Array<View>, } | { "reply": "server" } & ServerInfo | { "reply": "ingested", accepted: number, duplicates: number, rejected: Array<Rejected>, } | { "reply": "alert_rules", rules: Array<AlertRuleView>, } | { "reply": "mutes", mutes: Array<MuteView>, } | { "reply": "attr_indexes", paths: Array<Array<string>>, };
+export type Reply = { "reply": "ok" } | { "reply": "runs", runs: Array<RunSummary>, } | { "reply": "run" } & RunDetail | { "reply": "series", series: Array<SeriesData>, } | { "reply": "events", events: Array<EventView>, } | { "reply": "alerts", alerts: Array<AlertView>, } | { "reply": "resources", resources: Array<ResourceView>, } | { "reply": "lease" } & LeaseView | { "reply": "fields", fields: Array<FieldInfo>, } | { "reply": "ingest_rules" } & IngestRules | { "reply": "views", views: Array<View>, } | { "reply": "server" } & ServerInfo | { "reply": "ingested", accepted: number, duplicates: number, rejected: Array<Rejected>, } | { "reply": "alert_rules", rules: Array<AlertRuleView>, } | { "reply": "mutes", mutes: Array<MuteView>, } | { "reply": "attr_indexes", paths: Array<Array<string>>, } | { "reply": "projects", projects: Array<ProjectInfo>, };

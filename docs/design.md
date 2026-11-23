@@ -396,6 +396,50 @@ Alerting on progress uses ordinary series rules (`flat_for` on `epoch`).
 
 ---
 
+## 7a. Projects, drill-down and priorities
+
+The user unblocks work in the order *they* care about, so the dashboard
+can be narrowed and sorted by project and by owner.
+
+**Project identity** ([`dash-proto/src/project.rs`](../crates/dash-proto/src/project.rs)):
+the checkout's git remote `origin`, normalized
+(`git@github.com:You/Dash.git` → `github.com/you/dash`), so the same repo in
+WSL, on Windows and on another machine is one project. Without a remote it's
+the normalized root directory (`/mnt/c/...` ≡ `C:\...` → `c:/...`). Display
+name = the repo name.
+
+- **The relay sets it.** For `relay run` (its cwd) and Claude Code hooks (the
+  payload's `cwd`), it walks up to the git root by reading files (`.git`
+  dir or worktree file, then `config` for `[remote "origin"]`), without
+  starting `git`, which would blow the hook's 50 ms budget. It sets the run
+  attrs `project`, `project_name` and `project_root` (`api::attrs`). The
+  answer is cached per directory.
+- **The server inherits it.** A run without its own `attrs.project` gets the
+  nearest owner's project. Its own attr always wins. If an owner's project
+  changes, children that inherited it follow. `RunSummary.project` carries
+  the result, and `runs.project` is an indexed column.
+- **Settings** (`Command::PutProject`: priority `pinned | high | normal |
+  low | hidden`, optional label) are stored on the server, so every device
+  sees the same order. `Query::Projects` lists projects with `runs`,
+  `active` and `needs_you` counts, in display order, and is watched live.
+
+**Drill-down** in the UI, all reflected in the URL so views can be
+bookmarked (`/?project=github.com/you/dash&under=claude-code/8c1e…`):
+- project chips across the top of the overview with "needs you" counts;
+  selecting one filters everything (`RunFilter.project`);
+- **focus** on any run: only its subtree (`RunFilter.descendants_of`), with
+  breadcrumbs up the owner chain;
+- an optional grouping by project, in priority order, with hidden projects
+  folded away.
+
+**Priorities:** "Needs you" is sorted by project priority, then by how long
+each item has waited; overview groups follow the same order. **`hidden`
+also silences notifications**: alerts for runs in a hidden project are
+still recorded and shown on the Alerts page, but no channel (ntfy, webhook,
+browser) is sent and `AlertView.browser` is false.
+
+---
+
 ## 8. Resources and locks
 
 Agents and scripts ask dash for **leases** on named resources, so that, for

@@ -4,8 +4,9 @@ import type { Batch } from "./Batch";
 import type { Duration } from "./Duration";
 import type { IngestRules } from "./IngestRules";
 import type { MuteTarget } from "./MuteTarget";
+import type { ProjectSettings } from "./ProjectSettings";
 import type { RunRef } from "./RunRef";
 import type { View } from "./View";
 import type { ViewScope } from "./ViewScope";
 
-export type Command = { "cmd": "ingest" } & Batch | { "cmd": "ack_alert", alert: number, } | { "cmd": "mute", target: MuteTarget, for: Duration, } | { "cmd": "unmute", target: MuteTarget, } | { "cmd": "acquire" } & AcquireReq | { "cmd": "renew", lease: number, } | { "cmd": "release", lease: number, } | { "cmd": "put_ingest_rules" } & IngestRules | { "cmd": "put_view" } & View | { "cmd": "delete_view", scope: ViewScope, } | { "cmd": "create_attr_index", path: Array<string>, } | { "cmd": "drop_attr_index", path: Array<string>, } | { "cmd": "delete_run", run: RunRef, };
+export type Command = { "cmd": "ingest" } & Batch | { "cmd": "ack_alert", alert: number, } | { "cmd": "mute", target: MuteTarget, for: Duration, } | { "cmd": "unmute", target: MuteTarget, } | { "cmd": "acquire" } & AcquireReq | { "cmd": "renew", lease: number, } | { "cmd": "release", lease: number, } | { "cmd": "put_ingest_rules" } & IngestRules | { "cmd": "put_view" } & View | { "cmd": "delete_view", scope: ViewScope, } | { "cmd": "create_attr_index", path: Array<string>, } | { "cmd": "drop_attr_index", path: Array<string>, } | { "cmd": "delete_run", run: RunRef, } | { "cmd": "put_project" } & ProjectSettings;

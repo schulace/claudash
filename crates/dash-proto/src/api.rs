@@ -74,6 +74,10 @@ pub enum Query {
     /// Attr indexes created with [`Command::CreateAttrIndex`].
     /// → [`Reply::AttrIndexes`].
     AttrIndexes,
+    /// Every project with run counts and the user's priority, in display
+    /// order (priority, then most "needs you", then most recent).
+    /// → [`Reply::Projects`]; updates: `project`.
+    Projects,
 }
 
 /// Run filters. Each condition uses an index where one exists (owner,
@@ -92,6 +96,9 @@ pub struct RunFilter {
     /// All descendants of this run, at any depth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub descendants_of: Option<RunRef>,
+    /// Runs in this project ([`crate::project`] id), own or inherited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub status: Vec<RunStatus>,
     /// Not in a final state (done / error).
@@ -213,6 +220,35 @@ pub enum Command {
     /// Delete a run and everything under it (series, events, children
     /// are kept but lose their owner link). → [`Reply::Ok`].
     DeleteRun { run: RunRef },
+    /// Set a project's priority and label. → [`Reply::Ok`].
+    PutProject(ProjectSettings),
+}
+
+/// How much the user cares about a project. Orders the dashboard; `hidden`
+/// also stops its alerts from notifying (they're still recorded).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectPriority {
+    Pinned,
+    High,
+    #[default]
+    Normal,
+    Low,
+    Hidden,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSettings {
+    /// [`crate::project`] id.
+    pub id: String,
+    #[serde(default)]
+    pub priority: ProjectPriority,
+    /// Display name instead of the repo name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -314,6 +350,7 @@ pub enum Reply {
     Mutes { mutes: Vec<MuteView> },
     /// Each index is a path of keys into run attrs.
     AttrIndexes { paths: Vec<Vec<String>> },
+    Projects { projects: Vec<ProjectInfo> },
 }
 
 /// Pushed to a watcher after the first reply.
@@ -334,6 +371,8 @@ pub enum Update {
     ViewRemoved { scope: ViewScope },
     Mute(MuteView),
     Unmuted { target: MuteTarget },
+    /// A project's counts or settings changed (or it appeared).
+    Project(ProjectInfo),
     /// The watcher fell too far behind; it should watch again for a fresh
     /// first reply.
     Resync,
@@ -384,6 +423,9 @@ pub struct RunSummary {
     pub title: Option<String>,
     /// Parent run (the first owner seen).
     pub owner: Option<RunRef>,
+    /// Project id: the run's own `attrs.project`, else inherited from the
+    /// nearest owner that has one.
+    pub project: Option<String>,
     pub status: RunStatus,
     pub status_since: Timestamp,
     pub reason: Option<String>,
@@ -521,6 +563,37 @@ pub struct AlertRuleView {
 pub struct MuteView {
     pub target: MuteTarget,
     pub until: Timestamp,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectInfo {
+    pub id: String,
+    /// `label` if set, else the repo name from runs' `project_name`.
+    pub name: String,
+    pub priority: ProjectPriority,
+    pub label: Option<String>,
+    /// Root directories seen for it (one per checkout/machine).
+    pub roots: Vec<String>,
+    /// Runs in the project, active ones, and those in a "needs you" state
+    /// (needs_input, idle agents, error, silent, lost).
+    pub runs: u32,
+    pub active: u32,
+    pub needs_you: u32,
+    pub last_seen: Option<Timestamp>,
+}
+
+/// Run attr keys with fixed meanings.
+pub mod attrs {
+    /// Project id ([`crate::project`]). Set by the relay from the run's
+    /// working directory.
+    pub const PROJECT: &str = "project";
+    /// Repo name for display.
+    pub const PROJECT_NAME: &str = "project_name";
+    /// The checkout's root directory on the machine that sent it.
+    pub const PROJECT_ROOT: &str = "project_root";
+    /// The run's working directory.
+    pub const CWD: &str = "cwd";
 }
 
 /// Names of events the server and relay record themselves, with the shape

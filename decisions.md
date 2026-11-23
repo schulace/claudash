@@ -90,3 +90,11 @@ After the first build (2026-11-23):
 - **Docker image**: a Bun stage builds the UI, a Rust musl stage builds the
   static binary with it embedded, and the result runs on distroless/static as
   non-root with `/data` as a volume.
+- **2026-11-23: Projects.** A project id is the normalized git `origin`
+  remote, else the normalized root directory (shared code in
+  `dash-proto/src/project.rs`). The relay detects it by reading `.git` files
+  (no `git` process). The server inherits it down the owner chain. The user
+  sets priorities (pinned/high/normal/low/hidden) on the server; they order
+  "Needs you" and the overview. `hidden` also stops notifications, while
+  alerts are still recorded. The UI drills down by project and by owner
+  subtree, with URL state.

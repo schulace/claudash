@@ -20,7 +20,11 @@ owner?: RunRef | null,
 /**
  * All descendants of this run, at any depth.
  */
-descendants_of?: RunRef | null, status?: Array<RunStatus>, 
+descendants_of?: RunRef | null, 
+/**
+ * Runs in this project ([`crate::project`] id), own or inherited.
+ */
+project?: string | null, status?: Array<RunStatus>, 
 /**
  * Not in a final state (done / error).
  */
