@@ -62,6 +62,15 @@ export const NEEDS_YOU_MAX_AGE_MS = 24 * 3_600_000;
 /** Sources whose `idle` means "an agent finished its turn and waits for you" (as the server counts). */
 export const AGENT_SOURCES: readonly string[] = ["claude-code"];
 
+/** Sources the server itself records under (`claudash/server`: audits of
+ * server-wide actions). Not work you run, so not on the overview. */
+export const SYSTEM_SOURCES: readonly string[] = ["claudash"];
+
+/** Is this one of the server's own runs? */
+export function isSystemRun(r: Pick<RunSummary, "run">): boolean {
+  return SYSTEM_SOURCES.includes(r.run.slice(0, r.run.indexOf("/")));
+}
+
 /** Does this run want a person? Same rule as the server's `needs_you` count. */
 export function wantsYou(r: RunSummary, now = Date.now()): boolean {
   if (!NEEDS_YOU.includes(r.status)) return false;

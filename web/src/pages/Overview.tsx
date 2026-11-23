@@ -12,7 +12,7 @@ import type { RunSummary } from "../gen/RunSummary";
 import type { ProjectInfo } from "../gen/ProjectInfo";
 import { useWatch } from "../api/hooks";
 import { alertedRuns, useNeedsYou } from "../api/needs";
-import { isFinal, STATUS_COLOR } from "../lib/status";
+import { isFinal, isSystemRun, STATUS_COLOR } from "../lib/status";
 import { buildTree, countTree, type RunNode } from "../lib/tree";
 import { useNow, useProgress, useResolvedView } from "../lib/hooks";
 import { seriesViewOf } from "../lib/views";
@@ -559,12 +559,14 @@ export function Overview() {
     if (focusRoot) m.set(focusRoot.id, focusRoot);
     const byRef = new Map([...m.values()].map((r) => [r.run, r]));
     const under = state.under;
-    return [...m.values()].filter((r) =>
-      matchesState(
-        state,
-        r,
-        under ? (x) => isDescendant(x, under, byRef) : undefined,
-      ),
+    return [...m.values()].filter(
+      (r) =>
+        !isSystemRun(r) &&
+        matchesState(
+          state,
+          r,
+          under ? (x) => isDescendant(x, under, byRef) : undefined,
+        ),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active.data, finished.data, focusRoot, state.project, state.under]);

@@ -786,6 +786,10 @@ async fn archiving_resolves_alerts_records_when_and_titles_are_editable() {
     c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "title": "from describe"}))).await;
     let r = summary().await;
     assert_eq!((r.title.as_deref(), r.title_by_user), (Some("Build claudash"), true));
+    // Audited on the run itself: no `claudash/server` run appears for it.
+    let all = c.runs(json!({"archived": "include"})).await;
+    assert!(!all.iter().any(|r| r.run.to_string() == "claudash/server"), "{:?}", all.iter().map(|r| r.run.to_string()).collect::<Vec<_>>());
+    assert!(audits(&c, "claude-code/s1").await.iter().any(|e| e.event.attrs["cmd"] == "set_run_title"));
     // Clearing it brings back the producer's latest.
     c.rpc(json!({"command": {"cmd": "set_run_title", "run": "claude-code/s1", "title": null}})).await;
     let r = summary().await;

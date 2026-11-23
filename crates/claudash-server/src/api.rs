@@ -66,11 +66,25 @@ pub fn audit_of(cmd: &Command) -> Option<(String, AuditTarget, serde_json::Map<S
     let target = match cmd {
         // Ingest is data; Renew is routine (every ttl/3 per lease).
         Command::Ingest(_) | Command::Renew { .. } => return None,
-        Command::ArchiveRun { run, .. } | Command::DeleteRun { run } => AuditTarget::Run(run.clone()),
+        // About one run: recorded on it.
+        Command::ArchiveRun { run, .. } | Command::DeleteRun { run } | Command::SetRunTitle { run, .. } => {
+            AuditTarget::Run(run.clone())
+        }
         Command::Acquire(a) => AuditTarget::Run(a.holder.clone()),
         Command::Release { lease } => AuditTarget::Lease(*lease),
         Command::AckAlert { alert } => AuditTarget::Alert(*alert),
-        _ => AuditTarget::Server,
+        // Server-wide (or about a project, source or rule): the system run.
+        // Listed one by one, so a new command has to pick its target here.
+        Command::Mute { .. }
+        | Command::Unmute { .. }
+        | Command::PutIngestRules(_)
+        | Command::PutView(_)
+        | Command::DeleteView { .. }
+        | Command::CreateAttrIndex { .. }
+        | Command::DropAttrIndex { .. }
+        | Command::PutProject(_)
+        | Command::ArchiveProject { .. }
+        | Command::DeleteProject { .. } => AuditTarget::Server,
     };
     let args = match serde_json::to_value(cmd) {
         Ok(serde_json::Value::Object(m)) => m,

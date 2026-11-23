@@ -5,7 +5,7 @@ import type { AlertView } from "../gen/AlertView";
 import type { RunSummary } from "../gen/RunSummary";
 import { useWatch } from "./hooks";
 import { needsYouSorted, priorityLookup } from "../lib/projects";
-import { NEEDS_YOU_MAX_AGE_MS } from "../lib/status";
+import { isSystemRun, NEEDS_YOU_MAX_AGE_MS } from "../lib/status";
 import { toRfc3339 } from "../lib/time";
 import { useNow } from "../lib/hooks";
 
@@ -51,7 +51,9 @@ export function useNeedsYou(): NeedsYou {
   const runs = useMemo(
     () =>
       needsYouSorted(
-        mergeRuns(failed.data?.runs, active.data?.runs),
+        mergeRuns(failed.data?.runs, active.data?.runs).filter(
+          (r) => !isSystemRun(r),
+        ),
         priorityLookup(projects.data?.projects ?? []),
         now,
         false,
