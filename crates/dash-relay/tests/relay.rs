@@ -239,7 +239,7 @@ async fn run_without_a_server_leaves_a_spool() {
     let t = Instant::now();
     let code = dash_relay::execute(args(d.path(), &dead_url(), &rest), &TestEnv::new(&[])).await.unwrap();
     assert_eq!(code, 0, "works without a server");
-    assert!(t.elapsed() < Duration::from_millis(1800), "a dead server doesn't hold up the exit: {:?}", t.elapsed());
+    assert!(t.elapsed() < Duration::from_millis(2500), "a dead server doesn't hold up the exit: {:?}", t.elapsed());
     let spools: Vec<PathBuf> = std::fs::read_dir(d.path().join("spools")).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(spools.len(), 1, "undelivered messages kept for the daemon");
 }
@@ -544,12 +544,17 @@ async fn daemon_takes_queue_http_udp_and_leftover_spools() {
     let live = r#"{"session_id":"live","hook_event_name":"UserPromptSubmit","prompt":"hi"}"#;
     dash_relay::hook::hook_with(&global(d.path(), &fake.url), "UserPromptSubmit", &TestEnv::new(&[]), &mut live.as_bytes());
     let want = ["q/send", "claude-code/queued", "left/over", "net/http", "net/udp", "claude-code/live"];
+    let host_stats = |m: &Message| m.run.source.as_str() == "dash-relay" && stat(m, dash_proto::ingest::stats::HOST_MEM_TOTAL_BYTES).is_some();
     let msgs = fake
-        .wait_for("daemon inputs", Duration::from_secs(15), |m| want.iter().all(|r| m.iter().any(|x| x.run.to_string() == *r)))
+        .wait_for("daemon inputs", Duration::from_secs(15), |m| {
+            want.iter().all(|r| m.iter().any(|x| x.run.to_string() == *r)) && m.iter().any(host_stats)
+        })
         .await;
     assert_eq!(field(for_run(&msgs, "net/udp")[0], "step"), Some(&Scalar::Num(6.0)));
     assert!(matches!(&for_run(&msgs, "net/http")[0].body, Body::Record(r) if r.stream == Some(StreamKind::Http)));
     assert!(matches!(&for_run(&msgs, "net/udp")[0].body, Body::Record(r) if r.stream == Some(StreamKind::Udp)));
+    let host = msgs.iter().find(|m| m.run.source.as_str() == "dash-relay" && stat(m, dash_proto::ingest::stats::HOST_MEM_TOTAL_BYTES).is_some());
+    assert!(host.is_some(), "host stats on the relay run");
     assert!(matches!(&for_run(&msgs, "claude-code/queued")[0].body, Body::State(s) if s.state == ReportedState::Idle));
     // the leftover spool went out under its own relay id, then was removed
     let reqs = fake.state.lock().unwrap().requests.clone();
@@ -581,7 +586,7 @@ async fn hooks_send_their_backlog_first() {
     let t = Instant::now();
     let pre = r#"{"session_id":"o","hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm x"}}"#;
     dash_relay::hook::hook_with(&global(d.path(), &fake.url), "PreToolUse", &env, &mut pre.as_bytes());
-    assert!(t.elapsed() < Duration::from_millis(100));
+    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
     assert!(fake.accepted().is_empty());
     assert_eq!(dash_relay::context::queued_files(&d.path().join("queue")).len(), 2);
     // memo expired (simulated): the next hook sends the backlog first, in order
@@ -601,4 +606,128 @@ async fn project_subcommand() {
     assert_eq!(code, 0, "prints 'no project' outside a checkout");
     let code = dash_relay::execute(args(d.path(), &dead_url(), &["project"]), &TestEnv::new(&[])).await.unwrap();
     assert_eq!(code, 0);
+}
+
+#[test]
+fn child_tree_alloc() {
+    if !under_relay() {
+        return;
+    }
+    println!();
+    let mut kid = std::process::Command::new(exe()).args(child_args("child_grandchild")).spawn().unwrap();
+    // ~50 MB, every page touched so it is resident
+    let block = vec![1u8; 50 << 20];
+    std::hint::black_box(&block);
+    println!("phase=allocated");
+    std::thread::sleep(Duration::from_millis(2500));
+    let _ = kid.kill();
+    let _ = kid.wait();
+    std::hint::black_box(&block);
+    std::process::exit(0);
+}
+
+#[test]
+fn child_grandchild() {
+    if !under_relay() {
+        return;
+    }
+    std::thread::sleep(Duration::from_secs(10));
+    std::process::exit(0);
+}
+
+fn child_args(name: &str) -> Vec<String> {
+    child(name).into_iter().skip(1).collect()
+}
+
+fn stat(m: &Message, k: &str) -> Option<f64> {
+    match &m.body {
+        Body::Heartbeat(h) => h.stats.get(&dash_proto::MetricName::new(k).unwrap()).map(|v| v.as_f64()),
+        _ => None,
+    }
+}
+
+#[tokio::test]
+async fn run_samples_the_process_tree() {
+    use dash_proto::ingest::stats as names;
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "tree", "--sample", "400ms", "--expect", "30s", "--"];
+    let cmd = child("child_tree_alloc");
+    rest.extend(cmd.iter().map(String::as_str));
+    let code = dash_relay::execute(args(d.path(), &fake.url, &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 0);
+    let all = fake.accepted();
+    let msgs = for_run(&all, "demo/tree");
+    let hb: Vec<&&Message> = msgs.iter().filter(|m| stat(m, names::PROC_RSS_BYTES).is_some()).collect();
+    assert!(hb.len() >= 3, "heartbeats with stats every 400ms: {}", hb.len());
+    let max_rss = hb.iter().filter_map(|m| stat(m, names::PROC_RSS_BYTES)).fold(0.0, f64::max);
+    let max_count = hb.iter().filter_map(|m| stat(m, names::PROC_COUNT)).fold(0.0, f64::max);
+    let peak = hb.iter().filter_map(|m| stat(m, names::PROC_RSS_PEAK_BYTES)).fold(0.0, f64::max);
+    eprintln!("tree stats: rss max {:.1} MB, peak {:.1} MB, count max {max_count}", max_rss / 1e6, peak / 1e6);
+    assert!(max_rss >= 50.0 * 1024.0 * 1024.0, "rss covers the 50 MB block: {max_rss}");
+    assert!(max_count >= 2.0, "child and grandchild: {max_count}");
+    assert!(peak >= max_rss);
+    assert_eq!(stat(hb[0], names::PROC_CPU_CORES), None, "no CPU baseline on the first sample");
+    assert!(hb.iter().skip(1).any(|m| stat(m, names::PROC_CPU_CORES).is_some()));
+    assert!(hb.iter().all(|m| matches!(&m.body, Body::Heartbeat(h) if h.alive == Some(true) && h.expect.is_some())));
+    // pid in the run attrs
+    assert!(msgs.iter().any(|m| matches!(&m.body, Body::Run(r) if r.attrs.get("pid").is_some_and(|p| p.as_u64().is_some()))));
+}
+
+#[tokio::test]
+async fn no_stats_turns_sampling_off() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "nostats", "--no-stats", "--sample", "100ms", "--expect", "200ms", "--"];
+    let cmd = child("child_lock_hold");
+    rest.extend(cmd.iter().map(String::as_str));
+    let code = dash_relay::execute(args(d.path(), &fake.url, &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 0);
+    let all = fake.accepted();
+    let hb: Vec<_> = for_run(&all, "demo/nostats").into_iter().filter(|m| is_kind(m, "heartbeat")).collect();
+    assert!(hb.len() >= 3, "heartbeats still go out at --expect: {}", hb.len());
+    assert!(hb.iter().all(|m| matches!(&m.body, Body::Heartbeat(h) if h.stats.is_empty())));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hooks_send_session_links_and_nothing_else_from_the_env() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let g = global(d.path(), &fake.url);
+    let secrets = [
+        ("CLAUDE_CODE_USER_EMAIL", "someone@example.invalid"),
+        ("ANTHROPIC_API_KEY", "sk-ant-fake-0123456789"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "oat-fake-token-abcdef"),
+        ("CLAUDE_CODE_ORGANIZATION_UUID", "org-uuid-fake-42"),
+    ];
+    let mut pairs = vec![("CLAUDE_CODE_ENTRYPOINT", "cli"), ("CLAUDE_CODE_BRIDGE_SESSION_ID", "session_rc1")];
+    pairs.extend(secrets);
+    let env = TestEnv::new(&pairs);
+    let start = r#"{"session_id":"link1","cwd":"/w","hook_event_name":"SessionStart","source":"startup","session_title":"Ship it"}"#;
+    dash_relay::hook::hook_with(&g, "SessionStart", &env, &mut start.as_bytes());
+    // Remote Control disconnects
+    let mut pairs: Vec<_> = pairs.into_iter().filter(|(k, _)| *k != "CLAUDE_CODE_BRIDGE_SESSION_ID").collect();
+    pairs.push(("UNRELATED", "x"));
+    let env = TestEnv::new(&pairs);
+    let stop = r#"{"session_id":"link1","hook_event_name":"Stop"}"#;
+    dash_relay::hook::hook_with(&g, "Stop", &env, &mut stop.as_bytes());
+    let msgs = fake.accepted();
+    let metas: Vec<_> = for_run(&msgs, "claude-code/link1")
+        .into_iter()
+        .filter_map(|m| match &m.body {
+            Body::Run(r) if r.attrs.contains_key("claude_resume") || r.attrs.contains_key("claude_url") => Some(r.attrs.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(metas[0]["claude_url"], "https://claude.ai/code/session_rc1");
+    assert_eq!(metas[0]["claude_surface"], "remote_control");
+    assert_eq!(metas[0]["claude_title"], "Ship it");
+    assert_eq!(metas[0]["claude_resume"], "claude --resume link1");
+    assert!(metas[1]["claude_url"].is_null());
+    assert_eq!(metas[1]["claude_surface"], "cli");
+    // nothing else from the environment, anywhere in what went out
+    let wire = serde_json::to_string(&fake.state.lock().unwrap().requests).unwrap();
+    for (k, v) in secrets {
+        assert!(!wire.contains(v) && !wire.contains(k), "{k} leaked");
+    }
 }

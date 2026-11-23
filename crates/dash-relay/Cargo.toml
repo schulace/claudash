@@ -25,6 +25,13 @@ dirs = "6"
 fastrand = "2"
 gethostname = "1"
 similar = "2"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+nvml-wrapper = { version = "0.11", optional = true }
+
+[features]
+default = ["nvml"]
+# GPU stats through NVML, loaded at runtime (no build dependency on the driver).
+nvml = ["dep:nvml-wrapper"]
 
 [dev-dependencies]
 tempfile = "3"

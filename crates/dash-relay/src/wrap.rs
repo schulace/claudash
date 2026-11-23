@@ -5,6 +5,7 @@
 use crate::context::Session;
 use crate::input::{Input, InputSpec};
 use crate::parse::ParseOpts;
+use crate::stats::TreeSampler;
 use dash_proto::api::{attrs as keys, events};
 use dash_proto::ingest::{Body, Event, Heartbeat, Level, ReportedState, RunMeta, StateChange, StreamKind};
 use dash_proto::{Attrs, Duration as WireDuration, RunRef};
@@ -151,7 +152,7 @@ pub async fn announce(session: &Session, cmd: &[String], expect: Duration, extra
         Body::Run(RunMeta { title: Some(default_title(cmd)), attrs, expect: Some(expect), silent_after: None }),
     );
     session.push(Level::Info, Body::State(StateChange { state: ReportedState::Running, reason: None }));
-    session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(true) }));
+    session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(true), stats: Default::default() }));
 }
 
 /// Copies a child's stream to our terminal unchanged and parses it.
@@ -211,6 +212,8 @@ pub struct ExecOpts {
     pub relay_id: String,
     /// Becomes `Some(reason)` if the command must be stopped (lease lost).
     pub stop: Option<watch::Receiver<Option<String>>>,
+    /// Process metrics every this long (`None`: off).
+    pub sample: Option<Duration>,
 }
 
 /// Runs the command to completion and reports it. Returns its exit code.
@@ -238,6 +241,13 @@ pub async fn exec(session: &Session, opts: ExecOpts) -> anyhow::Result<i32> {
         }
     };
     let pid = child.id();
+    if let Some(p) = pid {
+        let mut a = Attrs::new();
+        a.insert(keys::PID.into(), p.into());
+        session.push(Level::Info, Body::Run(RunMeta { title: None, attrs: a, expect: None, silent_after: None }));
+    }
+    let mut sampler = opts.sample.zip(pid).map(|(_, p)| TreeSampler::new(p));
+    let mut last_sample: Option<Instant> = None;
     let spec = |stream: StreamKind, what: &str| InputSpec {
         name: format!("{what} of {run}"),
         run: run.clone(),
@@ -254,7 +264,12 @@ pub async fn exec(session: &Session, opts: ExecOpts) -> anyhow::Result<i32> {
     tokio::pin!(pumps);
 
     let expect = WireDuration::from(opts.expect);
-    let mut heartbeat = tokio::time::interval(opts.expect.max(Duration::from_millis(100)));
+    // Heartbeats at min(expect, sample); `expect` keeps its meaning.
+    let every = match (opts.sample, &sampler) {
+        (Some(s), Some(_)) => s.min(opts.expect),
+        _ => opts.expect,
+    };
+    let mut heartbeat = tokio::time::interval(every.max(Duration::from_millis(100)));
     heartbeat.tick().await;
     let mut stop = opts.stop;
     let mut stop_reason: Option<String> = None;
@@ -276,7 +291,16 @@ pub async fn exec(session: &Session, opts: ExecOpts) -> anyhow::Result<i32> {
             s = child.wait() => break s?,
             p = &mut pumps, if pumped.is_none() => pumped = Some(p),
             _ = heartbeat.tick() => {
-                session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(true) }));
+                let mut stats = Default::default();
+                if let (Some(s), Some(period)) = (sampler.as_mut(), opts.sample) {
+                    // Slack, so a tick that lands a hair early still samples.
+                    let due = last_sample.is_none_or(|t: Instant| t.elapsed() + Duration::from_millis(50) >= period);
+                    if due {
+                        stats = s.sample();
+                        last_sample = Some(Instant::now());
+                    }
+                }
+                session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(true), stats }));
             }
             _ = tokio::signal::ctrl_c() => {
                 // The terminal already sent Ctrl-C to the child (same process
@@ -327,7 +351,7 @@ fn finish_report(
     attrs.insert("stderr_tail".into(), tail.into());
     let level = if ok { Level::Info } else { Level::Error };
     session.push(level, Body::Event(Event { name: Some(events::EXIT.into()), msg: Some(reason.clone()), attrs }));
-    session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(false) }));
+    session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(false), stats: Default::default() }));
     let state = if ok { ReportedState::Done } else { ReportedState::Error };
     session.push(level, Body::State(StateChange { state, reason: Some(reason) }));
     if code == 0 && !ok { 1 } else { code }

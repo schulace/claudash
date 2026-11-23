@@ -82,6 +82,9 @@ pub struct SessionState {
     /// The last `cwd` sent, per run (project attrs follow it).
     #[serde(default)]
     pub last_cwd: BTreeMap<String, String>,
+    /// The session-link attrs last sent (`claude_url`, …).
+    #[serde(default)]
+    pub links: Attrs,
 }
 
 /// What a hook call produces.
@@ -465,6 +468,92 @@ pub fn map_hook(
     out
 }
 
+/// The only environment variables a hook reads for session links. The
+/// environment also holds the user's email, account ids and tokens:
+/// nothing outside this list is ever read for sending.
+pub const LINK_ENV_VARS: [&str; 4] =
+    ["CLAUDE_CODE_REMOTE", "CLAUDE_CODE_REMOTE_SESSION_ID", "CLAUDE_CODE_BRIDGE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT"];
+
+/// What the allowlisted variables say about where the session runs.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinkEnv {
+    /// `CLAUDE_CODE_REMOTE=true`: a cloud session.
+    pub remote: bool,
+    /// `CLAUDE_CODE_REMOTE_SESSION_ID` (cloud, `cse_…`).
+    pub remote_session: Option<String>,
+    /// `CLAUDE_CODE_BRIDGE_SESSION_ID` (Remote Control, while connected).
+    pub bridge_session: Option<String>,
+    /// `CLAUDE_CODE_ENTRYPOINT` (undocumented): `cli`, `claude-desktop`, …
+    pub entrypoint: Option<String>,
+}
+
+impl LinkEnv {
+    pub fn from_env(env: &dyn Env) -> Self {
+        let [remote, remote_session, bridge_session, entrypoint] = LINK_ENV_VARS.map(|k| env.var(k));
+        Self {
+            remote: remote.is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1"),
+            remote_session,
+            bridge_session,
+            entrypoint,
+        }
+    }
+
+    /// `https://claude.ai/code/session_…`, if the session can be opened there.
+    pub fn url(&self) -> Option<String> {
+        let id = match (&self.remote_session, &self.bridge_session) {
+            (Some(r), _) => match r.strip_prefix("cse_") {
+                Some(rest) => format!("session_{rest}"),
+                None => r.clone(),
+            },
+            (None, Some(b)) => b.clone(),
+            (None, None) => return None,
+        };
+        let safe = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        safe.then(|| format!("https://claude.ai/code/{id}"))
+    }
+
+    pub fn surface(&self) -> Option<String> {
+        if self.remote || self.remote_session.is_some() {
+            Some("cloud".into())
+        } else if self.bridge_session.is_some() {
+            Some("remote_control".into())
+        } else {
+            self.entrypoint.clone()
+        }
+    }
+}
+
+/// `run` meta for the session when its link attrs (`claude_url`,
+/// `claude_surface`, `claude_title`, `claude_resume`) changed since the
+/// last hook. `claude_url` goes `null` when Remote Control disconnects.
+pub fn link_update(p: &Value, st: &mut SessionState, link: &LinkEnv, env_owner: Option<RunRef>) -> Option<Message> {
+    let session_id = s(p, "session_id")?;
+    let session = ident::run_ref(SOURCE, session_id);
+    let owner = env_owner.filter(|o| *o != session && !o.to_string().starts_with(&format!("{session}/")));
+    let mut want = Attrs::new();
+    want.insert(keys::CLAUDE_URL.into(), link.url().map_or(Value::Null, Value::from));
+    if let Some(sfc) = link.surface() {
+        want.insert(keys::CLAUDE_SURFACE.into(), sfc.into());
+    }
+    if let Some(t) = s(p, "session_title") {
+        want.insert(keys::CLAUDE_TITLE.into(), t.into());
+    }
+    want.insert(keys::CLAUDE_RESUME.into(), format!("claude --resume {session_id}").into());
+    let mut changed = Attrs::new();
+    for (k, v) in want {
+        // Never sent counts as null, so a missing url isn't sent as null first.
+        let last = st.links.get(&k).cloned().unwrap_or(Value::Null);
+        if last != v {
+            st.links.insert(k.clone(), v.clone());
+            changed.insert(k, v);
+        }
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    Some(ident::message(session, owner, Level::Info, Body::Run(RunMeta { title: None, attrs: changed, expect: None, silent_after: None })))
+}
+
 fn state_path(state_dir: &Path, session: &str) -> PathBuf {
     let safe: String = session.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     state_dir.join("claude").join(format!("{safe}.json"))
@@ -580,7 +669,12 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     let env_owner = env.var("DASH_OWNER").and_then(|o| o.parse().ok());
     let cache = ctx.state_dir.join("projects.json");
     let mut project_of = |cwd: &str| project::detect_persisted(&cache, Path::new(cwd));
-    let out = with_session_state(&ctx.state_dir, &session, |st| map_hook(&event, &payload, st, env_owner, &mut project_of))?;
+    let link = LinkEnv::from_env(env);
+    let out = with_session_state(&ctx.state_dir, &session, |st| {
+        let mut out = map_hook(&event, &payload, st, env_owner.clone(), &mut project_of);
+        out.messages.extend(link_update(&payload, st, &link, env_owner));
+        out
+    })?;
     if let (Some(line), Some(file)) = (&out.env_line, env.var("CLAUDE_ENV_FILE")) {
         append_env_line(Path::new(&file), line)?;
     }
@@ -647,6 +741,67 @@ mod tests {
             }
             _ => None,
         })
+    }
+
+    fn links(out: Option<Message>) -> Option<Attrs> {
+        out.map(|m| match m.body {
+            Body::Run(r) => r.attrs,
+            _ => panic!(),
+        })
+    }
+
+    fn link_env(pairs: &[(&str, &str)]) -> LinkEnv {
+        LinkEnv::from_env(&crate::config::tests::MapEnv::new(pairs))
+    }
+
+    #[test]
+    fn session_links_cloud() {
+        let mut st = SessionState::default();
+        let env = link_env(&[("CLAUDE_CODE_REMOTE", "true"), ("CLAUDE_CODE_REMOTE_SESSION_ID", "cse_01AbC"), ("CLAUDE_CODE_ENTRYPOINT", "remote")]);
+        let p = json!({"session_id":"s1","session_title":"Fix the bug"});
+        let a = links(link_update(&p, &mut st, &env, None)).unwrap();
+        assert_eq!(a[keys::CLAUDE_URL], "https://claude.ai/code/session_01AbC");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "cloud");
+        assert_eq!(a[keys::CLAUDE_TITLE], "Fix the bug");
+        assert_eq!(a[keys::CLAUDE_RESUME], "claude --resume s1");
+        // nothing changed: nothing sent
+        assert!(link_update(&json!({"session_id":"s1"}), &mut st, &env, None).is_none());
+        // a new title
+        let a = links(link_update(&json!({"session_id":"s1","session_title":"Renamed"}), &mut st, &env, None)).unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[keys::CLAUDE_TITLE], "Renamed");
+    }
+
+    #[test]
+    fn session_links_remote_control_connect_and_disconnect() {
+        let mut st = SessionState::default();
+        let p = json!({"session_id":"s2"});
+        let local = link_env(&[("CLAUDE_CODE_ENTRYPOINT", "cli")]);
+        let a = links(link_update(&p, &mut st, &local, None)).unwrap();
+        assert!(!a.contains_key(keys::CLAUDE_URL), "no url and none before: not sent");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "cli");
+        let rc = link_env(&[("CLAUDE_CODE_ENTRYPOINT", "cli"), ("CLAUDE_CODE_BRIDGE_SESSION_ID", "session_xyz")]);
+        let a = links(link_update(&p, &mut st, &rc, None)).unwrap();
+        assert_eq!(a[keys::CLAUDE_URL], "https://claude.ai/code/session_xyz");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "remote_control");
+        assert!(link_update(&p, &mut st, &rc, None).is_none());
+        let a = links(link_update(&p, &mut st, &local, None)).unwrap();
+        assert!(a[keys::CLAUDE_URL].is_null(), "disconnected: url removed");
+        assert_eq!(a[keys::CLAUDE_SURFACE], "cli");
+    }
+
+    #[test]
+    fn session_links_desktop_and_plain_cli() {
+        let mut st = SessionState::default();
+        let a = links(link_update(&json!({"session_id":"d"}), &mut st, &link_env(&[("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")]), None)).unwrap();
+        assert_eq!(a[keys::CLAUDE_SURFACE], "claude-desktop");
+        assert!(!a.contains_key(keys::CLAUDE_URL));
+        let mut st = SessionState::default();
+        let a = links(link_update(&json!({"session_id":"c"}), &mut st, &LinkEnv::default(), None)).unwrap();
+        assert_eq!(a.len(), 1, "only the resume command: {a:?}");
+        assert_eq!(a[keys::CLAUDE_RESUME], "claude --resume c");
+        // a malformed id never makes a URL
+        assert_eq!(link_env(&[("CLAUDE_CODE_BRIDGE_SESSION_ID", "x/../evil")]).url(), None);
     }
 
     #[test]

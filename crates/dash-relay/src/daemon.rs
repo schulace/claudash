@@ -11,6 +11,7 @@ use crate::input::{ErrorReporter, REPORT_EVERY};
 use crate::parse::{Format, ParseOpts, parse_line};
 use crate::ship::{Pipeline, wait_stop};
 use crate::spool::{Spool, write_atomic};
+use crate::stats::HostSampler;
 use crate::watch::{FileWatcher, WatchSpec, run_watcher};
 use anyhow::{Context as _, bail};
 use axum::extract::State;
@@ -32,6 +33,8 @@ use tokio::sync::watch;
 const QUEUE_EVERY: Duration = Duration::from_millis(250);
 const ADOPT_EVERY: Duration = Duration::from_secs(10);
 const STATS_EVERY: Duration = Duration::from_secs(60);
+/// Host stats (`host.*`, device `gpu.*`) on the relay's own run.
+const HOST_EVERY: Duration = Duration::from_secs(30);
 
 /// A line that couldn't be taken in, with why.
 #[derive(Debug, Serialize, PartialEq)]
@@ -357,11 +360,15 @@ pub async fn daemon(ctx: &Ctx, env: &dyn Env, stop: Option<watch::Receiver<bool>
         tasks.push(tokio::spawn(async move {
             let mut stats = tokio::time::interval(STATS_EVERY);
             let mut reports = tokio::time::interval(REPORT_EVERY);
+            let mut host = tokio::time::interval(HOST_EVERY);
+            let mut sampler = HostSampler::new();
             loop {
                 tokio::select! {
-                    _ = stats.tick() => {
-                        p.push(stats_metric(&p, &e));
-                        p.push(ident::message(me.clone(), None, Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(true) })));
+                    _ = stats.tick() => p.push(stats_metric(&p, &e)),
+                    _ = host.tick() => {
+                        let stats = sampler.sample();
+                        let hb = Heartbeat { expect: Some(expect), alive: Some(true), stats };
+                        p.push(ident::message(me.clone(), None, Level::Trace, Body::Heartbeat(hb)));
                     }
                     _ = reports.tick() => p.push_all(e.report()),
                     _ = wait_stop(&mut rx) => return,

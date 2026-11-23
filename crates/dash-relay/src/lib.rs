@@ -21,6 +21,7 @@ pub mod rawhttp;
 pub mod send;
 pub mod ship;
 pub mod spool;
+pub mod stats;
 pub mod watch;
 pub mod wrap;
 
@@ -80,6 +81,13 @@ pub struct RunIdOpts {
     /// How lines are parsed.
     #[arg(long, value_enum, default_value = "auto")]
     pub format: Format,
+    /// Process metrics (memory, CPU, disk, GPU of the command and its
+    /// children) every this long, sent with heartbeats.
+    #[arg(long, default_value = "10s", value_parser = parse_duration)]
+    pub sample: Duration,
+    /// No process metrics.
+    #[arg(long)]
+    pub no_stats: bool,
     /// After the command exits, how long to keep trying to deliver.
     #[arg(long, default_value = "5s", value_parser = parse_duration)]
     pub flush_timeout: Duration,
@@ -218,7 +226,8 @@ fn run_ref_for(id: &RunIdOpts, cmd: &[String]) -> RunRef {
 }
 
 fn exec_opts(id: &RunIdOpts, cmd: Vec<String>, relay_id: String, stop: Option<tokio::sync::watch::Receiver<Option<String>>>) -> wrap::ExecOpts {
-    wrap::ExecOpts { cmd, expect: id.expect, parse: ParseOpts { format: id.format, ..Default::default() }, relay_id, stop }
+    let sample = (!id.no_stats).then_some(id.sample);
+    wrap::ExecOpts { cmd, expect: id.expect, parse: ParseOpts { format: id.format, ..Default::default() }, relay_id, stop, sample }
 }
 
 async fn cmd_run(ctx: &Ctx, env: &dyn Env, id: RunIdOpts, cmd: Vec<String>) -> anyhow::Result<i32> {
