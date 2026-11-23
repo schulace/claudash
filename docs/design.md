@@ -632,6 +632,18 @@ example, a benchmark gets the GPU to itself.
 
 Reported: `running`, `idle`, `needs_input`, `error`, `done`. Worked out by
 the server:
+- `waiting`: an idle agent with an awaited child (`attrs.awaited = true`)
+  that is still `running`. It isn't in "Needs you" and doesn't alert. It
+  shows "waiting on <child>" (`RunSummary.waiting_on`), and is back to
+  `idle`, and so needing you, when the child ends. Silent or lost children
+  don't count (they need you themselves), nor do `needs_input` or `error`.
+  **Awaited** is decided when the job starts: `relay run` / `relay lock` set
+  it when the Claude Code session whose shell runs them recorded a
+  background command (`run_in_background`, seen by PreToolUse) mentioning
+  `relay run`, `relay lock` or the job's name in the last minute. Claude Code
+  wakes the agent when such a command exits. `--awaited` forces it (for
+  detached launches), and `--service` rules it out (servers, watchers).
+  Steps inside another relay run never are.
 - `silent`: running and alive (relay heartbeat `alive: true`), but no record,
   metric, event or state message for `silent_after` (default 5 min). Alive
   but stuck. A child run's activity counts for its owners too (each owner

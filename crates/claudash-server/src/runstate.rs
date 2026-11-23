@@ -64,6 +64,10 @@ pub fn derive(doc: &RunDoc, last_any_us: i64, now_us: i64, d: &Defaults) -> RunS
     if is_final(reported) || doc.implicit {
         return reported;
     }
+    // An idle agent with a job it waits on still running: not waiting for you.
+    if doc.reported == ReportedState::Idle && doc.waiting_on.is_some() {
+        return RunStatus::Waiting;
+    }
     let expect = dur_us(doc.expect.unwrap_or(d.expect));
     // Waiting on a person (idle, needs input) is quiet by nature: only a
     // run that sends heartbeats (a process the relay watches) can be lost then.
@@ -117,6 +121,7 @@ mod tests {
             lease_only: false,
             archived_at: None,
             user_title: None,
+            waiting_on: None,
             other_owners: vec![],
             project: None,
             archived_self: false,

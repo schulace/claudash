@@ -74,6 +74,7 @@ fn run(s: RunSpec) -> RunSummary {
         project: Some(s.project.to_owned()),
         archived: false,
         archived_at: None,
+        waiting_on: None,
         status: s.status,
         status_since: ago(s.since_min),
         reason: s.reason.map(str::to_owned),
@@ -157,7 +158,7 @@ pub fn runs() -> Vec<RunSummary> {
             reason: None,
             title: None,
             latest: &[],
-            attrs: serde_json::json!({ "claude_resume": "claude --resume 77aa", "claude_surface": "claude-desktop", "claude_title": "refactor relay",
+            attrs: serde_json::json!({ "claude_turn_ended": true, "claude_resume": "claude --resume 77aa", "claude_surface": "claude-desktop", "claude_title": "refactor relay",
                 "claude_url": "https://evil.example/claude.ai/" }),
         }),
         run(RunSpec {
@@ -361,7 +362,7 @@ impl Fake {
                     ok(Reply::Runs { runs: rs })
                 }
                 Query::Run { run } => match self.detail(&run) {
-                    Some(d) => ok(Reply::Run(d)),
+                    Some(d) => ok(Reply::Run(Box::new(d))),
                     None => Response::Error(ApiError { code: ErrorCode::NotFound, message: format!("no run {run}") }),
                 },
                 Query::Series(q) => {

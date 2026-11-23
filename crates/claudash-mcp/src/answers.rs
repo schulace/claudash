@@ -96,7 +96,7 @@ impl Ctx<'_> {
     /// `None` if the run doesn't exist.
     async fn run_detail(&self, run: &RunRef) -> Result<Option<RunDetail>, Fail> {
         match self.call(Request::Query(Query::Run { run: run.clone() })).await {
-            Ok(Reply::Run(d)) => Ok(Some(d)),
+            Ok(Reply::Run(d)) => Ok(Some(*d)),
             Ok(other) => Err(unexpected(&other)),
             Err(e) if e.code == ErrorCode::NotFound => Ok(None),
             Err(e) => Err(api_err(e)),
@@ -277,9 +277,14 @@ fn with_note(scope: &Scope, mut text: String) -> String {
 pub fn wants_you(r: &RunSummary, now: Timestamp) -> bool {
     match r.status {
         RunStatus::NeedsInput | RunStatus::Silent => true,
-        RunStatus::Idle => AGENT_SOURCES.contains(&r.run.source.as_str()),
+        // An agent only once a turn ended (a session just opened waits quietly).
+        RunStatus::Idle => {
+            AGENT_SOURCES.contains(&r.run.source.as_str())
+                && r.attrs.get(claudash_proto::api::attrs::CLAUDE_TURN_ENDED) == Some(&serde_json::Value::Bool(true))
+        }
         RunStatus::Error | RunStatus::Lost => fmt::ms_between(r.status_since, now) < NEEDS_YOU_MAX_AGE_MS,
-        RunStatus::Running | RunStatus::Done => false,
+        // Waiting on its own job: nothing for you until the job ends.
+        RunStatus::Running | RunStatus::Done | RunStatus::Waiting => false,
     }
 }
 
@@ -745,6 +750,7 @@ fn default_reason(r: &RunSummary) -> String {
         RunStatus::Error => "failed".into(),
         RunStatus::Silent => "alive but no output".into(),
         RunStatus::Lost => "stopped reporting (no heartbeat)".into(),
+        RunStatus::Waiting => r.waiting_on.as_ref().map(|c| format!("waiting on its job {c}")).unwrap_or_default(),
         _ => String::new(),
     }
 }

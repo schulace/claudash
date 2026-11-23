@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "claudash": {
+      "type": "http",
+      "url": "${CLAUDASH_URL:-http://127.0.0.1:7700}/mcp",
+      "headers": { "Authorization": "Bearer ${CLAUDASH_AGENT_TOKEN}" }
+    }
+  }
+}

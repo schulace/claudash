@@ -395,6 +395,7 @@ export class Store {
           project: null,
           archived: false,
           archived_at: null,
+          waiting_on: null,
           status: "running",
           status_since: ts,
           reason: null,

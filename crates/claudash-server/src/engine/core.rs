@@ -292,6 +292,7 @@ impl Core {
             archived: false,
             archived_at: None,
             user_title: None,
+            waiting_on: None,
         };
         self.by_ref.insert(run.clone(), id);
         self.runs.insert(
@@ -915,6 +916,7 @@ impl Core {
         self.audit_expired_leases(tx);
         self.rederive_projects(tx);
         self.settle_archived(tx, now);
+        self.settle_waiting(tx, now);
         self.evaluate_alerts(tx, now);
 
         let alerts = std::mem::take(&mut tx.alerts);
@@ -983,7 +985,7 @@ impl Core {
                 owner_id: r.owner_id,
                 first_seen_us: r.first_seen_us,
                 last_seen_us: r.last_seen_us,
-                doc: r.doc.clone(),
+                doc: Box::new(r.doc.clone()),
             });
             let summary = r.doc.summary(id, r.run.clone(), from_us(r.first_seen_us), from_us(r.last_seen_us));
             tx.changes.push(Change::Run { summary, ancestors: self.ancestors(id) });
@@ -1140,6 +1142,32 @@ impl Core {
 
     /// A new run in an archived project unarchives it; then every dirty
     /// run's effective `archived` (own flag, or its project's).
+    /// An idle agent with an awaited child (`attrs.awaited`) still running is
+    /// `waiting`: work out `waiting_on` for every run that changed, and for
+    /// the owners of runs that changed, and re-settle those whose answer moved.
+    fn settle_waiting(&mut self, tx: &mut Tx, now: Timestamp) {
+        let mut owners = BTreeSet::new();
+        for id in &tx.dirty_runs {
+            if let Some(r) = self.runs.get(id) {
+                owners.insert(*id);
+                owners.extend(r.owner_id);
+            }
+        }
+        for o in owners {
+            let Some(owner) = self.runs.get(&o) else { continue };
+            let awaited = |c: &RunMem| c.doc.attrs.get(attrs::AWAITED) == Some(&serde_json::Value::Bool(true));
+            let want = self
+                .runs
+                .values()
+                .find(|c| c.owner_id == Some(o) && c.doc.status == RunStatus::Running && !c.doc.archived && awaited(c))
+                .map(|c| c.run.clone());
+            if want != owner.doc.waiting_on {
+                self.run_mut(tx, o).doc.waiting_on = want;
+                self.settle(tx, o, now);
+            }
+        }
+    }
+
     fn settle_archived(&mut self, tx: &mut Tx, now: Timestamp) {
         for id in std::mem::take(&mut tx.new_runs) {
             let Some(p) = self.runs.get(&id).and_then(|r| r.doc.project.clone()) else { continue };

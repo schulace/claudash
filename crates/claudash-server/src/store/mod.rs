@@ -114,7 +114,7 @@ impl BucketDelta {
 /// One write. A batch of ops is committed in one transaction.
 #[derive(Debug, Clone)]
 pub enum Op {
-    UpsertRun { id: RunId, run: RunRef, owner_id: Option<RunId>, first_seen_us: i64, last_seen_us: i64, doc: RunDoc },
+    UpsertRun { id: RunId, run: RunRef, owner_id: Option<RunId>, first_seen_us: i64, last_seen_us: i64, doc: Box<RunDoc> },
     /// The run row, its alerts, and owner links to it. Its series, points,
     /// buckets and events are purged afterwards in small batches
     /// ([`Store::purge_run`]); nothing reads them once the run is gone.

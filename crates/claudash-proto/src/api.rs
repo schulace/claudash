@@ -395,7 +395,7 @@ pub enum ErrorCode {
 pub enum Reply {
     Ok,
     Runs { runs: Vec<RunSummary> },
-    Run(RunDetail),
+    Run(Box<RunDetail>),
     Series { series: Vec<SeriesData> },
     Events { events: Vec<EventView> },
     Alerts { alerts: Vec<AlertView> },
@@ -463,6 +463,9 @@ pub enum RunStatus {
     Silent,
     /// Derived: nothing at all, not even heartbeats, for 3x `expect`.
     Lost,
+    /// Derived: an idle agent whose job it is waiting on (an awaited child run)
+    /// is still running. Doesn't need you; back to idle when the job ends.
+    Waiting,
 }
 
 impl From<ReportedState> for RunStatus {
@@ -495,6 +498,8 @@ pub struct RunSummary {
     pub archived: bool,
     /// When it was archived (for "recently archived"); `None` if it isn't.
     pub archived_at: Option<Timestamp>,
+    /// With status `waiting`: the child run it waits on.
+    pub waiting_on: Option<RunRef>,
     pub status: RunStatus,
     pub status_since: Timestamp,
     pub reason: Option<String>,
@@ -691,6 +696,10 @@ pub mod attrs {
     /// at Stop), as opposed to a session that was just opened or resumed and
     /// hasn't been given anything yet (`false`). Only the former needs you.
     pub const CLAUDE_TURN_ENDED: &str = "claude_turn_ended";
+    /// The run's owner (an agent) can't go on until this run ends: `true` when
+    /// the agent started it as a background task (Claude Code wakes the agent
+    /// when it exits) or with `relay run --awaited`; `false` with `--service`.
+    pub const AWAITED: &str = "awaited";
     /// What the run is working towards, in one sentence. Agents report it
     /// with `claudash relay describe --goal …`.
     pub const GOAL: &str = "goal";

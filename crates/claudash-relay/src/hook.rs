@@ -65,6 +65,21 @@ pub struct Task {
     pub active_form: Option<String>,
 }
 
+/// A command a session started in the background (Bash/PowerShell with
+/// `run_in_background`), as `PreToolUse` saw it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BackgroundLaunch {
+    pub at_ms: u64,
+    pub command: String,
+}
+
+/// How long after a background launch a `relay run` it started may appear.
+pub const BACKGROUND_WINDOW_MS: u64 = 60_000;
+/// Background launches remembered per session.
+const MAX_BACKGROUND: usize = 8;
+/// Longest command kept for matching.
+const BACKGROUND_COMMAND_LEN: usize = 400;
+
 /// What the hooks of one session remember between calls.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionState {
@@ -93,6 +108,10 @@ pub struct SessionState {
     /// `relay describe --goal` ran for the session: no more reminders.
     #[serde(default)]
     pub goal_set: bool,
+    /// Commands the session started in the background lately (newest last),
+    /// for `relay run` to tell whether the agent awaits it.
+    #[serde(default)]
+    pub background: Vec<BackgroundLaunch>,
     /// The Claude app's file for this chat (found once) and the mtime its
     /// title was last read at, and that title.
     #[serde(default)]
@@ -143,6 +162,26 @@ fn session_start_reason(source: &str) -> Option<&'static str> {
         "startup" | "clear" => Some("waiting for your first prompt"),
         _ => Some("session started"),
     }
+}
+
+impl SessionState {
+    /// Remember a background launch; old ones (outside the window) go.
+    pub fn note_background(&mut self, command: String, now: u64) {
+        self.background.retain(|b| now.saturating_sub(b.at_ms) < BACKGROUND_WINDOW_MS);
+        self.background.push(BackgroundLaunch { at_ms: now, command });
+        let extra = self.background.len().saturating_sub(MAX_BACKGROUND);
+        self.background.drain(..extra);
+    }
+}
+
+/// The command of a Bash/PowerShell call made with `run_in_background`.
+fn background_command(p: &Value) -> Option<String> {
+    let tool = s(p, "tool_name")?;
+    let input = p.get("tool_input")?;
+    let background = input.get("run_in_background").and_then(Value::as_bool) == Some(true);
+    (matches!(tool, "Bash" | "PowerShell") && background)
+        .then(|| s(input, "command").map(|c| truncate(c, BACKGROUND_COMMAND_LEN)))
+        .flatten()
 }
 
 /// The fields used from Claude Code's `<session>/subagents/agent-<id>.meta.json`
@@ -597,6 +636,11 @@ pub fn map_hook(
                     st.started.remove(&k);
                 }
             }
+            // A command the agent runs in the background: Claude Code wakes the
+            // agent when it exits, so a `relay run` it starts is awaited.
+            if agent.is_none() && let Some(cmd) = background_command(p) {
+                st.note_background(cmd, now_ms());
+            }
             msgs.push(here(Level::Info, state(ReportedState::Running, None)));
         }
         "PostToolUse" | "PostToolUseFailure" => {
@@ -949,6 +993,19 @@ pub fn mark_described(state_dir: &Path, session: &str, title: bool, goal: bool) 
     with_session_state(state_dir, session, |st| {
         st.titled |= title;
         st.goal_set |= goal;
+    })
+}
+
+/// Did `session` start a background command in the last minute that ran
+/// this one? `needles`: what such a command would contain (`relay run`,
+/// the program or script name). Read without the lock (a quick look).
+pub fn launched_in_background(state_dir: &Path, session: &str, needles: &[String], now: u64) -> bool {
+    let Some(st) = fs::read(state_path(state_dir, session)).ok().and_then(|b| serde_json::from_slice::<SessionState>(&b).ok())
+    else {
+        return false;
+    };
+    st.background.iter().any(|b| {
+        now.saturating_sub(b.at_ms) < BACKGROUND_WINDOW_MS && needles.iter().any(|n| !n.is_empty() && b.command.contains(n.as_str()))
     })
 }
 

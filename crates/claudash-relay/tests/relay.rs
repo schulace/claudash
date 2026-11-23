@@ -209,6 +209,51 @@ async fn a_nested_relay_run_owns_its_output() {
     assert!(!format!("{:?}", outer).contains("claudash:"), "{:#?}", dump());
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_the_agent_started_in_the_background_is_awaited() {
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let g = global(d.path(), &fake.url);
+    // The agent runs `claudash relay run … -- train.py` as a background Bash command.
+    let pre = serde_json::json!({"session_id": "s1", "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "t1",
+        "tool_input": {"command": "claudash relay run --title Train -- child", "run_in_background": true}})
+    .to_string();
+    claudash_relay::hook::hook_with(&g, "PreToolUse", &TestEnv::new(&[]), &mut pre.as_bytes());
+    let awaited_attr = |name: &str| {
+        let all = fake.accepted();
+        for_run(&all, name).iter().find_map(|m| match &m.body {
+            Body::Run(r) => r.attrs.get("awaited").cloned(),
+            _ => None,
+        })
+    };
+    let run = |name: &'static str, extra: &'static [&'static str], env: TestEnv| {
+        let d = d.path().to_owned();
+        let url = fake.url.clone();
+        async move {
+            let mut rest = vec!["run", "--source", "demo", "--run", name];
+            rest.extend_from_slice(extra);
+            rest.push("--");
+            let cmd = child("child_inner_loss");
+            rest.extend(cmd.iter().map(String::as_str));
+            claudash_relay::execute(args(&d, &url, &rest), &env).await.unwrap()
+        }
+    };
+    // In that session's shell, right after: awaited.
+    run("bg", &[], TestEnv::new(&[("CLAUDE_CODE_SESSION_ID", "s1")])).await;
+    assert_eq!(awaited_attr("demo/bg"), Some(serde_json::json!(true)));
+    // A service never is; outside the session (no session id) nothing is said.
+    run("svc", &["--service"], TestEnv::new(&[("CLAUDE_CODE_SESSION_ID", "s1")])).await;
+    assert_eq!(awaited_attr("demo/svc"), Some(serde_json::json!(false)));
+    run("plain", &[], TestEnv::new(&[])).await;
+    assert_eq!(awaited_attr("demo/plain"), None);
+    // A step inside another relay run isn't the agent's job.
+    run("step", &[], TestEnv::new(&[("CLAUDE_CODE_SESSION_ID", "s1"), ("CLAUDASH_RUN", "demo/bg")])).await;
+    assert_eq!(awaited_attr("demo/step"), None);
+    // --awaited for a detached launch (no background task seen).
+    run("detached", &["--awaited"], TestEnv::new(&[("CLAUDE_CODE_SESSION_ID", "s2")])).await;
+    assert_eq!(awaited_attr("demo/detached"), Some(serde_json::json!(true)));
+}
+
 #[tokio::test]
 async fn run_takes_a_title_and_goal() {
     let fake = Fake::start().await;

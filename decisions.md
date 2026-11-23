@@ -207,3 +207,15 @@ After the first build (2026-11-23):
     mid-turn before lost).
   - A session that hasn't finished a turn (`claude_turn_ended` false) waits
     quietly: it isn't in Needs you and doesn't alert.
+- **2026-11-23: An agent waiting on its own job is `waiting`, not
+  needing you.**
+  - Awaited is detected when the job starts: the agent started it as a
+    Claude Code background task, which wakes it when the job ends.
+    `--awaited` covers detached launches, and `--service` covers servers
+    and watchers.
+  - While an awaited child runs, the idle agent is `waiting`: not in
+    Needs you, no alert. When the child ends, the agent needs you again.
+- **2026-11-23: claudash ships as a Claude Code plugin** (`plugin/`):
+  hooks, a skill with the job instructions, and the MCP server (token
+  from `$CLAUDASH_AGENT_TOKEN`). `install-hooks --remove` cleans up the
+  older settings.json hooks.

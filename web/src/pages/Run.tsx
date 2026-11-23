@@ -184,6 +184,11 @@ Its children are kept (they lose their owner link). This can't be undone.`)
         </button>
       </div>
       {r.reason && <div className="mt-1 text-sm text-subtext1">{r.reason}</div>}
+      {r.waiting_on && (
+        <div className="mt-1 text-sm text-subtext1">
+          waiting on its job <RunLink run={r.waiting_on} />
+        </div>
+      )}
       {claude && (
         <div className="mt-2">
           <ClaudeActions run={r.run} attrs={r.attrs} />

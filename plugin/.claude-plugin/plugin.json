@@ -1,0 +1,5 @@
+{
+  "name": "claudash",
+  "version": "0.1.0",
+  "description": "Connects Claude Code to claudash, a self-hosted dashboard for coding agents and the jobs they run: sessions report their status, progress and goal; long jobs run through `claudash relay run`; agents can ask the dashboard what needs you."
+}

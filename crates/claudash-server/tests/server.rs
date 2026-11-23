@@ -839,6 +839,54 @@ async fn waiting_in_the_queue_keeps_the_holder_alive() {
 }
 
 #[tokio::test]
+async fn an_agent_waiting_on_its_job_is_waiting_not_needing_you() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let summary = |runs: &[claudash_proto::api::RunSummary], name: &str| runs.iter().find(|r| r.run.to_string() == name).unwrap().clone();
+    let alerts = || async {
+        let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+        alerts.iter().filter(|a| a.run.to_string() == "claude-code/s").count()
+    };
+    let job = |name: &str, awaited: bool| {
+        line(json!({"kind": "run", "run": name, "owner": "claude-code/s", "level": "info", "attrs": {"awaited": awaited, "project": "p"}}))
+            + &line(json!({"kind": "heartbeat", "run": name, "level": "trace", "expect": "30s", "alive": true}))
+            + &line(json!({"kind": "state", "run": name, "level": "info", "state": "running"}))
+    };
+    // The agent starts a job it needs, then ends its turn.
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s", "level": "info", "attrs": {"project": "p"}}))).await;
+    c.ingest(&job("train/needed", true)).await;
+    c.ingest(&job("web/dev-server", false)).await;
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s", "level": "info", "attrs": {"claude_turn_ended": true}}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "claude-code/s", "level": "info", "state": "idle"}))).await;
+    for _ in 0..4 {
+        clock.advance(Duration::from_secs(20));
+        c.ingest(&line(json!({"kind": "heartbeat", "run": "train/needed", "level": "trace", "alive": true}))).await;
+        c.ingest(&line(json!({"kind": "heartbeat", "run": "web/dev-server", "level": "trace", "alive": true}))).await;
+        s.engine.tick().await;
+    }
+    let runs = c.runs(json!({})).await;
+    let agent = summary(&runs, "claude-code/s");
+    assert_eq!(agent.status, RunStatus::Waiting);
+    assert_eq!(agent.waiting_on.map(|r| r.to_string()).as_deref(), Some("train/needed"), "the awaited job, not the service");
+    assert_eq!(alerts().await, 0, "no 'finished its turn' while it waits");
+    let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
+    assert_eq!(projects[0].needs_you, 0);
+
+    // The job finishes: the agent is idle again, needs you, and alerts after the debounce.
+    c.ingest(&line(json!({"kind": "state", "run": "train/needed", "level": "info", "state": "done"}))).await;
+    let runs = c.runs(json!({})).await;
+    assert_eq!(summary(&runs, "claude-code/s").status, RunStatus::Idle);
+    clock.advance(Duration::from_secs(40));
+    s.engine.tick().await;
+    assert_eq!(alerts().await, 1);
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn a_job_with_a_busy_step_is_not_silent() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));

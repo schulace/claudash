@@ -197,8 +197,27 @@ pub fn diff(old: &str, new: &str, path: &Path) -> String {
     similar::TextDiff::from_lines(old, new).unified_diff().context_radius(3).header(&name, &name).to_string()
 }
 
-/// Returns (old text, new text).
-pub fn plan(path: &Path, command: &str) -> anyhow::Result<(String, String)> {
+/// Removes our hook entries (e.g. when the claudash plugin takes over),
+/// keeping everyone else's; groups and events left empty go too.
+pub fn remove_hooks(settings: &mut Json) {
+    let Some(events) = settings.obj_mut().and_then(|o| o.iter_mut().find(|(k, _)| k == "hooks")).and_then(|(_, v)| v.obj_mut())
+    else {
+        return;
+    };
+    for (_, groups) in events.iter_mut() {
+        let Json::Arr(groups) = groups else { continue };
+        for g in groups.iter_mut() {
+            if let Some(Json::Arr(hs)) = g.obj_mut().and_then(|o| o.iter_mut().find(|(k, _)| k == "hooks")).map(|(_, v)| v) {
+                hs.retain(|h| !is_ours(h));
+            }
+        }
+        groups.retain(|g| !matches!(g.get("hooks"), Some(Json::Arr(hs)) if hs.is_empty()));
+    }
+    events.retain(|(_, v)| !matches!(v, Json::Arr(gs) if gs.is_empty()));
+}
+
+/// Returns (old text, new text): ours added (`command`), or removed (`None`).
+pub fn plan(path: &Path, command: Option<&str>) -> anyhow::Result<(String, String)> {
     let old = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -209,18 +228,27 @@ pub fn plan(path: &Path, command: &str) -> anyhow::Result<(String, String)> {
     } else {
         serde_json::from_str(&old).with_context(|| format!("{} is not valid JSON", path.display()))?
     };
-    add_hooks(&mut settings, command)?;
+    match command {
+        Some(c) => add_hooks(&mut settings, c)?,
+        None => remove_hooks(&mut settings),
+    }
     let mut new = serde_json::to_string_pretty(&settings)?;
     new.push('\n');
     Ok((old, new))
 }
 
-pub fn install(project: Option<&Path>, user: bool, yes: bool, command: Option<&str>) -> anyhow::Result<()> {
+/// `remove`: take our hooks out instead of adding them.
+pub fn install(project: Option<&Path>, user: bool, yes: bool, command: Option<&str>, remove: bool) -> anyhow::Result<()> {
     let path = settings_path(project, user)?;
     let command = command.map(str::to_owned).unwrap_or_else(default_command);
-    let (old, new) = plan(&path, &command)?;
+    if remove && !path.exists() {
+        println!("{} doesn't exist: no claudash hooks to remove.", path.display());
+        return Ok(());
+    }
+    let (old, new) = plan(&path, (!remove).then_some(command.as_str()))?;
     if old == new {
-        println!("{} already has the claudash hooks.", path.display());
+        let state = if remove { "has no claudash hooks" } else { "already has the claudash hooks" };
+        println!("{} {state}.", path.display());
         return Ok(());
     }
     print!("{}", diff(&old, &new, &path));
@@ -256,7 +284,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("settings.json");
         std::fs::write(&p, old).unwrap();
-        let (_, new) = plan(&p, "/bin/claudash").unwrap();
+        let (_, new) = plan(&p, Some("/bin/claudash")).unwrap();
         let v: Json = serde_json::from_str(&new).unwrap();
         let Json::Obj(top) = &v else { panic!() };
         let keys: Vec<&str> = top.iter().map(|(k, _)| k.as_str()).collect();
@@ -274,7 +302,7 @@ mod tests {
         }
         // idempotent
         std::fs::write(&p, &new).unwrap();
-        let (again_old, again_new) = plan(&p, "/bin/claudash").unwrap();
+        let (again_old, again_new) = plan(&p, Some("/bin/claudash")).unwrap();
         assert_eq!(again_old, again_new);
         assert!(diff(old, &new, &p).contains("+"));
     }
@@ -282,10 +310,46 @@ mod tests {
     #[test]
     fn writes_only_with_yes() {
         let d = tempfile::tempdir().unwrap();
-        install(Some(d.path()), false, false, Some("claudash")).unwrap();
+        install(Some(d.path()), false, false, Some("claudash"), false).unwrap();
         assert!(!d.path().join(".claude/settings.json").exists());
-        install(Some(d.path()), false, true, Some("claudash")).unwrap();
+        install(Some(d.path()), false, true, Some("claudash"), false).unwrap();
         let t = std::fs::read_to_string(d.path().join(".claude/settings.json")).unwrap();
         assert!(t.contains("claudash relay hook SessionStart"));
+    }
+
+    #[test]
+    fn remove_keeps_everyone_elses() {
+        let old = r#"{"hooks": {
+  "Stop": [{"hooks": [{"type": "command", "command": "notify-me"}]}],
+  "PreToolUse": [{"hooks": [{"type": "command", "command": "/bin/claudash relay hook PreToolUse"}]}]
+}, "model": "opus"}"#;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("settings.json");
+        std::fs::write(&p, old).unwrap();
+        let (_, with) = plan(&p, Some("/bin/claudash")).unwrap();
+        std::fs::write(&p, &with).unwrap();
+        let (_, without) = plan(&p, None).unwrap();
+        let v: Json = serde_json::from_str(&without).unwrap();
+        let hooks = v.get("hooks").unwrap();
+        assert!(!without.contains(" relay hook "), "{without}");
+        assert!(hooks.get("PreToolUse").is_none(), "events left empty go");
+        let Some(Json::Arr(stop)) = hooks.get("Stop") else { panic!() };
+        assert_eq!(stop.len(), 1, "the user's Stop hook stays");
+        assert!(v.get("model").is_some());
+    }
+
+    #[test]
+    fn the_plugin_registers_every_event() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/hooks/hooks.json");
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let hooks = v["hooks"].as_object().unwrap();
+        let mut got: Vec<&str> = hooks.keys().map(String::as_str).collect();
+        let mut want: Vec<&str> = EVENTS.to_vec();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want, "plugin/hooks/hooks.json matches hook::EVENTS");
+        for (event, groups) in hooks {
+            assert_eq!(groups[0]["hooks"][0]["command"], format!("claudash relay hook {event}"));
+        }
     }
 }

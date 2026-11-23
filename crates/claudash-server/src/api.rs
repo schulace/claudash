@@ -151,7 +151,7 @@ pub async fn run(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
     let r = match q {
         Query::Runs(f) => store.runs(f).await.map(|(v, runs)| (v, Reply::Runs { runs })),
         Query::Run { run } => match store.run_detail(run).await.map_err(store_error)? {
-            (v, Some(d)) => Ok((v, Reply::Run(d))),
+            (v, Some(d)) => Ok((v, Reply::Run(Box::new(d)))),
             (_, None) => return Err(api_error(ErrorCode::NotFound, format!("no run {run}"))),
         },
         Query::Series(sq) => store.series(sq).await.map(|(v, series)| (v, Reply::Series { series })),
@@ -513,6 +513,7 @@ mod tests {
             archived: false,
             archived_at: None,
             title_by_user: false,
+            waiting_on: None,
         }
     }
 

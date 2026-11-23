@@ -1038,6 +1038,7 @@ mod tests {
             lease_only: false,
             archived_at: None,
             user_title: None,
+            waiting_on: None,
             other_owners: vec![],
             project: None,
             archived_self: false,
@@ -1052,7 +1053,7 @@ mod tests {
             owner_id: owner.map(|o| o.0),
             first_seen_us: first,
             last_seen_us: first,
-            doc: doc(attrs, owner.map(|o| o.1)),
+            doc: Box::new(doc(attrs, owner.map(|o| o.1))),
         }
     }
 

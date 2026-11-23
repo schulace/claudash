@@ -34,8 +34,8 @@ use clap::{Args, Subcommand};
 use claudash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LockMode};
 use claudash_proto::ingest::{Body, Event, Level, ReportedState, RunMeta, StateChange};
 use claudash_proto::{Attrs, Duration as WireDuration, ResourceName, RunRef};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 fn parse_duration(s: &str) -> Result<Duration, String> {
     humantime::parse_duration(s.trim()).map_err(|e| format!("{e} (use units, e.g. 30s, 5m, 1h 30m)"))
@@ -98,13 +98,44 @@ pub struct RunIdOpts {
     /// What the job is working towards, in one sentence (shown under its title).
     #[arg(long)]
     pub goal: Option<String>,
+    /// The agent that started this can't go on until it ends (while it runs, the
+    /// agent shows as waiting, not as needing you). Automatic for a job the
+    /// session started as a background task; use this for detached launches.
+    #[arg(long, conflicts_with = "service")]
+    pub awaited: bool,
+    /// A long-lived service (dev server, watcher): never awaited.
+    #[arg(long)]
+    pub service: bool,
 }
 
 impl RunIdOpts {
-    /// `--goal` as run attrs, added to `extra`.
-    fn described(&self, mut extra: Attrs) -> Attrs {
+    /// Whether the agent that started this job waits for it: `--service` /
+    /// `--awaited`, else true if the Claude Code session whose shell runs it
+    /// just started it as a background task. Only for a job right under the
+    /// session, not a step inside another relay run.
+    fn awaited_by_agent(&self, env: &dyn Env, state_dir: &Path, cmd: &[String]) -> Option<bool> {
+        if self.service {
+            return Some(false);
+        }
+        if self.awaited {
+            return Some(true);
+        }
+        if env.var("CLAUDASH_RUN").is_some() {
+            return None;
+        }
+        let session = env.var("CLAUDE_CODE_SESSION_ID")?;
+        let needles = ["relay run".to_owned(), "relay lock".to_owned(), wrap::default_source(cmd)];
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        hook::launched_in_background(state_dir, &session, &needles, now).then_some(true)
+    }
+
+    /// `--goal` and whether the agent awaits it, as run attrs added to `extra`.
+    fn job_attrs(&self, env: &dyn Env, state_dir: &Path, cmd: &[String], mut extra: Attrs) -> Attrs {
         if let Some(g) = self.goal.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
             extra.insert(claudash_proto::api::attrs::GOAL.into(), g.into());
+        }
+        if let Some(a) = self.awaited_by_agent(env, state_dir, cmd) {
+            extra.insert(claudash_proto::api::attrs::AWAITED.into(), a.into());
         }
         extra
     }
@@ -247,6 +278,10 @@ pub enum RelayCmd {
         /// Command prefix for the hook entries. Default: this executable's path.
         #[arg(long)]
         command: Option<String>,
+        /// Remove the claudash hooks instead (e.g. once the claudash plugin is
+        /// installed, which brings its own).
+        #[arg(long)]
+        remove: bool,
     },
 }
 
@@ -265,7 +300,7 @@ async fn cmd_run(ctx: &Ctx, env: &dyn Env, id: RunIdOpts, cmd: Vec<String>) -> a
     let owner = config::resolve_owner(id.owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
     let run = run_ref_for(&id, &cmd);
     let session = Session::start(ctx, run, owner)?;
-    wrap::announce(&session, &cmd, id.title.as_deref(), id.expect, id.described(Attrs::new())).await;
+    wrap::announce(&session, &cmd, id.title.as_deref(), id.expect, id.job_attrs(env, &ctx.state_dir, &cmd, Attrs::new())).await;
     let relay_id = session.pipeline.relay_id().to_owned();
     let code = wrap::exec(&session, exec_opts(&id, cmd, relay_id, None)).await?;
     session.finish(id.flush_timeout).await;
@@ -313,7 +348,7 @@ async fn cmd_lock(ctx: &Ctx, env: &dyn Env, l: LeaseOpts, fail_open: bool, id: R
     let session = Session::start(ctx, run.clone(), owner)?;
     let mut extra = Attrs::new();
     extra.insert("lock".into(), l.resource.clone().into());
-    wrap::announce(&session, &cmd, id.title.as_deref(), id.expect, id.described(extra)).await;
+    wrap::announce(&session, &cmd, id.title.as_deref(), id.expect, id.job_attrs(env, &ctx.state_dir, &cmd, extra)).await;
     let req = acquire_req(&l, run.clone(), Some(cmd.join(" ")))?;
     let mut a = Attrs::new();
     a.insert("resource".into(), l.resource.clone().into());
@@ -370,7 +405,7 @@ fn holder_from(flag: Option<&str>, env: &dyn Env) -> anyhow::Result<RunRef> {
 /// `run` meta for a lease holder named by `relay acquire`: its working
 /// directory, host and project (from the directory's checkout), and its
 /// owner, so it lands in the right project like a `relay run` would.
-fn holder_meta(holder: RunRef, owner: Option<RunRef>, cwd: &std::path::Path) -> claudash_proto::ingest::Message {
+fn holder_meta(holder: RunRef, owner: Option<RunRef>, cwd: &Path) -> claudash_proto::ingest::Message {
     let mut attrs = Attrs::new();
     attrs.insert(claudash_proto::api::attrs::CWD.into(), cwd.display().to_string().into());
     attrs.insert("host".into(), ident::host().into());
@@ -523,8 +558,8 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
             lock::release(&ctx.client()?, lease).await?;
             Ok(0)
         }
-        RelayCmd::InstallHooks { project, user, yes, command } => {
-            install::install(project.as_deref(), user, yes, command.as_deref())?;
+        RelayCmd::InstallHooks { project, user, yes, command, remove } => {
+            install::install(project.as_deref(), user, yes, command.as_deref(), remove)?;
             Ok(0)
         }
     }

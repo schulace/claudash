@@ -30,7 +30,11 @@ archived: boolean,
 /**
  * When it was archived (for "recently archived"); `None` if it isn't.
  */
-archived_at: string | null, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 
+archived_at: string | null, 
+/**
+ * With status `waiting`: the child run it waits on.
+ */
+waiting_on: RunRef | null, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 
 /**
  * The run's message counter so far.
  */

@@ -1,0 +1,70 @@
+---
+name: claudash
+description: How to run long jobs, take the GPU, and report goals so they show on the claudash dashboard. Use whenever you start anything that runs longer than a minute (training, generation, evaluation, benchmarks, big builds), start a server or watcher, need exclusive GPU access, or set or change what this session is working towards.
+---
+
+# Reporting to claudash
+
+The user watches this session and everything it starts on the claudash
+dashboard (no tmux windows or visible terminals). This session already
+reports itself through the plugin's hooks. Jobs you start only show up if
+you start them through the relay.
+
+## Long jobs
+
+```bash
+claudash relay run --title "<short title>" --goal "<one sentence>" -- <command>
+```
+
+- The job nests under this session and shows status, logs, progress and
+  process stats. The user gets pinged if it fails or goes quiet.
+- **Run it as a background command** (`run_in_background`) when you need its
+  result before you can continue. Claude Code wakes you when it exits, and
+  the dashboard shows you as *waiting on that job* rather than as waiting
+  for the user.
+- **Detached launches** (a new terminal, `nohup`, a scheduled task) aren't
+  seen as yours to wait on. Add `--awaited` if you need the result. Also
+  carry `CLAUDASH_OWNER` and `CLAUDE_CODE_SESSION_ID` into the new process,
+  so the job still nests under this session.
+- **Servers and watchers** that never finish (dev servers, file watchers,
+  TensorBoard): add `--service`, so they never count as something you wait on.
+- Steps inside a job (a script running `claudash relay run` itself) nest
+  under the job automatically, and their output isn't recorded twice.
+
+## The GPU
+
+```bash
+claudash relay lock gpu0 --exclusive -- <command>
+```
+
+It waits its turn behind a running job instead of starting a second one,
+and releases the GPU when the command exits.
+
+## Progress the dashboard can chart
+
+Print one of these and it becomes a metric and a progress bar:
+
+- `key=value` lines: `epoch=3 epoch_total=30 loss=0.21`
+- tqdm bars
+- usual trainer output: `{'loss': 0.42, 'epoch': 1.0}`,
+  `Epoch 3/30 - loss: 0.21`, `Epoch [1/5], Step [100/600], Loss: 0.2154`
+
+Plain lines are kept as logs. Output only written to a file isn't seen;
+`claudash relay watch <file>` picks that up.
+
+## This session's goal
+
+As soon as you understand the task, and whenever it changes:
+
+```bash
+claudash relay describe --goal "<one sentence: what you're working towards>"
+```
+
+In the Claude desktop app the chat's own title is used. Elsewhere, add
+`--title "<3-6 words>"`. Subagents need nothing: their task is used.
+
+## Asking the dashboard
+
+If the `claudash` MCP server is connected, it answers "what needs me",
+"how far along is training" and "pull up the dashboard for this project"
+in one call.

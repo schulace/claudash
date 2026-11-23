@@ -65,6 +65,10 @@ pub struct RunDoc {
     /// the producer: `relay describe`, a first prompt, `relay run`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_title: Option<String>,
+    /// An awaited child run that is still running (worked out by the engine):
+    /// an idle agent with one is `waiting`, not idle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<RunRef>,
 }
 
 impl RunDoc {
@@ -86,6 +90,7 @@ impl RunDoc {
             project: self.project.clone(),
             archived: self.archived,
             archived_at: self.archived_at,
+            waiting_on: self.waiting_on.clone(),
         }
     }
 }
@@ -240,6 +245,7 @@ pub fn status_str(s: RunStatus) -> &'static str {
         RunStatus::Done => "done",
         RunStatus::Silent => "silent",
         RunStatus::Lost => "lost",
+        RunStatus::Waiting => "waiting",
     }
 }
 

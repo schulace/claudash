@@ -130,6 +130,16 @@ function Goal({ attrs }: { attrs: RunSummary["attrs"] }) {
   );
 }
 
+/** "waiting on <job>" for an agent whose job it needs is still running. */
+function WaitingOn({ r }: { r: RunSummary }) {
+  if (!r.waiting_on) return null;
+  return (
+    <div className="truncate text-xs text-subtext1">
+      waiting on <RunLink run={r.waiting_on} />
+    </div>
+  );
+}
+
 function RunRow({ n, depth }: { n: RunNode; depth: number }) {
   const r = n.run;
   const view = useResolvedView(r);
@@ -174,6 +184,7 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
         </div>
         <Goal attrs={r.attrs} />
         {r.title && <div className="truncate text-xs text-muted">{r.run}</div>}
+        <WaitingOn r={r} />
         {r.reason && !isFinal(r.status) && (
           <div className="truncate text-xs text-subtext1">{r.reason}</div>
         )}

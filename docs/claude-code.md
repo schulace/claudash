@@ -89,28 +89,43 @@ claudash relay send --run test/hello msg="hello from $(hostname)"
 
 A run `test/hello` should appear on the dashboard.
 
-## 3. Install the hooks
+## 3. Install the claudash plugin (recommended)
 
-For **every project** on this machine (recommended):
+The plugin in `plugin/` bundles everything Claude Code needs:
+
+- **hooks** for every lifecycle event (they call `claudash relay hook <Event>`,
+  so `claudash` must be on PATH);
+- a **`claudash` skill**: how to run long jobs (`relay run --title --goal`),
+  take the GPU, mark services, print progress, and set the session's goal;
+- the **MCP server** (`claudash`), reached at `$CLAUDASH_URL`
+  (default `http://127.0.0.1:7700`) with the agent token in
+  `$CLAUDASH_AGENT_TOKEN` (the `[[agent]]` line of `tokens.toml`). Without
+  that variable it just fails to connect.
+
+Install it from the folder, which is its own one-plugin marketplace:
 
 ```bash
-claudash relay install-hooks --user          # shows the change to ~/.claude/settings.json
-claudash relay install-hooks --user --yes    # writes it (keeps a .bak)
+claude plugin marketplace add ~/prog/claudash/plugin
+claude plugin install claudash@claudash
 ```
 
-Or for **one project only** (writes `<repo>/.claude/settings.json`, which
-you may not want to commit):
+If you installed hooks into `settings.json` earlier, take those out, or
+every event is reported twice:
 
 ```bash
-claudash relay install-hooks --project ~/prog/adfucker --yes
+claudash relay install-hooks --user --remove          # shows the change
+claudash relay install-hooks --user --remove --yes    # writes it (keeps a .bak)
 ```
 
-This adds one entry per event, each like
-`<path to claudash> relay hook PreToolUse`. Your other hooks are kept.
-Re-running it is safe: it replaces its own entries and nothing else.
+**Restart your Claude Code sessions**: plugins and hooks are read when a
+session starts.
 
-**Restart your Claude Code sessions**: hooks are read when a session
-starts.
+### Without the plugin
+
+`claudash relay install-hooks --user --yes` writes the same hooks into
+`~/.claude/settings.json` (with this binary's full path), and
+`--project <repo>` into one project's `.claude/settings.json`. Your other
+hooks are kept, and re-running it only replaces its own entries.
 
 ## 4. Check the project it will use
 
