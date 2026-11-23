@@ -12,6 +12,7 @@ pub use jiff::Timestamp;
 
 /// A span of time, serialized as a string with units: `"250ms"`, `"30s"`,
 /// `"5m"`, `"1h 30m"` (humantime syntax). Numbers are rejected.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, type = "string"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Duration(pub std::time::Duration);

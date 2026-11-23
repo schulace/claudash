@@ -104,12 +104,14 @@ macro_rules! string_newtype {
 }
 
 /// A kind of producer: `claude-code`, `train-seg`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Source(String);
 string_newtype!(Source, "source", MAX_SOURCE_LEN, SOURCE_PATTERN, SOURCE_RE);
 
 /// A lockable resource: `gpu0`, `bench`, `disk-heavy`. Same rules as [`Source`].
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ResourceName(String);
@@ -117,12 +119,14 @@ string_newtype!(ResourceName, "resource name", MAX_SOURCE_LEN, SOURCE_PATTERN, S
 
 /// One instance of a source: a session ID, a run name. Any printable text,
 /// no control characters. May contain `/`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RunName(String);
 string_newtype!(RunName, "run name", MAX_RUN_NAME_LEN, PRINTABLE_PATTERN, PRINTABLE_RE);
 
 /// A metric (series) name inside a run. Dotted hierarchy, e.g. `loss.train`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct MetricName(String);
@@ -132,6 +136,7 @@ string_newtype!(MetricName, "metric name", MAX_METRIC_NAME_LEN, METRIC_NAME_PATT
 /// wrote it (after the relay flattens nesting with `.`). Any printable text.
 /// Ingest rules and views refer to fields by this name; the default rule
 /// turns it into a [`MetricName`] by cleaning it up.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct FieldName(String);
@@ -139,6 +144,7 @@ string_newtype!(FieldName, "field name", MAX_FIELD_NAME_LEN, PRINTABLE_PATTERN, 
 
 /// Globally identifies a run. On the wire: `"source/run"`, split at the first
 /// `/` (sources can't contain `/`, run names can).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, type = "string"))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RunRef {

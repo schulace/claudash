@@ -27,6 +27,7 @@ pub type LeaseId = u64;
 /// goes `lost`.
 pub const DEFAULT_LEASE_TTL: Duration = Duration::from_secs(5 * 60);
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -37,6 +38,7 @@ pub enum Request {
 // ---------------------------------------------------------------- queries
 
 /// Every query can be watched: its first reply is the same as over HTTP.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "q", rename_all = "snake_case")]
 pub enum Query {
@@ -69,6 +71,7 @@ pub enum Query {
 /// Run filters. Each condition uses an index where one exists (owner,
 /// source + first_seen, status, indexed attrs); the rest are checked on the
 /// narrowed candidates.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunFilter {
@@ -98,6 +101,7 @@ pub struct RunFilter {
 
 /// A condition on a run attr. `path` is a list of keys into the attrs
 /// object (`["opt", "lr"]`), which maps to chained `->` / `->>` in SQL.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttrFilter {
@@ -108,6 +112,7 @@ pub struct AttrFilter {
     pub value: serde_json::Value,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttrOp {
@@ -120,6 +125,7 @@ pub enum AttrOp {
     Exists,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeriesQuery {
@@ -139,6 +145,7 @@ fn default_max_points() -> u32 {
     1500
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventQuery {
@@ -159,6 +166,7 @@ fn default_event_limit() -> u32 {
 
 // ---------------------------------------------------------------- commands
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
@@ -191,6 +199,7 @@ pub enum Command {
     DeleteRun { run: RunRef },
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mute", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MuteTarget {
@@ -199,6 +208,7 @@ pub enum MuteTarget {
     Rule { rule: String },
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcquireReq {
@@ -222,6 +232,7 @@ pub struct AcquireReq {
     pub note: Option<String>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LockMode {
@@ -234,6 +245,7 @@ pub enum LockMode {
 // ---------------------------------------------------------------- replies
 
 /// `{"ok": Reply}` or `{"error": ApiError}`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Response {
@@ -241,6 +253,7 @@ pub enum Response {
     Error(ApiError),
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiError {
@@ -248,6 +261,7 @@ pub struct ApiError {
     pub message: String,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -260,6 +274,7 @@ pub enum ErrorCode {
     Internal,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
@@ -279,6 +294,7 @@ pub enum Reply {
 }
 
 /// Pushed to a watcher after the first reply.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "update", rename_all = "snake_case")]
 pub enum Update {
@@ -297,6 +313,7 @@ pub enum Update {
     Resync,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rejected {
     pub index: u32,
@@ -305,6 +322,7 @@ pub struct Rejected {
 
 /// A run's state as the server sees it: what producers report, plus what
 /// the server works out from timing.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
@@ -332,6 +350,7 @@ impl From<ReportedState> for RunStatus {
     }
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSummary {
     pub id: RunId,
@@ -352,6 +371,7 @@ pub struct RunSummary {
     pub latest: std::collections::BTreeMap<MetricName, Value>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunDetail {
     pub summary: RunSummary,
@@ -361,6 +381,7 @@ pub struct RunDetail {
     pub ancestors: Vec<RunRef>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeriesInfo {
     pub run: RunRef,
@@ -373,6 +394,7 @@ pub struct SeriesInfo {
 
 /// Chart data in columns (uPlot-friendly). Times are integer microseconds
 /// since the unix epoch, in fields named `*_us`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 pub enum SeriesData {
@@ -400,6 +422,7 @@ pub enum SeriesData {
     },
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventView {
     pub run: RunRef,
@@ -410,6 +433,7 @@ pub struct EventView {
 }
 
 /// What the server knows about one field of a source.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldInfo {
     pub source: Source,
@@ -427,6 +451,7 @@ pub struct FieldInfo {
     pub suggestion: Option<crate::rules::FieldUse>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlertState {
@@ -436,6 +461,7 @@ pub enum AlertState {
     Resolved,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlertView {
     pub id: AlertId,
@@ -447,6 +473,7 @@ pub struct AlertView {
     pub message: String,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceView {
     pub name: ResourceName,
@@ -456,6 +483,7 @@ pub struct ResourceView {
     pub queue: Vec<LeaseView>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeaseView {
     pub id: LeaseId,
@@ -469,6 +497,7 @@ pub struct LeaseView {
     pub expires: Option<Timestamp>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum LeaseState {
@@ -481,6 +510,7 @@ pub enum LeaseState {
     Expired,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub version: String,

@@ -1,0 +1,16 @@
+[package]
+name = "dash-relay"
+description = "dash relay: parse lines from scripts, files and agent hooks, and ship them to the server"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+dash-proto.workspace = true
+tokio.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true

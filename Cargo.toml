@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/dash-proto"]
+members = ["crates/dash-proto", "crates/dash-server", "crates/dash-relay", "crates/dash"]
 
 [workspace.package]
 edition = "2024"
@@ -14,3 +14,12 @@ jiff = { version = "0.2", features = ["serde"] }
 humantime = "2"
 thiserror = "2"
 regex = "1"
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive", "env"] }
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+dash-proto = { path = "crates/dash-proto" }
+dash-server = { path = "crates/dash-server" }
+dash-relay = { path = "crates/dash-relay" }
+ts-rs = { version = "12", features = ["serde-json-impl", "jiff-impl", "no-serde-warnings"] }

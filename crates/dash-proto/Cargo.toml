@@ -12,3 +12,7 @@ jiff.workspace = true
 humantime.workspace = true
 thiserror.workspace = true
 regex.workspace = true
+ts-rs = { workspace = true, optional = true }
+
+[features]
+ts = ["dep:ts-rs"]

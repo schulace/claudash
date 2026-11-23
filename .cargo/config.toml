@@ -1,0 +1,4 @@
+[env]
+# ts-rs: generated TypeScript types for the frontend (cargo test -p dash-proto --features ts)
+TS_RS_EXPORT_DIR = { value = "web/src/gen", relative = true }
+TS_RS_LARGE_INT = "number"

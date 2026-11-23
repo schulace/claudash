@@ -18,6 +18,7 @@ fn default_version() -> u16 {
 }
 
 /// A batch of messages from one sender.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
@@ -30,6 +31,7 @@ pub struct Batch {
 }
 
 /// The relay (or other sender) that produced a batch.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Origin {
@@ -44,6 +46,7 @@ pub struct Origin {
 }
 
 /// One message about one run.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     /// Sequence number per [`Origin::relay`], strictly increasing. The server
@@ -72,6 +75,7 @@ pub struct Message {
     pub body: Body,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
@@ -83,6 +87,7 @@ pub enum Level {
 }
 
 /// What a message says. Tagged by `"kind"`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Body {
@@ -101,6 +106,7 @@ pub enum Body {
 /// applies the source's ingest rules ([`crate::rules::IngestRules`]) to turn
 /// fields into metric points, run attrs, the timestamp, the step, and so on.
 /// The record itself is not stored.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Record {
@@ -114,6 +120,7 @@ pub struct Record {
     pub fields: BTreeMap<FieldName, Scalar>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StreamKind {
@@ -128,6 +135,7 @@ pub enum StreamKind {
 
 /// A raw field value. JSON types are kept as sent; the relay turns logfmt
 /// values that parse as numbers or `true`/`false` into numbers or bools.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Scalar {
@@ -141,6 +149,7 @@ pub enum Scalar {
 ///
 /// `step` is optional. Every point also gets `n`, the run's message counter
 /// (see `docs/design.md` §3.4), which views can use as the x-axis.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Metric {
@@ -150,6 +159,7 @@ pub struct Metric {
 }
 
 /// A metric value. JSON can't carry NaN or infinities, so they are strings.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -159,6 +169,7 @@ pub enum Value {
     NonFinite(NonFinite),
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum NonFinite {
     #[serde(rename = "NaN")]
@@ -210,6 +221,7 @@ impl NonFinite {
 
 /// The states a producer can report. The server adds derived states; see
 /// [`crate::api::RunStatus`].
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReportedState {
@@ -225,6 +237,7 @@ pub enum ReportedState {
     Done,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StateChange {
@@ -235,6 +248,7 @@ pub struct StateChange {
 }
 
 /// A structured event.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event {
@@ -248,6 +262,7 @@ pub struct Event {
 }
 
 /// "Still alive."
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Heartbeat {
@@ -264,6 +279,7 @@ pub struct Heartbeat {
 
 /// Create or update run metadata. Runs are also created implicitly by their
 /// first message of any kind.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunMeta {

@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 
 /// Ingest rules for one source. Fields without a rule get
 /// [`FieldUse::Default`].
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IngestRules {
@@ -25,6 +26,7 @@ pub struct IngestRules {
     pub fields: BTreeMap<FieldName, FieldRule>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldRule {
@@ -36,6 +38,7 @@ pub struct FieldRule {
 }
 
 /// What a field is used for at ingest.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "as", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FieldUse {
@@ -63,6 +66,7 @@ pub enum FieldUse {
 }
 
 /// How to read a timestamp field. Always explicit.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TsUnit {
@@ -77,6 +81,7 @@ pub enum TsUnit {
 // ---------------------------------------------------------------- views
 
 /// Display rules for a source (or a single run, which overrides its source).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct View {
@@ -93,6 +98,7 @@ pub struct View {
     pub pinned: Option<MetricName>,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ViewScope {
@@ -102,6 +108,7 @@ pub enum ViewScope {
 
 /// Points of one message share `(run, n)`, so any series can be the x-axis
 /// for the others.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "x", rename_all = "snake_case", deny_unknown_fields)]
 pub enum XAxis {
@@ -116,6 +123,7 @@ pub enum XAxis {
     Series { name: MetricName },
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeriesView {
@@ -136,6 +144,7 @@ pub struct SeriesView {
 }
 
 /// How to render a numeric series' values.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "as", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Display {
@@ -150,6 +159,7 @@ pub enum Display {
     Percent,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DurUnit {
@@ -161,6 +171,7 @@ pub enum DurUnit {
 
 /// A progress bar, computed in the browser from stored series: fraction,
 /// rate and ETA (see `docs/design.md` §7).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressDef {
@@ -176,6 +187,7 @@ pub struct ProgressDef {
     pub zero_based: bool,
 }
 
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "from", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Total {
