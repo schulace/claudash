@@ -12,13 +12,16 @@ use crate::locks::{LockChanges, LockError, LockManager};
 use crate::runstate::{Touch, derive, status_level};
 use crate::store::sqlite::event_level;
 use crate::store::{BUCKET_WIDTHS, BucketDelta, Loaded, Op, PointRow, SeriesId, Store, merge_patch};
-use dash_proto::api::{Command, ErrorCode, EventView, MuteView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, events};
+use crate::projects;
+use dash_proto::api::{
+    Command, ErrorCode, EventView, MuteView, ProjectSettings, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, attrs, events,
+};
 use dash_proto::ingest::{Batch, Body, Event, Level, Message, ReportedState, Value};
 use dash_proto::rules::IngestRules;
 use dash_proto::{Attrs, Duration, FieldName, MetricName, RunRef, Source};
 use jiff::Timestamp;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
@@ -70,6 +73,11 @@ struct Tx {
     mutes_dirty: bool,
     /// Runs created in this transaction that haven't had their first status event.
     created: HashSet<RunId>,
+    /// Runs whose project may have changed (own attr or owner link); their
+    /// subtrees are re-derived at flush.
+    project_roots: BTreeSet<RunId>,
+    /// Projects whose counts or settings may have changed.
+    touched_projects: BTreeSet<String>,
     replies: Vec<(oneshot::Sender<ApiResult>, ApiResult)>,
     done: Vec<oneshot::Sender<()>>,
 }
@@ -95,6 +103,9 @@ pub(super) struct Core {
     locks: LockManager,
     alerts: AlertEngine,
     pending_locks: LockChanges,
+    projects: BTreeMap<String, ProjectSettings>,
+    /// Re-derive every run's project at the next flush (after loading).
+    rederive_all: bool,
     next_run: RunId,
     next_series: SeriesId,
     next_event: u64,
@@ -133,6 +144,8 @@ impl Core {
             fields: HashMap::new(),
             locks: LockManager::new(1),
             pending_locks: LockChanges::default(),
+            projects: BTreeMap::new(),
+            rederive_all: true,
             next_run: 1,
             next_series: 1,
             next_event: 1,
@@ -171,6 +184,8 @@ impl Core {
             self.series.insert((s.run_id, s.name), SeriesMem { id: s.id, doc: s.doc });
         }
         self.hwm = l.hwm.into_iter().collect();
+        self.projects = l.projects.into_iter().map(|p| (p.id.clone(), p)).collect();
+        self.rederive_all = true;
         self.rules = l.ingest_rules.into_iter().map(|r| (r.source.clone(), r)).collect();
         self.fields = l.fields.into_iter().map(|(s, f, d)| ((s, f), d)).collect();
         self.next_event = l.max_event_id + 1;
@@ -229,6 +244,7 @@ impl Core {
             heartbeat_seen: false,
             implicit,
             other_owners: vec![],
+            project: None,
         };
         self.by_ref.insert(run.clone(), id);
         self.runs.insert(
@@ -244,6 +260,7 @@ impl Core {
             },
         );
         tx.dirty_runs.insert(id);
+        tx.project_roots.insert(id);
         if !implicit {
             tx.created.insert(id);
         }
@@ -300,6 +317,7 @@ impl Core {
         let r = self.run_mut(tx, id);
         r.doc.owner = Some(owner.clone());
         r.owner_id = Some(owner_id);
+        tx.project_roots.insert(id);
     }
 
     /// Record that a message arrived; reopen a finished run if needed.
@@ -371,6 +389,9 @@ impl Core {
             return;
         }
         self.run_mut(tx, id).doc.attrs.insert(key.clone(), value.clone());
+        if key == attrs::PROJECT {
+            tx.project_roots.insert(id);
+        }
         let msg = format!("{key} = {value}");
         self.sys_event(tx, id, ts, Level::Info, events::ATTR_CHANGED, msg, json!({"key": key, "from": old, "to": value}));
     }
@@ -490,6 +511,7 @@ impl Core {
                     r.doc.title = meta.title;
                 }
                 merge_patch(&mut r.doc.attrs, &meta.attrs);
+                tx.project_roots.insert(id);
                 if meta.expect.is_some() {
                     r.doc.expect = meta.expect;
                 }
@@ -600,6 +622,15 @@ impl Core {
                 tx.changes.push(Change::ViewDeleted(scope));
                 Ok(Reply::Ok)
             }
+            Command::PutProject(p) => {
+                if p.id.trim().is_empty() {
+                    return Err(err(ErrorCode::BadRequest, "project id is empty"));
+                }
+                tx.touched_projects.insert(p.id.clone());
+                self.projects.insert(p.id.clone(), p.clone());
+                tx.ops.push(Op::PutProject(p));
+                Ok(Reply::Ok)
+            }
             Command::DeleteRun { run } => {
                 let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
                 self.delete_run(tx, id, now);
@@ -611,6 +642,7 @@ impl Core {
     fn delete_run(&mut self, tx: &mut Tx, id: RunId, now: Timestamp) {
         let r = self.runs.remove(&id).expect("run exists");
         self.by_ref.remove(&r.run);
+        tx.touched_projects.extend(r.doc.project.clone());
         tx.ops.push(Op::DeleteRun { id });
         let keys: Vec<_> = self.series.keys().filter(|(rid, _)| *rid == id).cloned().collect();
         for k in keys {
@@ -623,6 +655,7 @@ impl Core {
             let cm = self.run_mut(tx, c);
             cm.owner_id = None;
             cm.doc.owner = None;
+            tx.project_roots.insert(c);
         }
         // The rows go with the run; watchers still hear that they resolved.
         for a in self.alerts.drop_run(id, now).changed {
@@ -685,6 +718,7 @@ impl Core {
                 last_any_us: r.last_seen_us,
                 metrics: Some(&r.metrics),
                 waiting: w.map(|(res, since)| (res.as_str(), *since)),
+                quiet: projects::is_hidden(&self.projects, r.doc.project.as_deref()),
             };
             let out = self.alerts.evaluate(&ctx, now);
             tx.alerts.merge(out);
@@ -696,6 +730,7 @@ impl Core {
     /// Turn everything dirty into ops and changes.
     fn flush(&mut self, tx: &mut Tx) {
         let now = self.clock.now();
+        self.rederive_projects(tx);
         self.evaluate_alerts(tx, now);
 
         let alerts = std::mem::take(&mut tx.alerts);
@@ -747,6 +782,15 @@ impl Core {
             }));
         }
 
+        for id in &tx.dirty_runs {
+            if let Some(p) = self.runs.get(id).and_then(|r| r.doc.project.clone()) {
+                tx.touched_projects.insert(p);
+            }
+        }
+        for p in std::mem::take(&mut tx.touched_projects) {
+            let info = self.project_info(&p);
+            tx.changes.push(Change::Project(info));
+        }
         for id in std::mem::take(&mut tx.dirty_runs) {
             let Some(r) = self.runs.get(&id) else { continue };
             tx.ops.push(Op::UpsertRun {
@@ -793,6 +837,74 @@ impl Core {
         if std::mem::take(&mut tx.mutes_dirty) {
             tx.ops.push(Op::PutMeta { key: "mutes".into(), doc: serde_json::to_value(self.alerts.mutes()).expect("mutes serialize") });
         }
+    }
+
+    /// The nearest own `attrs.project` up the owner chain, starting at `id`.
+    fn derive_project(&self, id: RunId) -> Option<String> {
+        let mut seen = HashSet::new();
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if !seen.insert(c) {
+                break;
+            }
+            let r = self.runs.get(&c)?;
+            if let Some(p) = projects::own_project(&r.doc.attrs) {
+                return Some(p);
+            }
+            cur = r.owner_id;
+        }
+        None
+    }
+
+    /// Re-derive projects for the runs marked in this transaction and, where
+    /// one changed, for everything below it.
+    fn rederive_projects(&mut self, tx: &mut Tx) {
+        let mut roots = std::mem::take(&mut tx.project_roots);
+        if std::mem::take(&mut self.rederive_all) {
+            roots.extend(self.runs.keys().copied());
+        }
+        if roots.is_empty() {
+            return;
+        }
+        let mut children: HashMap<RunId, Vec<RunId>> = HashMap::new();
+        for r in self.runs.values() {
+            if let Some(o) = r.owner_id {
+                children.entry(o).or_default().push(r.id);
+            }
+        }
+        let mut queue: VecDeque<RunId> = roots.into_iter().collect();
+        let mut seen = HashSet::new();
+        while let Some(id) = queue.pop_front() {
+            if !seen.insert(id) || !self.runs.contains_key(&id) {
+                continue;
+            }
+            let new = self.derive_project(id);
+            let r = self.runs.get(&id).expect("checked");
+            if new == r.doc.project {
+                continue;
+            }
+            tx.touched_projects.extend(r.doc.project.clone());
+            self.run_mut(tx, id).doc.project = new;
+            if let Some(ch) = children.get(&id) {
+                queue.extend(ch.iter().copied());
+            }
+        }
+    }
+
+    fn project_info(&self, id: &str) -> dash_proto::api::ProjectInfo {
+        let rows: Vec<projects::RunRow> = self
+            .runs
+            .values()
+            .filter(|r| r.doc.project.as_deref() == Some(id))
+            .map(|r| projects::RunRow {
+                source: r.run.source.clone(),
+                status: r.doc.status,
+                last_seen_us: r.last_seen_us,
+                root: projects::attr_str(&r.doc.attrs, attrs::PROJECT_ROOT),
+                name: projects::attr_str(&r.doc.attrs, attrs::PROJECT_NAME),
+            })
+            .collect();
+        projects::info(id, self.projects.get(id), &rows)
     }
 
     fn alert_event(&mut self, tx: &mut Tx, a: &AlertDoc, now: Timestamp) {

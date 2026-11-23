@@ -111,6 +111,7 @@ mod tests {
             heartbeat_seen: false,
             implicit: false,
             other_owners: vec![],
+            project: None,
         }
     }
 

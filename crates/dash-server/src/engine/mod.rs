@@ -48,6 +48,7 @@ pub enum Change {
     ViewDeleted(ViewScope),
     Mute(MuteView),
     Unmuted(MuteTarget),
+    Project(dash_proto::api::ProjectInfo),
 }
 
 /// Everything one transaction changed.

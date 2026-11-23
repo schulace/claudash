@@ -13,6 +13,7 @@ pub mod http;
 pub mod instance;
 pub mod interpret;
 pub mod locks;
+pub mod projects;
 pub mod runstate;
 pub mod store;
 pub mod ui;

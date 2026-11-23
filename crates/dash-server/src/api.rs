@@ -92,6 +92,10 @@ pub async fn run(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
         }),
         Query::Views { scope } => store.views(scope.as_ref()).await.map(|(v, views)| (v, Reply::Views { views })),
         Query::Server => store.version().await.map(|v| (v, Reply::Server(engine.info().clone()))),
+        Query::Projects => store.projects().await.map(|(v, (rows, settings))| {
+            let settings = settings.into_iter().map(|s| (s.id.clone(), s)).collect();
+            (v, Reply::Projects { projects: crate::projects::list(rows, &settings) })
+        }),
         Query::AlertRules => store.version().await.map(|v| (v, Reply::AlertRules { rules: engine.alert_rules() })),
         Query::Mutes => store.mutes().await.map(|(v, mutes)| {
             let now = engine.now();
@@ -117,6 +121,7 @@ pub fn run_matches(f: &RunFilter, s: &RunSummary, ancestors: &[RunRef]) -> bool 
         && f.started_after.is_none_or(|t| s.first_seen > t)
         && f.started_before.is_none_or(|t| s.first_seen < t)
         && f.last_seen_after.is_none_or(|t| s.last_seen > t)
+        && f.project.as_ref().is_none_or(|p| s.project.as_ref() == Some(p))
         && f.attrs.iter().all(|a| attr_matches(&s.attrs, a))
 }
 
@@ -216,6 +221,7 @@ impl Watch {
                     out.push(Update::ViewRemoved { scope: s.clone() })
                 }
                 (Query::Mutes, Change::Mute(m)) => out.push(Update::Mute(m.clone())),
+                (Query::Projects, Change::Project(p)) => out.push(Update::Project(p.clone())),
                 (Query::Mutes, Change::Unmuted(t)) => out.push(Update::Unmuted { target: t.clone() }),
                 _ => {}
             }
@@ -349,6 +355,7 @@ mod tests {
             n: 0,
             attrs: Default::default(),
             latest: Default::default(),
+            project: None,
         }
     }
 

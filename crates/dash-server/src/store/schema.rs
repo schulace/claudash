@@ -122,5 +122,11 @@ CREATE TABLE relay_hwm (
         ),
         // 2: RunFilter.last_seen_after
         "CREATE INDEX runs_last ON runs (last_seen_us);".to_owned(),
+        // 3: projects (§7a)
+        format!(
+            "ALTER TABLE runs ADD COLUMN project TEXT;\n\
+             CREATE INDEX runs_project ON runs (project);\n\
+             CREATE TABLE projects (id TEXT PRIMARY KEY, doc {doc} NOT NULL);"
+        ),
     ]
 }

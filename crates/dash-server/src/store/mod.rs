@@ -128,6 +128,7 @@ pub enum Op {
     UpsertResource { name: ResourceName, doc: ResourceDoc },
     UpsertLease { holder_run_id: Option<RunId>, doc: LeaseDoc },
     SetHwm { relay: String, seq: u64 },
+    PutProject(dash_proto::api::ProjectSettings),
     PutMeta { key: String, doc: serde_json::Value },
 }
 
@@ -164,6 +165,7 @@ pub struct Loaded {
     /// Open (pending or firing) alerts.
     pub alerts: Vec<AlertDoc>,
     pub mutes: Vec<MuteDoc>,
+    pub projects: Vec<dash_proto::api::ProjectSettings>,
     pub max_event_id: u64,
     pub max_alert_id: u64,
     pub max_lease_id: u64,
@@ -202,6 +204,12 @@ pub trait Store: Send + Sync {
     async fn ingest_rules(&self, source: &Source) -> StoreResult<Versioned<Option<IngestRules>>>;
     async fn views(&self, scope: Option<&ViewScope>) -> StoreResult<Versioned<Vec<View>>>;
     async fn mutes(&self) -> StoreResult<Versioned<Vec<MuteDoc>>>;
+    /// Runs that have a project, with what the project list needs, plus
+    /// the stored project settings.
+    #[allow(clippy::type_complexity)]
+    async fn projects(
+        &self,
+    ) -> StoreResult<Versioned<(Vec<(String, crate::projects::RunRow)>, Vec<dash_proto::api::ProjectSettings>)>>;
 
     async fn create_attr_index(&self, path: &[String]) -> StoreResult<()>;
     /// Returns false if there was no such index.

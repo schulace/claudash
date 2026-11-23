@@ -160,6 +160,7 @@ mod tests {
                 last_notified: None,
                 notify: vec!["phone".into()],
                 browser: false,
+                silenced: false,
             },
             channels: vec!["phone".into()],
             priority: Priority::High,

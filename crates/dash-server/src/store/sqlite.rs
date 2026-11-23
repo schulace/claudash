@@ -209,10 +209,10 @@ impl SqliteStore {
         match op {
             Op::UpsertRun { id, run, owner_id, first_seen_us, last_seen_us, doc } => {
                 sqlx::query(
-                    "INSERT INTO runs (id, source, name, owner_id, status, first_seen_us, last_seen_us, doc) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, jsonb(?)) ON CONFLICT (id) DO UPDATE SET owner_id = excluded.owner_id, \
+                    "INSERT INTO runs (id, source, name, owner_id, status, first_seen_us, last_seen_us, project, doc) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, jsonb(?)) ON CONFLICT (id) DO UPDATE SET owner_id = excluded.owner_id, \
                      status = excluded.status, first_seen_us = excluded.first_seen_us, last_seen_us = excluded.last_seen_us, \
-                     doc = excluded.doc",
+                     project = excluded.project, doc = excluded.doc",
                 )
                 .bind(id as i64)
                 .bind(run.source.as_str())
@@ -221,6 +221,7 @@ impl SqliteStore {
                 .bind(status_str(doc.status))
                 .bind(first_seen_us)
                 .bind(last_seen_us)
+                .bind(doc.project.as_deref())
                 .bind(to_json(&doc))
                 .execute(&mut *c)
                 .await?;
@@ -376,6 +377,13 @@ impl SqliteStore {
                     .await?;
             }
             Op::PutMeta { key, doc } => put_meta(c, &key, &doc).await?,
+            Op::PutProject(p) => {
+                sqlx::query("INSERT INTO projects (id, doc) VALUES (?, jsonb(?)) ON CONFLICT (id) DO UPDATE SET doc = excluded.doc")
+                    .bind(p.id.as_str())
+                    .bind(to_json(&p))
+                    .execute(&mut *c)
+                    .await?;
+            }
         }
         Ok(())
     }
@@ -576,6 +584,8 @@ impl Store for SqliteStore {
         let alerts: Vec<(String,)> =
             sqlx::query_as("SELECT json(doc) FROM alerts WHERE state != 'resolved'").fetch_all(&mut *tx).await?;
         l.alerts = alerts.iter().map(|(s,)| parse_doc::<AlertDoc>(s)).collect::<anyhow::Result<_>>()?;
+        let projects: Vec<(String,)> = sqlx::query_as("SELECT json(doc) FROM projects").fetch_all(&mut *tx).await?;
+        l.projects = projects.iter().map(|(s,)| parse_doc(s)).collect::<anyhow::Result<_>>()?;
         l.mutes = match get_meta(&mut tx, "mutes").await? {
             Some(v) => serde_json::from_value::<Vec<MuteDoc>>(v)?,
             None => vec![],
@@ -830,6 +840,39 @@ impl Store for SqliteStore {
         Ok((v, mutes))
     }
 
+    async fn projects(
+        &self,
+    ) -> StoreResult<Versioned<(Vec<(String, crate::projects::RunRow)>, Vec<dash_proto::api::ProjectSettings>)>> {
+        let mut c = self.read.acquire().await?;
+        let mut tx = c.begin().await?;
+        let v = read_version(&mut tx).await?;
+        let sql = format!(
+            "SELECT project, source, status, last_seen_us, {}, {} FROM runs WHERE project IS NOT NULL",
+            self.dialect.attr_text(&[dash_proto::api::attrs::PROJECT_ROOT.to_owned()]),
+            self.dialect.attr_text(&[dash_proto::api::attrs::PROJECT_NAME.to_owned()]),
+        );
+        let mut rows = Vec::new();
+        for r in sqlx::query(&sql).fetch_all(&mut *tx).await? {
+            let status: String = r.try_get(2)?;
+            let status: dash_proto::api::RunStatus = serde_json::from_value(serde_json::Value::String(status))?;
+            // ->> gives SQL values: a non-string attr isn't a root or a name.
+            let text = |i: usize| r.try_get::<Option<String>, _>(i).ok().flatten().filter(|s| !s.is_empty());
+            rows.push((
+                r.try_get::<String, _>(0)?,
+                crate::projects::RunRow {
+                    source: Source::new(r.try_get::<String, _>(1)?)?,
+                    status,
+                    last_seen_us: r.try_get(3)?,
+                    root: text(4),
+                    name: text(5),
+                },
+            ));
+        }
+        let settings: Vec<(String,)> = sqlx::query_as("SELECT json(doc) FROM projects").fetch_all(&mut *tx).await?;
+        let settings = settings.iter().map(|(s,)| parse_doc(s)).collect::<anyhow::Result<_>>()?;
+        Ok((v, (rows, settings)))
+    }
+
     async fn create_attr_index(&self, path: &[String]) -> StoreResult<()> {
         validate_attr_path(path).map_err(|e| anyhow!(BadRequest(e)))?;
         let mut c = self.write.acquire().await?;
@@ -952,6 +995,7 @@ mod tests {
             heartbeat_seen: false,
             implicit: false,
             other_owners: vec![],
+            project: None,
         }
     }
 

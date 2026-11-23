@@ -55,6 +55,8 @@ pub struct RunCtx<'a> {
     pub metrics: Option<&'a BTreeMap<MetricName, MetricWindow>>,
     /// The oldest queued lease this run is waiting on: (resource, since).
     pub waiting: Option<(&'a str, i64)>,
+    /// The run's project is hidden: alerts are recorded, nothing is sent.
+    pub quiet: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -277,7 +279,9 @@ impl AlertEngine {
             let for_us = dur_us(rule.for_);
             let repeat = rule.repeat;
             let channels = rule.notify.clone();
-            let browser = channels.iter().any(|c| self.browser_channels.contains(c));
+            let rule_browser = channels.iter().any(|c| self.browser_channels.contains(c));
+            let browser = rule_browser && !ctx.quiet;
+            let quiet = ctx.quiet;
             let priority = rule.priority;
             let rule_name = rule.name.clone();
             let muted = self.is_muted(&rule_name, ctx.run, now);
@@ -301,6 +305,7 @@ impl AlertEngine {
                         last_notified: None,
                         notify: channels.clone(),
                         browser,
+                        silenced: false,
                     },
                 );
                 changed = true;
@@ -312,18 +317,23 @@ impl AlertEngine {
                     a.since = now;
                     a.message = message;
                     a.last_notified = Some(now);
+                    a.browser = browser;
+                    a.silenced = quiet;
                     changed = true;
-                    if !muted {
+                    if !muted && !quiet {
                         out.notify.push(Notification { alert: a.clone(), channels, priority, repeat: false });
                     }
                 }
                 AlertState::Firing => {
                     if let Some(rep) = repeat
                         && !a.acked
+                        && !a.silenced
+                        && !quiet
                         && a.last_notified.is_none_or(|t| now_us - us(t) >= dur_us(rep))
                     {
                         a.last_notified = Some(now);
                         a.message = message;
+                        a.browser = browser;
                         changed = true;
                         if !muted {
                             out.notify.push(Notification { alert: a.clone(), channels, priority, repeat: true });
@@ -353,6 +363,7 @@ mod tests {
         since: i64,
         metrics: BTreeMap<MetricName, MetricWindow>,
         waiting: Option<i64>,
+        quiet: bool,
     }
 
     impl Run {
@@ -368,6 +379,7 @@ mod tests {
                 last_any_us: self.since,
                 metrics: Some(&self.metrics),
                 waiting: self.waiting.map(|s| ("gpu0", s)),
+                quiet: self.quiet,
             }
         }
     }
@@ -383,6 +395,7 @@ mod tests {
             since: us(c.now()),
             metrics: BTreeMap::new(),
             waiting: None,
+            quiet: false,
         };
         (c, r)
     }
@@ -500,6 +513,29 @@ mod tests {
         let out = e.evaluate(&r.ctx(), c.now());
         assert!(out.changed.iter().all(|a| a.state == AlertState::Resolved));
         assert_eq!(out.changed.len(), 3, "flat, absent, hot resolve; waiting_for doesn't depend on status");
+    }
+
+    #[test]
+    fn hidden_projects_are_quiet() {
+        let rules = parse_rules("[[rules]]\nname='x'\nwhen={state=['needs_input']}\nnotify=['phone','browser']\nrepeat='1m'\n").unwrap();
+        let (c, mut r) = setup("claude-code/s1", RunStatus::NeedsInput);
+        r.quiet = true;
+        let mut e = AlertEngine::new(rules, 1);
+        let out = e.evaluate(&r.ctx(), c.now());
+        let a = out.changed.last().unwrap();
+        assert_eq!(a.state, AlertState::Firing, "still recorded");
+        assert!(!a.browser && out.notify.is_empty(), "but nothing is sent");
+        // Un-hidden: the old alert isn't sent, and doesn't repeat.
+        r.quiet = false;
+        c.advance(600 * S);
+        assert!(e.evaluate(&r.ctx(), c.now()).notify.is_empty());
+        // A new transition notifies again.
+        r.status = RunStatus::Running;
+        e.evaluate(&r.ctx(), c.now());
+        r.status = RunStatus::NeedsInput;
+        let out = e.evaluate(&r.ctx(), c.now());
+        assert_eq!(out.notify.len(), 1);
+        assert!(out.changed.last().unwrap().browser);
     }
 
     #[test]

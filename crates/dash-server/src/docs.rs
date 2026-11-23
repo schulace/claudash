@@ -44,6 +44,9 @@ pub struct RunDoc {
     /// Owners seen after the parent was set (each recorded once as an event).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub other_owners: Vec<RunRef>,
+    /// Own `attrs.project`, else the nearest owner's (worked out by the engine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 impl RunDoc {
@@ -61,6 +64,7 @@ impl RunDoc {
             n: self.n,
             attrs: self.attrs.clone(),
             latest: self.latest.clone(),
+            project: self.project.clone(),
         }
     }
 }
@@ -164,6 +168,10 @@ pub struct AlertDoc {
     /// One of them is a browser channel.
     #[serde(default)]
     pub browser: bool,
+    /// Fired while its project was hidden: no notification, and no repeats
+    /// later either (un-hiding doesn't send old alerts).
+    #[serde(default)]
+    pub silenced: bool,
 }
 
 impl AlertDoc {

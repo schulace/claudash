@@ -159,6 +159,10 @@ pub fn runs_sql(d: &dyn Dialect, f: &RunFilter, default_limit: u32) -> Result<(S
         sql.push_str(" AND first_seen_us < ?");
         args.push(Arg::I(t.as_microsecond()));
     }
+    if let Some(p) = &f.project {
+        sql.push_str(" AND project = ?");
+        args.push(Arg::T(p.clone()));
+    }
     if let Some(t) = f.last_seen_after {
         sql.push_str(" AND last_seen_us > ?");
         args.push(Arg::I(t.as_microsecond()));

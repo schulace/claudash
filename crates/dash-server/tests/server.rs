@@ -596,3 +596,167 @@ async fn bind_all_interfaces_without_auth_is_refused() {
     let e = Server::start(cfg, Arc::new(SystemClock)).await.err().unwrap().to_string();
     assert!(e.contains("DASH_BIND=127.0.0.1:") && e.contains("DASH_AUTH__DISABLED=false"), "{e}");
 }
+
+fn line(kind_json: J) -> String {
+    format!("{kind_json}\n")
+}
+
+fn project_of(runs: &[dash_proto::api::RunSummary], name: &str) -> Option<String> {
+    runs.iter().find(|r| r.run.to_string() == name).unwrap().project.clone()
+}
+
+#[tokio::test]
+async fn projects_inherit_filter_count_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    let dash = "github.com/me/dash";
+    let other = "github.com/me/other";
+
+    let mut ws = ws_connect(&s, ("Authorization", format!("Bearer {}", s.tokens.ui))).await;
+    send(&mut ws, json!({"op": "watch", "id": 1, "query": {"q": "runs", "project": dash}})).await;
+    let ServerFrame::Reply { id: 1, response: Response::Ok(Reply::Runs { runs }) } = next_frame(&mut ws).await else { panic!() };
+    assert!(runs.is_empty());
+    send(&mut ws, json!({"op": "watch", "id": 2, "query": {"q": "projects"}})).await;
+    let ServerFrame::Reply { id: 2, response: Response::Ok(Reply::Projects { projects }) } = next_frame(&mut ws).await else { panic!() };
+    assert!(projects.is_empty());
+
+    // Children arrive before their parent says which project it's in.
+    let mut body = String::new();
+    body += &line(json!({"kind": "state", "run": "train-seg/a", "level": "info", "owner": "claude-code/s1", "state": "running"}));
+    body += &line(json!({"kind": "state", "run": "bench/b", "level": "info", "owner": "train-seg/a", "state": "running"}));
+    body += &line(json!({"kind": "run", "run": "bench/own", "level": "info", "owner": "train-seg/a", "attrs": {"project": other, "project_name": "other"}}));
+    c.ingest(&body).await;
+    let runs = c.runs(json!({})).await;
+    assert_eq!(project_of(&runs, "bench/b"), None);
+    assert_eq!(project_of(&runs, "bench/own").as_deref(), Some(other));
+
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info",
+        "attrs": {"project": dash, "project_name": "dash", "project_root": "c:/prog/dash"}})))
+        .await;
+    let runs = c.runs(json!({})).await;
+    for r in ["claude-code/s1", "train-seg/a", "bench/b"] {
+        assert_eq!(project_of(&runs, r).as_deref(), Some(dash), "{r} inherits the late parent's project");
+    }
+    assert_eq!(project_of(&runs, "bench/own").as_deref(), Some(other), "its own attr wins");
+    let mut names: Vec<String> = c.runs(json!({"project": dash})).await.into_iter().map(|r| r.run.to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["bench/b", "claude-code/s1", "train-seg/a"]);
+
+    // The watch saw all three enter, and the projects watch saw counts.
+    let mut entered = std::collections::BTreeSet::new();
+    let mut saw_project = false;
+    while entered.len() < 3 || !saw_project {
+        match next_frame(&mut ws).await {
+            ServerFrame::Update { id: 1, update: Update::Run(r) } => {
+                entered.insert(r.run.to_string());
+            }
+            ServerFrame::Update { id: 2, update: Update::Project(p) } if p.id == dash && p.runs == 3 => saw_project = true,
+            ServerFrame::Update { id: 2, .. } => {}
+            f => panic!("unexpected {f:?}"),
+        }
+    }
+
+    // Counts and order: needs_input and an idle agent need you.
+    c.ingest(&line(json!({"kind": "state", "run": "claude-code/s1", "level": "warn", "state": "idle"}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "bench/b", "level": "info", "state": "done"}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "train-seg/a", "level": "error", "state": "error"}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "bench/own", "level": "warn", "state": "needs_input"}))).await;
+    let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
+    let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, [dash, other], "more runs needing you beats more recent");
+    let d = &projects[0];
+    assert_eq!((d.runs, d.active, d.needs_you, d.name.as_str()), (3, 1, 2, "dash"));
+    assert_eq!(d.roots, ["c:/prog/dash"]);
+    c.rpc(json!({"command": {"cmd": "put_project", "id": other, "priority": "pinned", "label": "Other!"}})).await;
+    let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
+    assert_eq!(projects[0].id, other, "pinned first");
+    assert_eq!(projects[0].name, "Other!");
+    c.rpc(json!({"command": {"cmd": "put_project", "id": dash, "priority": "hidden"}})).await;
+    let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
+    assert_eq!(projects.last().unwrap().id, dash, "hidden last");
+    loop {
+        if let ServerFrame::Update { id: 2, update: Update::Project(p) } = next_frame(&mut ws).await
+            && p.id == dash
+            && p.priority == dash_proto::api::ProjectPriority::Hidden
+        {
+            break;
+        }
+    }
+
+    // The parent moves to another project: inheriting children follow and leave the filter.
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "attrs": {"project": "github.com/me/new"}}))).await;
+    let runs = c.runs(json!({})).await;
+    assert_eq!(project_of(&runs, "bench/b").as_deref(), Some("github.com/me/new"));
+    assert!(c.runs(json!({"project": dash})).await.is_empty());
+    let mut left = 0;
+    while left < 3 {
+        match next_frame(&mut ws).await {
+            ServerFrame::Update { id: 1, update: Update::RunRemoved { .. } } => left += 1,
+            ServerFrame::Update { id: 1 | 2, .. } => {}
+            f => panic!("unexpected {f:?}"),
+        }
+    }
+    // Removing the attr: back to no project.
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "attrs": {"project": null}}))).await;
+    assert_eq!(project_of(&c.runs(json!({})).await, "train-seg/a"), None);
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "attrs": {"project": dash}}))).await;
+    s.stop().await;
+
+    // Restart: settings and the project column are still there.
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
+    let ids: Vec<&str> = projects.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(ids, [other, dash]);
+    assert_eq!(projects[0].label.as_deref(), Some("Other!"));
+    assert_eq!(c.runs(json!({"project": dash})).await.len(), 3);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn hidden_projects_are_quiet() {
+    let dir = tempfile::tempdir().unwrap();
+    let (hook, mut hooks) = webhook_sink().await;
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = dash_proto::Duration::from_secs(0);
+    cfg.channels.insert(
+        "phone".into(),
+        dash_server::config::ChannelConfig::Webhook {
+            url: dash_server::config::Secret(hook),
+            template: dash_server::config::WebhookTemplate::Json,
+            body: None,
+            headers: Default::default(),
+        },
+    );
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    c.rpc(json!({"command": {"cmd": "put_project", "id": "github.com/me/secret", "priority": "hidden"}})).await;
+    let mut body = String::new();
+    for (run, project) in [("claude-code/quiet", "github.com/me/secret"), ("claude-code/loud", "github.com/me/dash")] {
+        body += &line(json!({"kind": "run", "run": run, "level": "info", "attrs": {"project": project}}));
+        body += &line(json!({"kind": "state", "run": run, "level": "warn", "state": "needs_input"}));
+    }
+    c.ingest(&body).await;
+    clock.advance(Duration::from_secs(31));
+    s.engine.tick().await;
+    let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+    let by = |run: &str| alerts.iter().find(|a| a.run.to_string() == run).unwrap().clone();
+    let (quiet, loud) = (by("claude-code/quiet"), by("claude-code/loud"));
+    assert_eq!(quiet.state, dash_proto::api::AlertState::Firing, "still recorded");
+    assert!(!quiet.browser && loud.browser);
+    let n = tokio::time::timeout(Duration::from_secs(10), hooks.recv()).await.unwrap().unwrap();
+    assert_eq!(n["run"], "claude-code/loud");
+    assert!(tokio::time::timeout(Duration::from_millis(500), hooks.recv()).await.is_err(), "nothing sent for the hidden project");
+    let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "claude-code/quiet", "name": "alert"}})).await else {
+        panic!()
+    };
+    assert!(!events.is_empty(), "the transition is still an event");
+    // Un-hiding doesn't send the old alert.
+    c.rpc(json!({"command": {"cmd": "put_project", "id": "github.com/me/secret", "priority": "normal"}})).await;
+    clock.advance(Duration::from_secs(60));
+    s.engine.tick().await;
+    assert!(tokio::time::timeout(Duration::from_millis(500), hooks.recv()).await.is_err());
+    s.stop().await;
+}
