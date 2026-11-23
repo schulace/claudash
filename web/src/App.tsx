@@ -1,6 +1,6 @@
 import { NavLink, Route, Routes } from "react-router-dom";
 import { useClient, useConnState, useWatch } from "./api/hooks";
-import { nextTheme, setTheme, useThemeChoice } from "./lib/theme";
+import { THEME_ICON, nextTheme, setTheme, useThemeChoice } from "./lib/theme";
 import { Overview } from "./pages/Overview";
 import { RunPage } from "./pages/Run";
 import { FieldsPage } from "./pages/Fields";
@@ -46,7 +46,8 @@ function ConnDot() {
 
 function ThemeButton() {
   const t = useThemeChoice();
-  const [next, icon] = nextTheme(t);
+  const next = nextTheme(t);
+  const icon = THEME_ICON[t];
   return (
     <button
       className="btn px-2 text-sm"

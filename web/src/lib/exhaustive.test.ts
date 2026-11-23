@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { cycleNext } from "./exhaustive";
-import { nextTheme } from "./theme";
+import { THEME_ICON, nextTheme } from "./theme";
 
 describe("cycleNext", () => {
   test("steps forward and wraps around", () => {
@@ -14,8 +14,12 @@ describe("cycleNext", () => {
   });
 });
 
-test("nextTheme cycles auto → frappe → latte → auto with the next icon", () => {
-  expect(nextTheme("auto")).toEqual(["frappe", "☾"]);
-  expect(nextTheme("frappe")).toEqual(["latte", "☀"]);
-  expect(nextTheme("latte")).toEqual(["auto", "◐"]);
+test("nextTheme cycles auto → frappe → latte → auto", () => {
+  expect(nextTheme("auto")).toBe("frappe");
+  expect(nextTheme("frappe")).toBe("latte");
+  expect(nextTheme("latte")).toBe("auto");
+});
+
+test("each theme has its own icon (the button shows the current one)", () => {
+  expect(THEME_ICON).toEqual({ auto: "◐", frappe: "☾", latte: "☀" });
 });

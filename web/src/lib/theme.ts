@@ -50,16 +50,16 @@ const THEME_CYCLE: [ThemeChoice, ...ThemeChoice[]] = [
   "latte",
 ];
 
-const THEME_ICON: Record<ThemeChoice, string> = {
+/** The toolbar button shows the icon of the theme in use. */
+export const THEME_ICON: Record<ThemeChoice, string> = {
   auto: "◐",
   frappe: "☾",
   latte: "☀",
 };
 
-/** The theme after `tc` in the cycle, and its icon. */
-export function nextTheme(tc: ThemeChoice): [ThemeChoice, string] {
-  const next = cycleNext(THEME_CYCLE, tc);
-  return [next, THEME_ICON[next]];
+/** The theme after `tc` in the cycle. */
+export function nextTheme(tc: ThemeChoice): ThemeChoice {
+  return cycleNext(THEME_CYCLE, tc);
 }
 
 function systemDark(): boolean {
