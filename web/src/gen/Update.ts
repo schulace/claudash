@@ -3,13 +3,16 @@ import type { AlertView } from "./AlertView";
 import type { EventView } from "./EventView";
 import type { FieldInfo } from "./FieldInfo";
 import type { LeaseView } from "./LeaseView";
+import type { MuteTarget } from "./MuteTarget";
+import type { MuteView } from "./MuteView";
 import type { ResourceView } from "./ResourceView";
 import type { RunSummary } from "./RunSummary";
 import type { SeriesData } from "./SeriesData";
 import type { SeriesInfo } from "./SeriesInfo";
 import type { View } from "./View";
+import type { ViewScope } from "./ViewScope";
 
 /**
  * Pushed to a watcher after the first reply.
  */
-export type Update = { "update": "run" } & RunSummary | { "update": "run_removed", id: number, } | { "update": "series_added" } & SeriesInfo | { "update": "points" } & SeriesData | { "update": "event" } & EventView | { "update": "alert" } & AlertView | { "update": "resource" } & ResourceView | { "update": "lease" } & LeaseView | { "update": "field" } & FieldInfo | { "update": "view" } & View | { "update": "resync" };
+export type Update = { "update": "run" } & RunSummary | { "update": "run_removed", id: number, } | { "update": "series_added" } & SeriesInfo | { "update": "points" } & SeriesData | { "update": "event" } & EventView | { "update": "alert" } & AlertView | { "update": "resource" } & ResourceView | { "update": "lease" } & LeaseView | { "update": "field" } & FieldInfo | { "update": "view" } & View | { "update": "view_removed", scope: ViewScope, } | { "update": "mute" } & MuteView | { "update": "unmuted", target: MuteTarget, } | { "update": "resync" };

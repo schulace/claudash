@@ -129,6 +129,7 @@ pub enum StreamKind {
     Stdin,
     File,
     Udp,
+    Http,
     Cli,
     Hook,
 }

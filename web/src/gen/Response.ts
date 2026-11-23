@@ -3,6 +3,7 @@ import type { ApiError } from "./ApiError";
 import type { Reply } from "./Reply";
 
 /**
- * `{"ok": Reply}` or `{"error": ApiError}`.
+ * `{"ok": Reply}` or `{"error": ApiError}`. (Short-lived values; boxing
+ * `Reply` would only cost allocations.)
  */
 export type Response = { "ok": Reply } | { "error": ApiError };

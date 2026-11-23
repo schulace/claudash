@@ -2,4 +2,13 @@
 import type { AlertState } from "./AlertState";
 import type { RunRef } from "./RunRef";
 
-export type AlertView = { id: number, rule: string, run: RunRef, state: AlertState, since: string, acked: boolean, message: string, };
+export type AlertView = { id: number, rule: string, run: RunRef, state: AlertState, since: string, acked: boolean, message: string, 
+/**
+ * Channel names from the rule's `notify`.
+ */
+notify: Array<string>, 
+/**
+ * One of `notify` is a `browser` channel: the UI should raise a
+ * browser notification.
+ */
+browser: boolean, };

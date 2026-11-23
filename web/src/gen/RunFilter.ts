@@ -24,4 +24,9 @@ descendants_of?: RunRef | null, status?: Array<RunStatus>,
 /**
  * Not in a final state (done / error).
  */
-active?: boolean, started_after?: string | null, started_before?: string | null, attrs?: Array<AttrFilter>, limit?: number | null, };
+active?: boolean, started_after?: string | null, started_before?: string | null, 
+/**
+ * Last message after this time: "recently active", including long runs
+ * that finished recently.
+ */
+last_seen_after?: string | null, attrs?: Array<AttrFilter>, limit?: number | null, };

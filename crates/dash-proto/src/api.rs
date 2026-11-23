@@ -66,6 +66,14 @@ pub enum Query {
     Views { scope: Option<ViewScope> },
     /// → [`Reply::Server`].
     Server,
+    /// Alert rules in effect, read-only (they live in TOML).
+    /// → [`Reply::AlertRules`].
+    AlertRules,
+    /// Active mutes. → [`Reply::Mutes`]; updates: `mute`, `unmuted`.
+    Mutes,
+    /// Attr indexes created with [`Command::CreateAttrIndex`].
+    /// → [`Reply::AttrIndexes`].
+    AttrIndexes,
 }
 
 /// Run filters. Each condition uses an index where one exists (owner,
@@ -93,6 +101,10 @@ pub struct RunFilter {
     pub started_after: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_before: Option<Timestamp>,
+    /// Last message after this time: "recently active", including long runs
+    /// that finished recently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_after: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attrs: Vec<AttrFilter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,8 +188,12 @@ pub enum Command {
     AckAlert { alert: AlertId },
     /// → [`Reply::Ok`].
     Mute { target: MuteTarget, #[serde(rename = "for")] for_: Duration },
-    /// → [`Reply::Lease`] (granted or queued). With `wait`, an HTTP call
-    /// blocks up to that long for a grant; over WebSocket, watch
+    /// → [`Reply::Ok`].
+    Unmute { target: MuteTarget },
+    /// → [`Reply::Lease`]: granted, or queued with its position. With
+    /// `wait`, an HTTP call blocks up to that long for a grant and then
+    /// returns the lease as it is (still `queued` if the wait ran out, so
+    /// the caller has the id to release/cancel it). Over WebSocket, watch
     /// [`Query::Lease`] instead.
     Acquire(AcquireReq),
     /// Extend a lease's expiry by its ttl. → [`Reply::Lease`].
@@ -244,10 +260,12 @@ pub enum LockMode {
 
 // ---------------------------------------------------------------- replies
 
-/// `{"ok": Reply}` or `{"error": ApiError}`.
+/// `{"ok": Reply}` or `{"error": ApiError}`. (Short-lived values; boxing
+/// `Reply` would only cost allocations.)
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum Response {
     Ok(Reply),
     Error(ApiError),
@@ -269,7 +287,8 @@ pub enum ErrorCode {
     Unauthorized,
     NotFound,
     Conflict,
-    /// `Acquire` with `wait` timed out; the request stays queued.
+    /// The server gave up waiting on something internal. (`Acquire` with a
+    /// `wait` that runs out is *not* an error: it returns the queued lease.)
     Timeout,
     Internal,
 }
@@ -291,6 +310,10 @@ pub enum Reply {
     Views { views: Vec<View> },
     Server(ServerInfo),
     Ingested { accepted: u32, duplicates: u32, rejected: Vec<Rejected> },
+    AlertRules { rules: Vec<AlertRuleView> },
+    Mutes { mutes: Vec<MuteView> },
+    /// Each index is a path of keys into run attrs.
+    AttrIndexes { paths: Vec<Vec<String>> },
 }
 
 /// Pushed to a watcher after the first reply.
@@ -308,6 +331,9 @@ pub enum Update {
     Lease(LeaseView),
     Field(FieldInfo),
     View(View),
+    ViewRemoved { scope: ViewScope },
+    Mute(MuteView),
+    Unmuted { target: MuteTarget },
     /// The watcher fell too far behind; it should watch again for a fresh
     /// first reply.
     Resync,
@@ -471,6 +497,59 @@ pub struct AlertView {
     pub since: Timestamp,
     pub acked: bool,
     pub message: String,
+    /// Channel names from the rule's `notify`.
+    pub notify: Vec<String>,
+    /// One of `notify` is a `browser` channel: the UI should raise a
+    /// browser notification.
+    pub browser: bool,
+}
+
+/// An alert rule as loaded from TOML, for read-only display.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlertRuleView {
+    pub name: String,
+    pub notify: Vec<String>,
+    pub browser: bool,
+    pub priority: Option<String>,
+    /// The whole rule as JSON (`match`, `when`, `for`, `repeat`, ...).
+    pub rule: serde_json::Value,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MuteView {
+    pub target: MuteTarget,
+    pub until: Timestamp,
+}
+
+/// Names of events the server and relay record themselves, with the shape
+/// of their `attrs`. Producers may use any other names.
+pub mod events {
+    /// Status change. attrs: `{status, from (null first), reason}`.
+    pub const STATUS: &str = "status";
+    /// A message reopened a done/error run. attrs: `{from}`.
+    pub const REOPENED: &str = "reopened";
+    /// A string field changed a run attr. attrs: `{key, from, to}`.
+    pub const ATTR_CHANGED: &str = "attr_changed";
+    /// A later message named a different owner than the run's parent.
+    pub const OWNER_CONFLICT: &str = "owner_conflict";
+    /// An owner link would have made a cycle; ignored.
+    pub const OWNER_CYCLE: &str = "owner_cycle";
+    /// Alert transition. attrs: `{alert, rule, state, acked}`.
+    pub const ALERT: &str = "alert";
+    /// A notification channel failed after retries.
+    pub const ALERT_NOTIFY_FAILED: &str = "alert_notify_failed";
+    /// A record's free text. attrs: `{stream}`.
+    pub const LOG: &str = "log";
+    /// A wrapped process exited (relay). attrs: `{code, stderr_tail}`.
+    pub const EXIT: &str = "exit";
+    /// An agent tool call (relay hooks). attrs: `{tool, ...}`.
+    pub const TOOL_USE: &str = "tool_use";
+    /// The relay dropped queued data (spool full). attrs: counts per run.
+    pub const RELAY_DROPPED: &str = "relay_dropped";
+    /// The relay couldn't parse some lines. attrs: counts and samples.
+    pub const PARSE_ERRORS: &str = "parse_errors";
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
