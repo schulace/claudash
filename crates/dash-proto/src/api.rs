@@ -21,6 +21,12 @@ pub type RunId = u64;
 pub type AlertId = u64;
 pub type LeaseId = u64;
 
+/// How long a lease lasts without renewal unless [`AcquireReq::ttl`] says
+/// otherwise. Long enough that a paused or busy machine doesn't lose a GPU
+/// lease mid-benchmark; a crashed holder is still freed sooner when its run
+/// goes `lost`.
+pub const DEFAULT_LEASE_TTL: Duration = Duration::from_secs(5 * 60);
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -201,8 +207,8 @@ pub struct AcquireReq {
     /// The run that will hold the lease. If it ends or goes `lost`, the
     /// lease is released.
     pub holder: RunRef,
-    /// Lease lifetime without renewal. The relay renews it with its
-    /// heartbeat. Default 60s.
+    /// Lease lifetime without renewal. Default [`DEFAULT_LEASE_TTL`] (5m);
+    /// the relay renews every ttl/3.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ttl: Option<Duration>,
     /// HTTP only: block up to this long waiting for a grant.

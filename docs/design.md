@@ -408,8 +408,10 @@ example, a benchmark gets the GPU to itself.
 - **Queue:** higher `priority` first, then first come, first served. An
   exclusive request waiting at the front blocks later shared ones, so
   exclusive requests can't be starved.
-- **Leases expire** (default ttl 60 s) unless renewed. The relay renews with
-  its heartbeat. A lease is also released when its holder run finishes,
+- **Leases expire** unless renewed: default ttl **5 minutes**
+  (`DEFAULT_LEASE_TTL`), settable per request. The relay renews every
+  ttl/3 (about every 100 s), so two missed renewals in a row still don't
+  lose the lease. A lease is also released when its holder run finishes,
   errors or goes `lost`, so a crashed agent can't hold the GPU forever.
 - **Fencing:** every grant of a resource gets an increasing `fence` number,
   so a holder that lost its lease (for example after a long pause) can tell.
@@ -637,11 +639,10 @@ usable for streaming ingest) and receives commands for runs it sends for
    values and the todo/task tool's name and input shape. Fallback: the hook
    writes `cwd → session` to a file the relay looks up.
 2. Is the default 30 s debounce right for `idle`?
-3. Default lease ttl (60 s) and renewal (every ttl/3)? Too short and a
-   paused laptop loses the GPU lease; too long and a crash holds it.
 
 Settled: alert rules in TOML for v1; no Python client; idle alerts on by
-default; our own API enums; two-layer interpretation; `n` counted per run.
+default; our own API enums; two-layer interpretation; `n` counted per run;
+lease ttl 5 min by default, renewed every ttl/3.
 
 ---
 

@@ -71,3 +71,6 @@ Revisions (design v0.3):
   tokens, durable). Replaces ad hoc `gpu.lock` files.
 - **2026-11-23: The message counter `n` is per run**, shared by all points of
   a message, so any series can be the x-axis for another.
+- **2026-11-23: Default lease ttl is 5 minutes** (renewed every ttl/3),
+  not 60 s: short ttls lose GPU leases on a paused or busy machine. Crashed
+  holders are still freed when their run goes `lost`.
