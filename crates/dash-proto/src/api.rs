@@ -657,6 +657,18 @@ pub mod attrs {
     pub const CWD: &str = "cwd";
     /// Process id of a wrapped process (relay).
     pub const PID: &str = "pid";
+    /// Where a Claude Code session can be opened: `https://claude.ai/code/session_…`
+    /// for cloud sessions and while Remote Control is connected. Missing for
+    /// local-only sessions (no documented link exists for those).
+    pub const CLAUDE_URL: &str = "claude_url";
+    /// Best guess at the surface: `cloud`, `remote_control`, or the
+    /// (undocumented) `CLAUDE_CODE_ENTRYPOINT` value, e.g. `claude-desktop`, `cli`.
+    pub const CLAUDE_SURFACE: &str = "claude_surface";
+    /// The session's title, to find it in the Claude app's sidebar.
+    pub const CLAUDE_TITLE: &str = "claude_title";
+    /// Shell command that resumes the session in a terminal:
+    /// `claude --resume <session_id>`.
+    pub const CLAUDE_RESUME: &str = "claude_resume";
 }
 
 /// Names of events the server and relay record themselves, with the shape

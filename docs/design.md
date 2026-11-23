@@ -321,6 +321,21 @@ Drops are reported later. The relay reports its own stats as the run
 | `SubagentStart` / `SubagentStop` | a child run (owner = the session), `running` → `done` |
 | `SessionEnd` | `state: done` |
 
+**Links back to the session** (`api::attrs::CLAUDE_*`). On every hook the
+relay reads an **allowlist** of environment variables and never anything
+else (the environment also holds the user's email, account ids and
+tokens):
+- `CLAUDE_CODE_REMOTE_SESSION_ID` (cloud; `cse_` becomes `session_`) and
+  `CLAUDE_CODE_BRIDGE_SESSION_ID` (Remote Control, only while connected)
+  give `claude_url = https://claude.ai/code/session_…`. Both are documented.
+- `CLAUDE_CODE_ENTRYPOINT` is undocumented and read best-effort only for
+  `claude_surface`.
+- `session_title` from the SessionStart payload gives `claude_title`.
+- `claude_resume = claude --resume <session_id>` is always set.
+
+Local sessions with Remote Control off have no documented link. The UI
+then offers the resume command and the title to look for in the app.
+
 Event names, the Notification `type` values, the todo or task tool's name
 and input shape, and `CLAUDE_ENV_FILE` behaviour need checking against the
 current Claude Code version when implementing.
