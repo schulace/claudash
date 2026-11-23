@@ -377,9 +377,15 @@ Jobs launched into a fresh terminal (for example `wt.exe new-tab`) inherit
 neither, and their launcher has to carry `CLAUDASH_OWNER` and
 `CLAUDE_CODE_SESSION_ID` through.
 
-**Title and goal.** The desktop app's chat titles aren't available to
-hooks: they aren't in the payload, the transcript or local files. So the agent reports
-them itself. SessionStart prints `additionalContext` asking it to run
+**Title and goal.** A desktop session's title is the Claude app's own title
+for the chat: its generated one, or your rename in the app. The relay finds
+the chat's `local_<id>.json` in the app's session store once
+(`CLAUDE_CODE_HOST_SESSION_ID`), re-reads only its `title` when the file's
+mtime changes, and sends it when it changes. Precedence: your rename on the
+dashboard (`set_run_title`), then the app's title, then the agent's
+`relay describe --title` (which `describe` drops when the app has a title),
+then the first prompt. For sessions without the app (CLI, cloud), the agent
+reports its own title. SessionStart prints `additionalContext` asking it to run
 `claudash relay describe --title … --goal …` once it understands the
 task, and again when the task changes. `describe` targets the session
 from `$CLAUDE_CODE_SESSION_ID` and sets the run's title and `attrs.goal`.

@@ -112,6 +112,36 @@ pub fn pending(dir: &Path, st: &SyncState) -> Option<Vec<(String, Option<RunRef>
     Some(out)
 }
 
+/// The field used for titles from `local_<id>.json`: the chat's title as the
+/// app shows it (generated, or renamed by the user in the app).
+#[derive(Deserialize)]
+struct AppTitle {
+    #[serde(default)]
+    title: Option<String>,
+}
+
+/// The app's session file for `host_session` (`local_…`, from
+/// `CLAUDE_CODE_HOST_SESSION_ID`), in any store.
+pub fn app_session_file(host_session: &str, local: Option<&Path>, roaming: Option<&Path>) -> Option<PathBuf> {
+    let ok = host_session.strip_prefix("local_").is_some_and(|r| !r.is_empty() && safe_id(r));
+    if !ok {
+        return None;
+    }
+    store_dirs(local, roaming).into_iter().map(|d| d.join(format!("{host_session}.json"))).find(|p| p.is_file())
+}
+
+/// The chat's title in the app, if it has one.
+pub fn read_app_title(file: &Path) -> Option<String> {
+    let t: AppTitle = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    let title = t.title?.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!title.is_empty()).then_some(title)
+}
+
+/// The file's mtime (ms), to re-read a title only when it changed.
+pub fn file_mtime_ms(p: &Path) -> Option<u64> {
+    mtime_ms(p)
+}
+
 /// How an archive command went.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -207,6 +237,22 @@ mod tests {
         // unchanged since a full sync: nothing to read
         st.synced_mtime.insert(d.display().to_string(), mtime_ms(&d.join(INDEX)).unwrap());
         assert!(pending(&d, &st).is_none());
+    }
+
+    #[test]
+    fn app_titles() {
+        let t = tempfile::tempdir().unwrap();
+        let d = store(t.path());
+        fs::write(d.join(INDEX), r#"{"v":1,"archived":[]}"#).unwrap();
+        // A JSON "\n" inside the title: whitespace is squeezed to one space.
+        fs::write(d.join("local_ab-12.json"), r#"{"sessionId":"local_ab-12","title":"  Coding agent\n dashboard ","titleSource":"auto"}"#)
+            .unwrap();
+        let f = app_session_file("local_ab-12", Some(t.path()), None).unwrap();
+        assert_eq!(read_app_title(&f).as_deref(), Some("Coding agent dashboard"));
+        assert_eq!(app_session_file("local_../x", Some(t.path()), None), None, "ids never reach a path unchecked");
+        assert_eq!(app_session_file("local_missing", Some(t.path()), None), None);
+        fs::write(&f, r#"{"title":"   "}"#).unwrap();
+        assert_eq!(read_app_title(&f), None, "blank: no title");
     }
 
     #[test]

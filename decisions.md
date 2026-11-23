@@ -188,3 +188,7 @@ After the first build (2026-11-23):
   `archived-sessions.idx` and the archived sessions' `cliSessionId`, from
   hooks, gated on the index's mtime. Ingest tokens may now archive runs in
   their scope, but never unarchive.
+- **2026-11-23: Run titles come from the Claude app's chat titles** where
+  there is one (the user's original ask). The relay reads `title` from the
+  chat's app file, gated on its mtime. Your dashboard rename still wins;
+  `relay describe` sets only the goal there.

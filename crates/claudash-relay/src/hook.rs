@@ -90,6 +90,14 @@ pub struct SessionState {
     /// `relay describe`), so later prompts don't replace it.
     #[serde(default)]
     pub titled: bool,
+    /// The Claude app's file for this chat (found once) and the mtime its
+    /// title was last read at, and that title.
+    #[serde(default)]
+    pub app_file: Option<String>,
+    #[serde(default)]
+    pub app_mtime: Option<u64>,
+    #[serde(default)]
+    pub app_title: Option<String>,
     /// Subagent → the agent that spawned it (from its meta file).
     #[serde(default)]
     pub agent_parents: BTreeMap<String, String>,
@@ -157,6 +165,39 @@ fn agent_owner_of(st: &SessionState, session_id: &str, agent: &str) -> RunRef {
         Some(parent) => ident::run_ref(SOURCE, &format!("{session_id}/{parent}")),
         None => ident::run_ref(SOURCE, session_id),
     }
+}
+
+/// The chat's title from the Claude app, when it's new or changed: before
+/// [`map_hook`] (so the first-prompt title doesn't apply), sent after it.
+/// `find` locates the app's file for the chat once; its title is re-read
+/// only when the file's mtime changes. The user's rename on the dashboard
+/// still wins (the server keeps it apart).
+pub fn app_title_update(
+    p: &Value,
+    st: &mut SessionState,
+    env_owner: Option<RunRef>,
+    find: &mut dyn FnMut() -> Option<PathBuf>,
+) -> Option<Message> {
+    let session_id = s(p, "session_id")?;
+    if st.app_file.is_none() {
+        st.app_file = find().map(|f| f.display().to_string());
+    }
+    let file = PathBuf::from(st.app_file.as_deref()?);
+    let m = crate::appsync::file_mtime_ms(&file)?;
+    if st.app_mtime == Some(m) {
+        return None;
+    }
+    st.app_mtime = Some(m);
+    let title = crate::appsync::read_app_title(&file)?;
+    st.titled = true;
+    if st.app_title.as_deref() == Some(title.as_str()) {
+        return None;
+    }
+    st.app_title = Some(title.clone());
+    let session = ident::run_ref(SOURCE, session_id);
+    let owner = env_owner.filter(|o| *o != session && !o.to_string().starts_with(&format!("{session}/")));
+    let meta = RunMeta { title: Some(title), attrs: Attrs::new(), expect: None, silent_after: None };
+    Some(ident::message(session, owner, Level::Info, Body::Run(meta)))
 }
 
 /// Longest subagent title taken from its description.
@@ -928,8 +969,15 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
         let transcript = s(&payload, "transcript_path").map(PathBuf::from);
         let mut read_meta = |a: &str| transcript.as_deref().and_then(|t| read_agent_meta(t, a));
         let agents = agent_updates(&event, &payload, st, &mut read_meta);
+        let mut find_app = || {
+            link.host_session.as_deref().and_then(|h| {
+                crate::appsync::app_session_file(h, dirs::data_local_dir().as_deref(), dirs::data_dir().as_deref())
+            })
+        };
+        let app_title = app_title_update(&payload, st, env_owner.clone(), &mut find_app);
         let mut out = map_hook(&event, &payload, st, env_owner.clone(), &mut project_of);
         out.messages.extend(agents);
+        out.messages.extend(app_title);
         out.messages.extend(link_update(&payload, st, &link, env_owner));
         out
     })?;
@@ -1113,6 +1161,33 @@ mod tests {
         assert!(st.open_agents.is_empty());
         // ids that aren't letters and digits never reach a path
         assert_eq!(agent_meta_path(&transcript, "../x"), None);
+    }
+
+    #[test]
+    fn the_app_title_wins_and_follows_renames_in_the_app() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("local_x.json");
+        fs::write(&f, r#"{"title":"Coding agent dashboard","titleSource":"auto"}"#).unwrap();
+        let p = json!({"session_id":"s","prompt":"wyd rn"});
+        let mut st = SessionState::default();
+        let mut find = || Some(f.clone());
+        let title = |m: Option<Message>| match m.map(|m| m.body) {
+            Some(Body::Run(r)) => r.title,
+            _ => None,
+        };
+        assert_eq!(title(app_title_update(&p, &mut st, None, &mut find)).as_deref(), Some("Coding agent dashboard"));
+        // unchanged file: nothing, and the first prompt doesn't take over
+        assert!(app_title_update(&p, &mut st, None, &mut find).is_none());
+        let out = map("UserPromptSubmit", p.clone(), &mut st);
+        assert!(!out.messages.iter().any(|m| matches!(&m.body, Body::Run(r) if r.title.is_some())));
+        // renamed in the app: sent again
+        fs::write(&f, r#"{"title":"Build claudash","titleSource":"user"}"#).unwrap();
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        fs::File::options().write(true).open(&f).unwrap().set_modified(later).unwrap();
+        assert_eq!(title(app_title_update(&p, &mut st, None, &mut find)).as_deref(), Some("Build claudash"));
+        // no app file (CLI sessions): nothing
+        let mut none = || None;
+        assert!(app_title_update(&p, &mut SessionState::default(), None, &mut none).is_none());
     }
 
     #[test]

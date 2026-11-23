@@ -436,6 +436,16 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
         }
         RelayCmd::Describe { run, title, goal } => {
             let run = describe_target(run, env)?;
+            // The chat already has a title in the Claude app: that one is shown.
+            let app_titled = env.var("CLAUDE_CODE_HOST_SESSION_ID").is_some_and(|h| {
+                appsync::app_session_file(&h, dirs::data_local_dir().as_deref(), dirs::data_dir().as_deref())
+                    .and_then(|f| appsync::read_app_title(&f))
+                    .is_some()
+            });
+            let title = title.filter(|_| !app_titled);
+            if app_titled {
+                eprintln!("claudash relay: the chat's title from the Claude app is used; only the goal is set");
+            }
             let Some(meta) = describe_meta(title, goal) else { bail!("nothing to describe: give --title and/or --goal") };
             let titled = meta.title.is_some();
             let m = ident::message(run.clone(), None, Level::Info, Body::Run(meta));
