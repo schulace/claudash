@@ -119,3 +119,24 @@ After the first build (2026-11-23):
   specific to one machine (`CLAUDASH_PUBLIC_URL`) go in an uncommitted
   `claudash.env`. The image ships `/data` owned by `nonroot`, so a new volume is
   writable. Relays on Windows use `~/.cargo/bin/claudash.exe`.
+- **2026-11-23: Renamed to claudash**: the binary, the crates
+  (`claudash-*`), env vars (`CLAUDASH_*`), config folders, token prefixes,
+  the cookie and the UI. It matches the repo, and `dash` clashed with the
+  Almquist shell, which Git for Windows puts on PATH ahead of `~/.cargo/bin`.
+- **2026-11-23: On Windows the server is a logon task, not Docker in WSL**:
+  `scripts/windows-service.sh install`. Docker in WSL needed `hostAddressLoopback`
+  for the PC to reach its own LAN address, needed WSL kept alive, and kept
+  the data inside the vhdx. Natively it's one binary
+  (`~/.cargo/bin/claudash.exe`, shared with the hooks), run by `conhost
+  --headless` with no window, restarted on failure. `update` renames the
+  running exe to swap it. Docker stays the portable path for other machines.
+- **2026-11-23: Projects continue when their id changes** (the user's
+  design): the relay reports a location (`<host>:<root>`) with every
+  project, and the server keeps a location → project map. A location
+  reporting a new id (git init, a remote added, a remote renamed) merges
+  the old project into the new one, and the old id becomes an alias. The
+  relay reports facts and the server decides, so there's no "moved" message to
+  lose. Projects without a remote are identified by location (host
+  included, so equal paths on two machines stay apart). Claude Code
+  sessions outside git use their start folder (`CLAUDE_PROJECT_DIR`), never
+  home or `/`.

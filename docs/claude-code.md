@@ -14,11 +14,35 @@ session's working directory, so there's nothing to configure per project.
 
 ---
 
+## 0. On Windows: the server as a logon task
+
+```bash
+scripts/windows-service.sh install   # from WSL or Git Bash
+```
+
+This builds a release binary and installs it as
+`%USERPROFILE%\.cargo\bin\claudash.exe` (on PATH; the hooks use it too). It
+writes `%APPDATA%\claudash\claudash.toml`, creates a logon task named
+`claudash` that runs the server with no window, and starts it. After the
+first start it writes `%APPDATA%\claudash\relay.toml` with the ingest
+token, which covers step 2 on this machine.
+
+| | |
+|---|---|
+| data | `%LOCALAPPDATA%\claudash\data` (`tokens.toml`: log in with its `ui = …` line) |
+| log | `%LOCALAPPDATA%\claudash\server.log` (`scripts/windows-service.sh logs`) |
+| after changing the code | `scripts/windows-service.sh update` (swaps the binary while hooks run, restarts) |
+| also | `start`, `stop`, `restart`, `status`, `uninstall` (keeps the data) |
+
+Other devices on your network reach it at `http://<this PC>:7700` once
+Windows Firewall allows `claudash.exe` inbound on port 7700. Elsewhere, the
+Docker image (`docker compose up -d`) is the portable way to run the server.
+
 ## 1. Install the `claudash` binary somewhere stable
 
 The hook entries in Claude Code's settings point at the binary's full path,
 so use an installed copy, not `target/debug` (which changes on every
-rebuild).
+rebuild). On Windows, step 0 already did this.
 
 ```bash
 cd ~/prog/claudash
@@ -45,7 +69,8 @@ token  = "claudash_in_..."             # an ingest token (see below)
 **The ingest token** is the `token = …` line under `[[ingest]]` in the
 server's `<data_dir>/tokens.toml`. The server prints it on first start.
 With the Docker image, read the file from the volume:
-`docker run --rm -v claudash_claudash-data:/v:ro alpine cat /v/tokens.toml`.
+`docker run --rm -v claudash_claudash-data:/v:ro alpine cat /v/tokens.toml`
+(the volume name follows the folder you ran `docker compose` in).
 It's a different token from the UI login token. Because the token sits in
 plain text in `relay.toml`, keep the file readable only by you. If you'd
 rather not store it there, use `token = "env:CLAUDASH_TOKEN"` and set
@@ -92,16 +117,27 @@ starts.
 ```bash
 cd ~/prog/adfucker
 claudash relay project
-#  id:   github.com/schulace/adfucker
-#  name: adfucker
-#  root: C:/Users/schulace/prog/adfucker
+#  id:       github.com/schulace/adfucker
+#  name:     adfucker
+#  root:     C:\Users\schulace\prog\adfucker
+#  location: desktop-a2321d7:c:/users/schulace/prog/adfucker
 ```
 
 The id is the repo's `origin` remote, normalized, so the same repo checked
 out on Windows, in WSL and on another machine is **one project**. A repo
-with no remote uses its root folder instead. Outside any git repo there's
-no project, and the run shows under "No project". A session that runs `cd`
-into another repo is picked up at its next hook.
+with no remote is identified by its location (this machine and its root
+folder). A session started **outside git** uses the folder it was started
+in, except your home folder. A session that runs `cd` into another repo is
+picked up at its next hook.
+
+**New projects keep their history.** Start a session in an empty folder and
+it gets a project right away. Later, `git init` and `git remote add origin …`
+change the id to the remote's, and renaming the remote changes it again. In
+each case the server sees the same location report a new id, so the
+existing project carries on under the new id. Its runs, priority and label
+come along, and links to the old id still work. Each move is logged as a
+`project_moved` event. Nothing to do on your side, and the order doesn't
+matter.
 
 On the dashboard, give each project a priority (pinned, high, normal, low
 or hidden) from its chip. Priorities order "Needs you", and a hidden

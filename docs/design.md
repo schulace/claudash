@@ -420,15 +420,37 @@ can be narrowed and sorted by project and by owner.
 the checkout's git remote `origin`, normalized
 (`git@github.com:You/Claudash.git` → `github.com/you/claudash`), so the same repo in
 WSL, on Windows and on another machine is one project. Without a remote it's
-the normalized root directory (`/mnt/c/...` ≡ `C:\...` → `c:/...`). Display
-name = the repo name.
+the project's **location**: host plus normalized root directory
+(`my-pc:c:/users/you/prog/x`; `/mnt/c/...` ≡ `C:\...` → `c:/...`, and WSL
+shares the Windows host name). Display name = the repo or folder name.
 
 - **The relay sets it.** For `relay run` (its cwd) and Claude Code hooks (the
   payload's `cwd`), it walks up to the git root by reading files (`.git`
   dir or worktree file, then `config` for `[remote "origin"]`), without
   starting `git`, which would blow the hook's 50 ms budget. It sets the run
-  attrs `project`, `project_name` and `project_root` (`api::attrs`). The
-  answer is cached per directory.
+  attrs `project`, `project_name`, `project_root` and `project_loc`
+  (`api::attrs`). The answer is cached per directory. A Claude Code session
+  outside any checkout uses the folder it was started in
+  (`CLAUDE_PROJECT_DIR`) as its project, except the home folder and
+  filesystem roots. `relay run` and file watches outside git set no project
+  and inherit their owner's.
+- **Projects continue when their id changes**
+  ([`project_map.rs`](../crates/claudash-server/src/project_map.rs)). The server
+  maps each location to one project. When a location reports a different
+  id, because the folder got `git init` and a remote or the remote was
+  renamed, the old project is **merged** into the new one:
+  - its runs follow;
+  - its settings carry over, unless the new id has settings of its own;
+  - its id becomes an alias that queries resolve, so old links work.
+
+  Each merge is recorded as a `project_moved` event on `claudash/server`.
+  Aliases are kept flat, so going back to an old remote doesn't split the
+  project again. Other checkouts still on the old remote join the same
+  project. Deleting a project forgets its locations and aliases. The map is
+  the `project_map` meta doc. The relay reports locations; the server alone
+  decides what they mean, so there's no "moved" message to lose. Known
+  limit: a different repo cloned into a folder that held another one is
+  merged into it.
 - **The server inherits it.** A run without its own `attrs.project` gets the
   nearest owner's project. Its own attr always wins. If an owner's project
   changes, children that inherited it follow. `RunSummary.project` carries
