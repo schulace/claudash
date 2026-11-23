@@ -54,9 +54,9 @@ impl Touch {
 /// - Implicit runs (only known as owners or lease holders) keep their
 ///   reported state.
 /// - `lost`: nothing for 3× `expect`. Applies to runs that have sent a
-///   heartbeat or set `expect`, and to any run that reported `running`;
-///   an idle agent session with no heartbeats is not lost just for being
-///   idle.
+///   heartbeat, and to runs that set `expect` or reported `running`
+///   unless they are waiting on a person (`idle`, `needs_input`): an agent
+///   session with no heartbeats isn't lost just for waiting for you.
 /// - `silent`: reported `running`, the relay says the process is alive,
 ///   and no activity for `silent_after`.
 pub fn derive(doc: &RunDoc, last_any_us: i64, now_us: i64, d: &Defaults) -> RunStatus {
@@ -65,7 +65,11 @@ pub fn derive(doc: &RunDoc, last_any_us: i64, now_us: i64, d: &Defaults) -> RunS
         return reported;
     }
     let expect = dur_us(doc.expect.unwrap_or(d.expect));
-    let watches_liveness = doc.heartbeat_seen || doc.expect.is_some() || doc.reported == ReportedState::Running;
+    // Waiting on a person (idle, needs input) is quiet by nature: only a
+    // run that sends heartbeats (a process the relay watches) can be lost then.
+    let waiting_on_person = matches!(doc.reported, ReportedState::Idle | ReportedState::NeedsInput);
+    let watches_liveness =
+        doc.heartbeat_seen || (!waiting_on_person && (doc.expect.is_some() || doc.reported == ReportedState::Running));
     if watches_liveness && now_us - last_any_us >= expect.saturating_mul(3) {
         return RunStatus::Lost;
     }
@@ -170,6 +174,23 @@ mod tests {
         assert_eq!(derive(&r, us(t0), later, &d), RunStatus::Idle);
         r.heartbeat_seen = true;
         assert_eq!(derive(&r, us(t0), later, &d), RunStatus::Lost);
+    }
+
+    #[test]
+    fn agent_sessions_waiting_or_thinking_are_not_lost() {
+        // An agent session: no heartbeats, expect 30 min (the relay sets it).
+        let t0: Timestamp = "2026-11-23T10:00:00Z".parse().unwrap();
+        let d = Defaults::default();
+        let mut r = doc(ReportedState::Idle, t0);
+        r.expect = Some(Duration::from_secs(30 * 60));
+        let hours = |h: i64| us(t0) + h * 3_600_000_000;
+        assert_eq!(derive(&r, us(t0), hours(5), &d), RunStatus::Idle, "waiting for you: never lost");
+        r.reported = ReportedState::NeedsInput;
+        assert_eq!(derive(&r, us(t0), hours(5), &d), RunStatus::NeedsInput);
+        // in a turn: a long think is fine, 90 min of nothing isn't
+        r.reported = ReportedState::Running;
+        assert_eq!(derive(&r, us(t0), us(t0) + 10 * 60_000_000, &d), RunStatus::Running);
+        assert_eq!(derive(&r, us(t0), hours(2), &d), RunStatus::Lost);
     }
 
     #[test]

@@ -199,3 +199,11 @@ After the first build (2026-11-23):
   - Sessions without a goal get a one-line reminder on each prompt until
     they run `relay describe --goal`.
   - The user's global CLAUDE.md asks for both.
+- **2026-11-23: Agent sessions aren't "lost" for waiting.**
+  - SessionStart reports idle (waiting for the first prompt, or resumed),
+    not running.
+  - Runs waiting on a person are only liveness-checked if they heartbeat.
+  - Agents expect a message at least every 30 min (90 min of silence
+    mid-turn before lost).
+  - A session that hasn't finished a turn (`claude_turn_ended` false) waits
+    quietly: it isn't in Needs you and doesn't alert.

@@ -129,6 +129,22 @@ fn state(st: ReportedState, reason: Option<String>) -> Body {
     Body::State(StateChange { state: st, reason })
 }
 
+/// How often agent sessions and subagents are expected to send something.
+/// They send no heartbeats, and a long turn (thinking, a big edit) can go
+/// minutes without a tool call, so `lost` waits 3x this.
+const AGENT_EXPECT: Duration = Duration::from_secs(30 * 60);
+
+/// The state reason at SessionStart, by `source`; `None` for `compact`
+/// (mid-session: the state stays as it was).
+fn session_start_reason(source: &str) -> Option<&'static str> {
+    match source {
+        "compact" => None,
+        "resume" => Some("resumed: waiting for you"),
+        "startup" | "clear" => Some("waiting for your first prompt"),
+        _ => Some("session started"),
+    }
+}
+
 /// The fields used from Claude Code's `<session>/subagents/agent-<id>.meta.json`
 /// (undocumented). Serde reads only these.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -265,7 +281,7 @@ pub fn agent_updates(
                 attrs.insert(keys::GOAL.into(), g.clone().into());
             }
             let title = m.description.as_deref().map(|d| truncate(d, AGENT_TITLE_LEN)).filter(|t| !t.is_empty());
-            let meta = RunMeta { title, attrs, expect: None, silent_after: None };
+            let meta = RunMeta { title, attrs, expect: Some(AGENT_EXPECT.into()), silent_after: None };
             out.push(ident::message(run_of(a), Some(agent_owner_of(st, session_id, a)), Level::Info, Body::Run(meta)));
         }
         if event == "SubagentStop" {
@@ -547,8 +563,17 @@ pub fn map_hook(
             }
             let title = s(p, "session_title").map(str::to_owned);
             st.titled |= title.is_some();
-            msgs.push(to_session(Level::Info, Body::Run(RunMeta { title, attrs, expect: None, silent_after: None })));
-            msgs.push(to_session(Level::Info, state(ReportedState::Running, s(p, "source").map(|x| format!("session {x}")))));
+            // Waiting for you, not working: a fresh session hasn't been given
+            // anything (no turn ended yet); a resumed one picks up where it was.
+            let source = s(p, "source").unwrap_or("startup");
+            if matches!(source, "startup" | "clear") {
+                attrs.insert(keys::CLAUDE_TURN_ENDED.into(), false.into());
+            }
+            let meta = RunMeta { title, attrs, expect: Some(AGENT_EXPECT.into()), silent_after: None };
+            msgs.push(to_session(Level::Info, Body::Run(meta)));
+            if let Some(reason) = session_start_reason(source) {
+                msgs.push(to_session(Level::Info, state(ReportedState::Idle, Some(reason.to_owned()))));
+            }
             out.env_line = Some(env_export("CLAUDASH_OWNER", &session.to_string()));
         }
         "UserPromptSubmit" => {
@@ -666,7 +691,12 @@ pub fn map_hook(
                 }
             }
         }
-        "Stop" => msgs.push(to_session(Level::Info, state(ReportedState::Idle, None))),
+        "Stop" => {
+            let mut attrs = Attrs::new();
+            attrs.insert(keys::CLAUDE_TURN_ENDED.into(), true.into());
+            msgs.push(to_session(Level::Info, Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None })));
+            msgs.push(to_session(Level::Info, state(ReportedState::Idle, None)));
+        }
         "StopFailure" => {
             let reason = s(p, "error").or_else(|| s(p, "reason")).or_else(|| s(p, "message")).unwrap_or("the turn ended with an error");
             msgs.push(to_session(Level::Error, state(ReportedState::Error, Some(reason.to_owned()))));
@@ -679,7 +709,7 @@ pub fn map_hook(
                 }
                 let title = s(p, "agent_type").map(|t| format!("subagent {t}"));
                 let m = |lvl, body| ident::message(r.clone(), Some(agent_owner.clone()), lvl, body);
-                msgs.push(m(Level::Info, Body::Run(RunMeta { title, attrs, expect: None, silent_after: None })));
+                msgs.push(m(Level::Info, Body::Run(RunMeta { title, attrs, expect: Some(AGENT_EXPECT.into()), silent_after: None })));
                 msgs.push(m(Level::Info, state(ReportedState::Running, None)));
             }
         }
@@ -1409,7 +1439,19 @@ mod tests {
         assert_eq!(meta.attrs["cwd"], "/w");
         assert_eq!(meta.attrs["transcript_path"], "/t.jsonl");
         assert_eq!(out.messages[0].owner.as_ref().unwrap().to_string(), "train/x");
-        assert_eq!(states(&out)[0].1, ReportedState::Running);
+        // Waiting for its first prompt: idle, no turn ended yet, and a long expect
+        // (no heartbeats), so it never shows as lost while it waits.
+        assert_eq!(states(&out)[0].1, ReportedState::Idle);
+        assert_eq!(meta.attrs[keys::CLAUDE_TURN_ENDED], false);
+        assert_eq!(meta.expect, Some(AGENT_EXPECT.into()));
+        // resumed: idle too; compacted (mid-session): no state change
+        let resume = json!({"session_id":"abc123","cwd":"/w","hook_event_name":"SessionStart","source":"resume"});
+        assert_eq!(states(&map_hook("SessionStart", &resume, &mut st, None, &mut |_| None))[0].1, ReportedState::Idle);
+        let compact = json!({"session_id":"abc123","cwd":"/w","hook_event_name":"SessionStart","source":"compact"});
+        assert!(states(&map_hook("SessionStart", &compact, &mut st, None, &mut |_| None)).is_empty());
+        // a turn ends: idle, and now it waits for you
+        let out = map("Stop", json!({"session_id":"abc123"}), &mut st);
+        assert!(out.messages.iter().any(|m| matches!(&m.body, Body::Run(r) if r.attrs[keys::CLAUDE_TURN_ENDED] == true)));
         // Our own CLAUDASH_OWNER (from CLAUDE_ENV_FILE) is not an owner.
         let out = map_hook("SessionStart", &p, &mut st, Some("claude-code/abc123".parse().unwrap()), &mut |_| None);
         assert!(out.messages.iter().all(|m| m.owner.is_none()));

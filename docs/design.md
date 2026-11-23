@@ -638,7 +638,12 @@ the server:
   updated at most every 10 s), so a job whose nested step is busy isn't
   silent.
 - `lost`: nothing at all, not even a heartbeat, for 3× `expect` (default
-  2 min). The process or the relay is gone. Only for runs that have sent a
+  2 min). A run waiting on a person (`idle`, `needs_input`) is only watched
+  if it sends heartbeats: an agent session waiting for you is quiet by
+  nature. Agent sessions and subagents set `expect` to 30 min, since a long
+  turn can go minutes without a hook, so they're lost only after 90 min of
+  silence mid-turn. At SessionStart the relay reports `idle`, not `running`
+  (`waiting for your first prompt`, or `resumed`; nothing at `compact`). The process or the relay is gone. Only for runs that have sent a
   heartbeat, set `expect`, or reported `running`; a Claude session sitting
   `idle` or `needs_input` has no heartbeats and must not go `lost`. Runs
   known only as an owner or lease holder get no derived states.
@@ -669,7 +674,7 @@ priority = "high"
 
 [[rules]]
 name = "agent finished its turn"
-match = { source = "claude-code" }
+match = { source = "claude-code", attrs.claude_turn_ended = true }   # not a session just opened or resumed
 when  = { state = ["idle"] }
 for   = "30s"
 notify = ["phone", "browser"]

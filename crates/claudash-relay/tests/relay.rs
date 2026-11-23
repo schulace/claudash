@@ -633,7 +633,7 @@ async fn daemon_takes_queue_http_udp_and_leftover_spools() {
     assert!(matches!(&for_run(&msgs, "net/udp")[0].body, Body::Record(r) if r.stream == Some(StreamKind::Udp)));
     let host = msgs.iter().find(|m| m.run.source.as_str() == "claudash-relay" && stat(m, claudash_proto::ingest::stats::HOST_MEM_TOTAL_BYTES).is_some());
     assert!(host.is_some(), "host stats on the relay run");
-    assert!(matches!(&for_run(&msgs, "claude-code/queued")[0].body, Body::State(s) if s.state == ReportedState::Idle));
+    assert!(for_run(&msgs, "claude-code/queued").iter().any(|m| matches!(&m.body, Body::State(s) if s.state == ReportedState::Idle)));
     // the leftover spool went out under its own relay id, then was removed
     let reqs = fake.state.lock().unwrap().requests.clone();
     assert!(reqs.iter().any(|r| matches!(r, Request::Command(Command::Ingest(b)) if b.origin.as_ref().unwrap().relay == "r-old.1234")));

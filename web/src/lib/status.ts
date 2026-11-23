@@ -74,8 +74,13 @@ export function isSystemRun(r: Pick<RunSummary, "run">): boolean {
 /** Does this run want a person? Same rule as the server's `needs_you` count. */
 export function wantsYou(r: RunSummary, now = Date.now()): boolean {
   if (!NEEDS_YOU.includes(r.status)) return false;
+  // An agent only once a turn ended: a session just opened or resumed and
+  // not yet given anything waits quietly (`claude_turn_ended`).
   if (r.status === "idle")
-    return AGENT_SOURCES.includes(r.run.slice(0, r.run.indexOf("/")));
+    return (
+      AGENT_SOURCES.includes(r.run.slice(0, r.run.indexOf("/"))) &&
+      r.attrs.claude_turn_ended === true
+    );
   if (r.status === "error" || r.status === "lost")
     return now - parseTs(r.status_since) < NEEDS_YOU_MAX_AGE_MS;
   return true;

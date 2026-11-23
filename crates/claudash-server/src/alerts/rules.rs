@@ -18,7 +18,8 @@ priority = "high"
 
 [[rules]]
 name = "agent finished its turn"
-match = { source = "claude-code" }
+# Only after a turn: a session just opened or resumed, not yet given anything, waits quietly.
+match = { source = "claude-code", attrs.claude_turn_ended = true }
 when  = { state = ["idle"] }
 for   = "30s"
 notify = ["phone", "browser"]

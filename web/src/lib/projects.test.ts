@@ -71,6 +71,7 @@ describe("needs-you order", () => {
       run(1, "claude-code/low-old", {
         project: B,
         status: "idle",
+        attrs: { claude_turn_ended: true },
         status_since: "2026-11-23T08:00:00Z",
       }),
       run(2, "x/high-new", {
@@ -81,6 +82,7 @@ describe("needs-you order", () => {
       run(3, "claude-code/high-old", {
         project: A,
         status: "idle",
+        attrs: { claude_turn_ended: true },
         status_since: "2026-11-23T11:00:00Z",
       }),
       run(4, "x/none", {

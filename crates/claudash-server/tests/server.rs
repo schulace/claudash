@@ -658,6 +658,8 @@ async fn projects_inherit_filter_count_and_persist() {
     }
 
     // Counts and order: needs_input and an idle agent need you.
+    // The agent finished a turn (the relay sets claude_turn_ended at Stop), then waits.
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "attrs": {"claude_turn_ended": true}}))).await;
     c.ingest(&line(json!({"kind": "state", "run": "claude-code/s1", "level": "warn", "state": "idle"}))).await;
     c.ingest(&line(json!({"kind": "state", "run": "bench/b", "level": "info", "state": "done"}))).await;
     c.ingest(&line(json!({"kind": "state", "run": "train-seg/a", "level": "error", "state": "error"}))).await;

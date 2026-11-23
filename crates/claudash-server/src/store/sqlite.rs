@@ -854,9 +854,10 @@ impl Store for SqliteStore {
         let mut tx = c.begin().await?;
         let v = read_version(&mut tx).await?;
         let sql = format!(
-            "SELECT project, source, status, last_seen_us, {}, {}, archived FROM runs WHERE project IS NOT NULL",
+            "SELECT project, source, status, last_seen_us, {}, {}, archived, {} FROM runs WHERE project IS NOT NULL",
             self.dialect.attr_text(&[claudash_proto::api::attrs::PROJECT_ROOT.to_owned()]),
             self.dialect.attr_text(&[claudash_proto::api::attrs::PROJECT_NAME.to_owned()]),
+            self.dialect.attr_text(&[claudash_proto::api::attrs::CLAUDE_TURN_ENDED.to_owned()]),
         );
         let mut rows = Vec::new();
         for r in sqlx::query(&sql).fetch_all(&mut *tx).await? {
@@ -873,6 +874,9 @@ impl Store for SqliteStore {
                     root: text(4),
                     name: text(5),
                     archived: r.try_get::<i64, _>(6)? != 0,
+                    // ->> of a JSON true: 1 in SQLite, "true" in Postgres.
+                    turn_ended: r.try_get::<Option<i64>, _>(7).ok().flatten() == Some(1)
+                        || r.try_get::<Option<String>, _>(7).ok().flatten().as_deref() == Some("true"),
                 },
             ));
         }

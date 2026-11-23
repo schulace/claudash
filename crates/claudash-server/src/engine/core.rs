@@ -1175,6 +1175,7 @@ impl Core {
                 root: projects::attr_str(&r.doc.attrs, attrs::PROJECT_ROOT),
                 name: projects::attr_str(&r.doc.attrs, attrs::PROJECT_NAME),
                 archived: r.doc.archived,
+                turn_ended: projects::turn_ended(&r.doc.attrs),
             })
             .collect();
         projects::info(id, self.projects.get(id), &rows)

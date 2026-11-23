@@ -687,6 +687,10 @@ pub mod attrs {
     /// it: `claude://code/continue?session=local_…` (from the undocumented
     /// `CLAUDE_CODE_HOST_SESSION_ID`). Works only in a browser on that machine.
     pub const CLAUDE_APP_URL: &str = "claude_app_url";
+    /// An agent session finished a turn and is waiting for you (`true`, set
+    /// at Stop), as opposed to a session that was just opened or resumed and
+    /// hasn't been given anything yet (`false`). Only the former needs you.
+    pub const CLAUDE_TURN_ENDED: &str = "claude_turn_ended";
     /// What the run is working towards, in one sentence. Agents report it
     /// with `claudash relay describe --goal …`.
     pub const GOAL: &str = "goal";

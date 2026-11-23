@@ -210,7 +210,12 @@ describe("tree and needs-you", () => {
     const now = Date.parse("2026-11-23T12:00:00Z");
     const list = needsYou(
       [
-        run(1, "claude-code/1", null, "idle", "2026-11-23T11:00:00Z"),
+        {
+          ...run(1, "claude-code/1", null, "idle", "2026-11-23T11:00:00Z"),
+          attrs: { claude_turn_ended: true },
+        },
+        // a session just opened, no turn ended yet: waits without needing you
+        run(7, "claude-code/fresh", null, "idle", "2026-11-23T08:00:00Z"),
         run(6, "train/idle", null, "idle", "2026-11-23T09:00:00Z"), // idle only counts for agents
         run(2, "a/2", null, "needs_input", "2026-11-23T10:00:00Z"),
         run(3, "a/3", null, "running"),

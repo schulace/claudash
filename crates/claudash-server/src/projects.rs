@@ -13,11 +13,12 @@ use std::collections::{BTreeMap, BTreeSet};
 /// finished its turn). Idle elsewhere is just idle.
 pub const IDLE_NEEDS_YOU_SOURCES: [&str; 1] = ["claude-code"];
 
-/// Does a run in this state need the user?
-pub fn needs_you(source: &Source, status: RunStatus) -> bool {
+/// Does a run in this state need the user? An idle agent only once a turn
+/// ended (`turn_ended`): a session just opened, not yet given anything, doesn't.
+pub fn needs_you(source: &Source, status: RunStatus, turn_ended: bool) -> bool {
     match status {
         RunStatus::NeedsInput | RunStatus::Error | RunStatus::Silent | RunStatus::Lost => true,
-        RunStatus::Idle => IDLE_NEEDS_YOU_SOURCES.contains(&source.as_str()),
+        RunStatus::Idle => turn_ended && IDLE_NEEDS_YOU_SOURCES.contains(&source.as_str()),
         _ => false,
     }
 }
@@ -41,6 +42,13 @@ pub struct RunRow {
     pub name: Option<String>,
     /// Archived itself or by its project: not active, doesn't need you.
     pub archived: bool,
+    /// An agent finished a turn (`attrs.claude_turn_ended`).
+    pub turn_ended: bool,
+}
+
+/// `attrs.claude_turn_ended` is `true`.
+pub fn turn_ended(a: &Attrs) -> bool {
+    a.get(attrs::CLAUDE_TURN_ENDED) == Some(&serde_json::Value::Bool(true))
 }
 
 /// Aggregate one project's runs.
@@ -54,7 +62,7 @@ pub fn info<'a>(id: &str, settings: Option<&ProjectDoc>, runs: impl IntoIterator
         if !r.archived && !crate::docs::is_final(r.status) {
             active += 1;
         }
-        if !r.archived && needs_you(&r.source, r.status) {
+        if !r.archived && needs_you(&r.source, r.status, r.turn_ended) {
             needs += 1;
         }
         last = Some(last.map_or(r.last_seen_us, |l| l.max(r.last_seen_us)));
@@ -121,19 +129,24 @@ mod tests {
             root: root.map(str::to_owned),
             name: name.map(str::to_owned),
             archived: false,
+            turn_ended: false,
         }
     }
 
     #[test]
     fn counts_and_names() {
+        let ended = RunRow { turn_ended: true, ..row("claude-code", RunStatus::Idle, 1, Some("old"), Some("c:/a")) };
         let rows = [
-            row("claude-code", RunStatus::Idle, 1, Some("old"), Some("c:/a")),
+            ended,
             row("train-seg", RunStatus::Idle, 2, None, Some("/home/a")),
             row("train-seg", RunStatus::Error, 3, Some("claudash"), Some("c:/a")),
             row("train-seg", RunStatus::Running, 4, None, None),
         ];
         let p = info("github.com/me/claudash", None, &rows);
         assert_eq!((p.runs, p.active, p.needs_you), (4, 3, 2), "claude-code idle and the error need you; train idle doesn't");
+        // a session just opened (no turn ended yet) waits without needing you
+        let fresh = [row("claude-code", RunStatus::Idle, 1, None, None)];
+        assert_eq!(info("x", None, &fresh).needs_you, 0);
         assert_eq!(p.name, "claudash", "the most recent project_name");
         assert_eq!(p.roots, ["/home/a", "c:/a"]);
         assert_eq!(p.last_seen, Some(crate::clock::from_us(4)));
