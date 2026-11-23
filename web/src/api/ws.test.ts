@@ -38,6 +38,7 @@ const run = (id: number, status: RunSummary["status"] = "running", owner: string
   run: `s/r${id}`,
   title: null,
   owner,
+  project: null,
   status,
   status_since: "2026-11-23T10:00:00Z",
   reason: null,
@@ -228,5 +229,23 @@ describe("new updates", () => {
     expect(m !== "resync" && m.reply === "mutes" && m.mutes.map((x) => x.until)).toEqual(["2026-11-23T12:00:00Z"]);
     m = applyUpdate(qm, m as Exclude<typeof m, "resync">, { update: "unmuted", target: t });
     expect(m !== "resync" && m.reply === "mutes" && m.mutes.length).toBe(0);
+  });
+});
+
+describe("project updates", () => {
+  const p = (id: string, o: Partial<import("../gen/ProjectInfo").ProjectInfo> = {}) => ({ id, name: id, priority: "normal" as const, label: null, roots: [], runs: 1, active: 1, needs_you: 0, last_seen: "2026-11-23T10:00:00Z", ...o });
+  const q: Query = { q: "projects" };
+  const base = { reply: "projects" as const, projects: [p("a", { needs_you: 2 }), p("b", { last_seen: "2026-11-23T09:00:00Z" }), p("c", { last_seen: "2026-11-23T08:00:00Z" })] };
+  const ids = (r: ReturnType<typeof applyUpdate>) => (r !== "resync" && r.reply === "projects" ? r.projects.map((x) => x.id) : null);
+  test("last_seen-only updates keep the order", () => {
+    expect(ids(applyUpdate(q, base, { update: "project", ...p("c", { last_seen: "2026-11-23T11:00:00Z" }) }))).toEqual(["a", "b", "c"]);
+  });
+  test("priority or needs_you changes re-sort", () => {
+    expect(ids(applyUpdate(q, base, { update: "project", ...p("c", { needs_you: 5 }) }))).toEqual(["c", "a", "b"]);
+    expect(ids(applyUpdate(q, base, { update: "project", ...p("a", { needs_you: 2, priority: "low" }) }))).toEqual(["b", "c", "a"]);
+  });
+  test("runs: 0 drops it; a new one is placed in order", () => {
+    expect(ids(applyUpdate(q, base, { update: "project", ...p("b", { runs: 0 }) }))).toEqual(["a", "c"]);
+    expect(ids(applyUpdate(q, base, { update: "project", ...p("z", { priority: "pinned" }) }))).toEqual(["z", "a", "b", "c"]);
   });
 });

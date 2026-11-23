@@ -9,6 +9,7 @@ import type { JsonValue } from "../gen/serde_json/JsonValue";
 import type { ProgressDef } from "../gen/ProgressDef";
 import type { EventView } from "../gen/EventView";
 import { describeEvent } from "../lib/events";
+import { overviewHref, projectName } from "../lib/projects";
 import { useCommand, useWatch } from "../api/hooks";
 import { useNow, useProgress, useResolvedView, useViews } from "../lib/hooks";
 import { findView, seriesViewOf, type ResolvedView } from "../lib/views";
@@ -94,6 +95,8 @@ function Header({ d }: { d: RunDetail }) {
           last message <Since ts={r.last_seen} suffix=" ago" />
         </span>
         <span>n = {r.n.toLocaleString()}</span>
+        <ProjectLink id={r.project} />
+        {d.children.length > 0 && <Link to={overviewHref({ under: r.run })}>focus on overview</Link>}
         <Link to={`/fields/${encodeURIComponent(source)}`}>fields of {source}</Link>
         <button
           className="cursor-pointer border-0 bg-transparent p-0 text-xs text-red underline"
@@ -458,5 +461,22 @@ function EventRow({ e, now }: { e: EventView; now: number }) {
         </details>
       )}
     </li>
+  );
+}
+
+/** The run's project, linking to the overview filtered to it; roots on hover. */
+function ProjectLink({ id }: { id: string | null }) {
+  const w = useWatch({ q: "projects" });
+  if (id === null) return <span>no project</span>;
+  const p = w.data?.projects.find((x) => x.id === id);
+  const tip = [id, ...(p?.roots ?? [])].join("\n");
+  return (
+    <span>
+      project{" "}
+      <Link to={overviewHref({ project: id })} title={tip} className="font-medium">
+        {p?.name ?? projectName(id, undefined)}
+      </Link>
+      {p && p.priority !== "normal" && <span className="text-muted"> ({p.priority})</span>}
+    </span>
   );
 }

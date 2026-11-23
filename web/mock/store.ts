@@ -37,6 +37,10 @@ import type { AttrFilter } from "../src/gen/AttrFilter";
 import type { ServerInfo } from "../src/gen/ServerInfo";
 import type { MuteView } from "../src/gen/MuteView";
 import type { AlertRuleView } from "../src/gen/AlertRuleView";
+import type { ProjectInfo } from "../src/gen/ProjectInfo";
+import type { ProjectPriority } from "../src/gen/ProjectPriority";
+import { sortProjects } from "../src/lib/projects";
+import { wantsYou } from "../src/lib/status";
 import { parseDuration, parseTs, toRfc3339 } from "../src/lib/time";
 import { cleanFieldName } from "../src/lib/views";
 import { globMatch, splitRunRef } from "../src/lib/glob";
@@ -55,7 +59,8 @@ export type Change =
   | { kind: "view"; view: View }
   | { kind: "view_removed"; scope: ViewScope }
   | { kind: "mute"; mute: MuteView }
-  | { kind: "unmuted"; target: MuteTarget };
+  | { kind: "unmuted"; target: MuteTarget }
+  | { kind: "project"; project: ProjectInfo };
 
 interface SeriesRec {
   ts_us: number[];
@@ -255,6 +260,7 @@ export class Store {
           run: ref,
           title: null,
           owner: null,
+          project: null,
           status: "running",
           status_since: ts,
           reason: null,
@@ -462,7 +468,9 @@ export class Store {
     }
     r.s = { ...r.s, last_seen: toRfc3339(Math.max(parseTs(r.s.last_seen), at)) };
     this.derive(r, recv);
+    this.refreshProject(r);
     this.emit({ kind: "run", run: r.s });
+    this.emitProjects();
   }
 
   private patchAttrs(r: RunRec, patch: { [k: string]: JsonValue }, at: number) {
@@ -502,6 +510,7 @@ export class Store {
     for (const r of this.runs.values()) if (this.derive(r, now)) this.emit({ kind: "run", run: r.s });
     this.expireLeases(now);
     this.evalAlerts(now);
+    this.emitProjects();
     for (const m of this.mutes.filter((m) => parseTs(m.until) <= now)) this.emit({ kind: "unmuted", target: m.target });
     this.mutes = this.mutes.filter((m) => parseTs(m.until) > now);
   }
@@ -537,7 +546,7 @@ export class Store {
           const state: AlertState = now - since >= rule.forMs ? "firing" : "pending";
           const cur = openId !== undefined ? this.alerts.get(openId) : undefined;
           if (!cur) {
-            const a: AlertView = { id: this.nextAlertId++, rule: rule.name, run: r.s.run, state, since: toRfc3339(since), acked: false, message: rule.message(r), notify: rule.notify, browser: rule.notify.includes("browser") };
+            const a: AlertView = { id: this.nextAlertId++, rule: rule.name, run: r.s.run, state, since: toRfc3339(since), acked: false, message: rule.message(r), notify: rule.notify, browser: rule.notify.includes("browser") && this.priorityOf(r.s.project) !== "hidden" };
             this.alerts.set(a.id, a);
             this.openAlert.set(key, a.id);
             this.emit({ kind: "alert", alert: a });
@@ -687,12 +696,101 @@ export class Store {
     }
   }
 
+  // ------------------------------------------------------------ projects
+
+  private projectSettings = new Map<string, { priority: ProjectPriority; label: string | null }>();
+  private projectEmitted = new Map<string, string>();
+
+  setProjectDirect(id: string, priority: ProjectPriority, label: string | null = null) {
+    this.projectSettings.set(id, { priority, label });
+  }
+
+  priorityOf(id: string | null): ProjectPriority {
+    return id === null ? "normal" : (this.projectSettings.get(id)?.priority ?? "normal");
+  }
+
+  /** Own `attrs.project`, else the nearest owner's. */
+  private projectOf(r: RunRec): string | null {
+    const seen = new Set<string>();
+    let cur: RunRec | undefined = r;
+    while (cur && !seen.has(cur.s.run)) {
+      const p = cur.s.attrs.project;
+      if (typeof p === "string" && p) return p;
+      seen.add(cur.s.run);
+      cur = cur.s.owner ? this.runs.get(cur.s.owner) : undefined;
+    }
+    return null;
+  }
+
+  /** Recompute a run's project and, if it changed, its children's (they inherit). */
+  private refreshProject(r: RunRec, depth = 0) {
+    const p = this.projectOf(r);
+    if (p !== r.s.project) {
+      r.s = { ...r.s, project: p };
+      if (depth > 0) this.emit({ kind: "run", run: r.s });
+    }
+    if (depth > 20) return;
+    for (const c of this.runs.values()) if (c.s.owner === r.s.run && c.s.project !== this.projectOf(c)) this.refreshProject(c, depth + 1);
+  }
+
+  private projectInfos(): ProjectInfo[] {
+    const now = this.now();
+    const by = new Map<string, RunRec[]>();
+    for (const r of this.runs.values()) {
+      if (!r.s.project) continue;
+      const list = by.get(r.s.project);
+      if (list) list.push(r);
+      else by.set(r.s.project, [r]);
+    }
+    const out: ProjectInfo[] = [];
+    for (const [id, list] of by) {
+      const set = this.projectSettings.get(id);
+      const own = list.filter((r) => r.s.attrs.project === id);
+      const repo = own.map((r) => r.s.attrs.project_name).find((x): x is string => typeof x === "string");
+      const roots = [...new Set(own.map((r) => r.s.attrs.project_root).filter((x): x is string => typeof x === "string"))];
+      const needs = list.filter((r) => wantsYou(r.s, now));
+      const last = list.reduce((m, r) => Math.max(m, parseTs(r.s.last_seen)), 0);
+      out.push({
+        id,
+        name: set?.label ?? repo ?? (id.split("/").pop() || id),
+        priority: set?.priority ?? "normal",
+        label: set?.label ?? null,
+        roots,
+        runs: list.length,
+        active: list.filter((r) => r.s.status !== "done" && r.s.status !== "error").length,
+        needs_you: needs.length,
+        last_seen: last ? toRfc3339(last) : null,
+      });
+    }
+    return sortProjects(out);
+  }
+
+  /** Send `project` updates for projects whose info changed. */
+  private emitProjects() {
+    const infos = this.projectInfos();
+    const ids = new Set(infos.map((p) => p.id));
+    // A project whose last run left: one update with runs: 0 (the reply leaves it out).
+    for (const [id, key] of this.projectEmitted) {
+      if (ids.has(id)) continue;
+      this.projectEmitted.delete(id);
+      const last = JSON.parse(key) as ProjectInfo;
+      this.emit({ kind: "project", project: { ...last, runs: 0, active: 0, needs_you: 0, last_seen: null } });
+    }
+    for (const p of infos) {
+      const key = JSON.stringify({ ...p, last_seen: null });
+      if (this.projectEmitted.get(p.id) === key) continue;
+      this.projectEmitted.set(p.id, key);
+      this.emit({ kind: "project", project: p });
+    }
+  }
+
   // ------------------------------------------------------------ queries
 
   runMatches(f: RunFilter, r: RunSummary): boolean {
     const { source } = splitRunRef(r.run);
     if (f.source && !globMatch(f.source, source)) return false;
     if (f.owner && r.owner !== f.owner) return false;
+    if (f.project && r.project !== f.project) return false;
     if (f.descendants_of) {
       let cur = r.owner;
       const seen = new Set<string>();
@@ -848,6 +946,8 @@ export class Store {
         return { ok: { reply: "mutes", mutes: this.mutes.filter((m) => parseTs(m.until) > this.now()) } };
       case "attr_indexes":
         return { ok: { reply: "attr_indexes", paths: this.attrIndexes } };
+      case "projects":
+        return { ok: { reply: "projects", projects: this.projectInfos() } };
     }
   }
 
@@ -923,6 +1023,11 @@ export class Store {
       case "drop_attr_index":
         this.attrIndexes = this.attrIndexes.filter((p) => JSON.stringify(p) !== JSON.stringify(c.path));
         return ok;
+      case "put_project": {
+        this.projectSettings.set(c.id, { priority: c.priority, label: c.label ?? null });
+        this.emitProjects();
+        return ok;
+      }
       case "delete_run": {
         const r = this.runs.get(c.run);
         if (!r) return err("not_found", `no run ${c.run}`);
@@ -933,6 +1038,7 @@ export class Store {
             this.emit({ kind: "run", run: x.s });
           }
         this.emit({ kind: "run_removed", id: r.s.id, run: c.run });
+        this.emitProjects();
         return ok;
       }
     }

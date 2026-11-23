@@ -10,6 +10,8 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: { outDir: "dist", emptyOutDir: true, chunkSizeWarningLimit: 800 },
   server: {
+    // Loopback only by default (no firewall prompt); HOST=0.0.0.0 to try from the LAN.
+    host: process.env.HOST ?? "127.0.0.1",
     port: Number(process.env.PORT ?? 5173),
     proxy: {
       "/api": { target, ws: true, changeOrigin: false },

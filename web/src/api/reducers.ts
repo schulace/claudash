@@ -11,6 +11,7 @@ import type { ViewScope } from "../gen/ViewScope";
 import type { MuteTarget } from "../gen/MuteTarget";
 import type { RunFilter } from "../gen/RunFilter";
 import { globMatch } from "../lib/glob";
+import { sortProjects } from "../lib/projects";
 
 /** Cap on rows kept from live appends, so a long-open tab doesn't grow forever. */
 export const MAX_LIVE_POINTS = 20_000;
@@ -42,6 +43,7 @@ function runMatchesLocally(f: RunFilter, r: RunSummary): boolean {
   const source = r.run.slice(0, r.run.indexOf("/"));
   if (f.source && !globMatch(f.source, source)) return false;
   if (f.owner && r.owner !== f.owner) return false;
+  if (f.project && r.project !== f.project) return false;
   if (f.status && f.status.length > 0 && !f.status.includes(r.status)) return false;
   if (f.active && (r.status === "done" || r.status === "error")) return false;
   if (f.last_seen_after && Date.parse(r.last_seen.replace(/(\.\d{3})\d+/, "$1")) < Date.parse(f.last_seen_after)) return false;
@@ -177,6 +179,21 @@ export function applyUpdate(query: Query, reply: Reply, update: Update): Reply |
       const v = stripTag(update) as View;
       const k = viewScopeKey(v.scope);
       return { ...reply, views: upsertBy(reply.views, v, (x) => viewScopeKey(x.scope) === k) };
+    }
+    case "projects": {
+      if (update.update !== "project") return reply;
+      const p = stripTag(update);
+      const i = reply.projects.findIndex((x) => x.id === p.id);
+      // Its last run left: the reply leaves such projects out, so do we.
+      if (p.runs === 0) return i < 0 ? reply : { ...reply, projects: reply.projects.filter((x) => x.id !== p.id) };
+      if (i < 0) return { ...reply, projects: sortProjects([...reply.projects, p]) };
+      const old = reply.projects[i]!;
+      const out = reply.projects.slice();
+      out[i] = p;
+      // Updates are frequent (last_seen moves on every commit): keep the
+      // order stable unless something that orders the bar changed.
+      const reorder = old.priority !== p.priority || old.needs_you !== p.needs_you;
+      return { ...reply, projects: reorder ? sortProjects(out) : out };
     }
     case "mutes": {
       if (update.update === "mute") {

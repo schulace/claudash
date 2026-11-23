@@ -103,6 +103,7 @@ const run = (id: number, ref: string, owner: string | null, status: RunSummary["
   run: ref,
   title: null,
   owner,
+  project: null,
   status,
   status_since: since,
   reason: null,
@@ -128,7 +129,8 @@ describe("tree and needs-you", () => {
     const now = Date.parse("2026-11-23T12:00:00Z");
     const list = needsYou(
       [
-        run(1, "a/1", null, "idle", "2026-11-23T11:00:00Z"),
+        run(1, "claude-code/1", null, "idle", "2026-11-23T11:00:00Z"),
+        run(6, "train/idle", null, "idle", "2026-11-23T09:00:00Z"), // idle only counts for agents
         run(2, "a/2", null, "needs_input", "2026-11-23T10:00:00Z"),
         run(3, "a/3", null, "running"),
         run(4, "a/4", null, "error", "2026-11-20T10:00:00Z"),

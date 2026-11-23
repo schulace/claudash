@@ -107,3 +107,55 @@ test("new queries: alert rules (with channels), attr indexes", () => {
   const a = s.query({ q: "attr_indexes" });
   expect("ok" in a && a.ok.reply === "attr_indexes" && a.ok.paths).toEqual([["opt", "lr"]]);
 });
+
+test("projects: own attr wins, children inherit (and follow), filter, settings, hidden is quiet", () => {
+  const { s } = mk();
+  const changes: Change[] = [];
+  s.onChange((c) => changes.push(c));
+  const ing = (run: string, m: Partial<Message> & Pick<Message, "kind">) =>
+    s.ingest({ v: 1, messages: [{ run, level: "info", ...m } as Message] });
+  ing("cc/agent", { kind: "run", attrs: { project: "github.com/you/a", project_name: "a", project_root: "c:/src/a" } });
+  ing("script/child", { kind: "record", owner: "cc/agent", fields: { x: 1 } });
+  ing("script/own", { kind: "run", owner: "cc/agent", attrs: { project: "github.com/you/b" } });
+  expect(s.getRun("script/child")?.project).toBe("github.com/you/a");
+  expect(s.getRun("script/own")?.project).toBe("github.com/you/b");
+  // The owner's project changes: the inheriting child follows.
+  ing("cc/agent", { kind: "run", attrs: { project: "github.com/you/c" } });
+  expect(s.getRun("script/child")?.project).toBe("github.com/you/c");
+  const f = s.query({ q: "runs", project: "github.com/you/c" });
+  expect("ok" in f && f.ok.reply === "runs" && f.ok.runs.map((r) => r.run).sort()).toEqual(["cc/agent", "script/child"]);
+  s.command({ cmd: "put_project", id: "github.com/you/c", priority: "hidden", label: "C!" });
+  const p = s.query({ q: "projects" });
+  if (!("ok" in p) || p.ok.reply !== "projects") throw new Error();
+  const c = p.ok.projects.find((x) => x.id === "github.com/you/c")!;
+  expect([c.name, c.priority, c.runs]).toEqual(["C!", "hidden", 2]);
+  expect(p.ok.projects[p.ok.projects.length - 1]!.id).toBe("github.com/you/c"); // hidden sorts last
+  const pw = newWatch({ q: "projects" }, s);
+  expect(changes.map((x) => updateFor(pw, x, s)).some((u) => u?.update === "project")).toBe(true);
+  // Hidden: alerts are recorded but not sent to the browser.
+  ing("claude-code/h", { kind: "run", owner: "cc/agent" });
+  ing("claude-code/h", { kind: "state", state: "needs_input" });
+  s.now = () => T0 + 60_000;
+  s.tick();
+  const al = s.query({ q: "alerts", open_only: true });
+  if (!("ok" in al) || al.ok.reply !== "alerts") throw new Error();
+  const a = al.ok.alerts.find((x) => x.run === "claude-code/h" && x.rule === "agent needs me")!;
+  expect([a.state, a.notify.includes("browser"), a.browser]).toEqual(["firing", true, false]);
+});
+
+test("projects: settings alone don't make a project; the last run leaving sends runs: 0", () => {
+  const { s } = mk();
+  s.command({ cmd: "put_project", id: "github.com/you/empty", priority: "pinned" });
+  const p0 = s.query({ q: "projects" });
+  expect("ok" in p0 && p0.ok.reply === "projects" && p0.ok.projects.length).toBe(0);
+  const changes: Change[] = [];
+  s.onChange((c) => changes.push(c));
+  s.ingest({ v: 1, messages: [{ run: "x/one", level: "info", kind: "run", attrs: { project: "github.com/you/one" } } as Message] });
+  s.command({ cmd: "delete_run", run: "x/one" });
+  const last = changes.filter((c) => c.kind === "project").pop();
+  expect(last?.kind === "project" && [last.project.id, last.project.runs]).toEqual(["github.com/you/one", 0]);
+  // idle counts as "needs you" only for agents.
+  s.ingest({ v: 1, messages: [{ run: "train/i", level: "info", kind: "run", attrs: { project: "p/q" } } as Message, { run: "train/i", level: "info", kind: "state", state: "idle" } as Message] });
+  const p1 = s.query({ q: "projects" });
+  expect("ok" in p1 && p1.ok.reply === "projects" && p1.ok.projects.find((x) => x.id === "p/q")?.needs_you).toBe(0);
+});

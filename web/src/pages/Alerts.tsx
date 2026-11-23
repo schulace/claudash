@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { AlertView } from "../gen/AlertView";
 import type { MuteTarget } from "../gen/MuteTarget";
 import { useCall, useCommand, useWatch } from "../api/hooks";
 import { muteTargetKey } from "../api/reducers";
 import { splitRunRef } from "../lib/glob";
-import { formatClock, formatDuration, parseTs } from "../lib/time";
+import { formatClock, formatDuration, parseTs, toRfc3339 } from "../lib/time";
 import { useNow } from "../lib/hooks";
 import { Empty, ErrorNote, Loading, RunLink, Section, Since } from "../components/bits";
 
@@ -47,6 +47,7 @@ export function AlertsPage() {
   const [tab, setTab] = useState<Tab>("firing");
   const [muted, setMuted] = useState<string | null>(null);
   const now = useNow(30_000);
+  const hidden = useHiddenRuns();
   if (w.loading && !w.data) return <Loading />;
   const all = (w.data?.alerts ?? []).slice().sort((a, b) => parseTs(b.since) - parseTs(a.since));
   const by: { [T in Tab]: AlertView[] } = {
@@ -72,7 +73,7 @@ export function AlertsPage() {
       ) : (
         <ul className="m-0 list-none p-0">
           {list.map((a) => (
-            <li key={a.id} className="flex min-w-0 flex-col gap-1 border-b border-surface0 py-2">
+            <li key={a.id} className={`flex min-w-0 flex-col gap-1 border-b border-surface0 py-2 ${hidden.has(a.run) ? "opacity-60" : ""}`}>
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="rounded px-1.5 text-xs font-semibold" style={stateStyle(a)}>
                   {a.state}
@@ -83,7 +84,13 @@ export function AlertsPage() {
                   {a.state === "resolved" ? `at ${formatClock(parseTs(a.since), now)}` : <>for <Since ts={a.since} /></>}
                 </span>
                 {a.acked && <span className="rounded border border-surface2 px-1 text-xs text-muted">acked</span>}
-                <Channels notify={a.notify} />
+                {hidden.has(a.run) ? (
+                  <span className="rounded border border-dashed border-overlay0 px-1 text-[11px] text-muted" title="its project is hidden: recorded, but no channel is sent">
+                    hidden project, not notified
+                  </span>
+                ) : (
+                  <Channels notify={a.notify} />
+                )}
               </div>
               <div className="text-sm text-subtext1">{a.message}</div>
               {a.state !== "resolved" && (
@@ -185,4 +192,19 @@ function Channels({ notify }: { notify: string[] }) {
       ))}
     </span>
   );
+}
+
+const RECENT_MS = 7 * 86_400_000;
+
+/** Runs (seen in the last week) whose project is hidden. */
+function useHiddenRuns(): Set<string> {
+  const [after] = useState(() => toRfc3339(Math.floor((Date.now() - RECENT_MS) / 3_600_000) * 3_600_000));
+  const projects = useWatch({ q: "projects" });
+  const hiddenIds = (projects.data?.projects ?? []).filter((p) => p.priority === "hidden").map((p) => p.id);
+  const runs = useWatch(hiddenIds.length ? { q: "runs", last_seen_after: after, limit: 2000 } : null);
+  return useMemo(() => {
+    const ids = new Set(hiddenIds);
+    return new Set((runs.data?.runs ?? []).filter((r) => r.project !== null && ids.has(r.project)).map((r) => r.run));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runs.data, hiddenIds.join("\n")]);
 }

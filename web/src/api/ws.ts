@@ -258,7 +258,7 @@ export class WsClient {
         if (!w.snap.reply) return; // updates before the first reply: ignore (a resync will follow if needed)
         const next = applyUpdate(w.query, w.snap.reply, f.update);
         if (next === "resync") this.rewatch(w);
-        else if (next !== w.snap.reply) this.patch(w, { reply: next });
+        else if (next !== w.snap.reply) this.patchBatched(w, { reply: next });
         return;
       }
       case "ended": {
@@ -369,7 +369,36 @@ export class WsClient {
 
   private patch(w: WatchEntry, p: Partial<WatchSnapshot>) {
     w.snap = { ...w.snap, ...p };
+    this.dirty.delete(w);
     for (const fn of w.listeners) fn();
+  }
+
+  private dirty = new Set<WatchEntry>();
+  private flushScheduled = false;
+
+  /**
+   * Apply an update now but tell components once per animation frame, so a
+   * burst of updates (e.g. `project` on every commit) renders once. In a
+   * hidden tab, frames don't run: a short timer keeps notifications going.
+   */
+  private patchBatched(w: WatchEntry, p: Partial<WatchSnapshot>) {
+    w.snap = { ...w.snap, ...p };
+    const raf = typeof requestAnimationFrame === "function" && typeof document !== "undefined";
+    if (!raf) {
+      for (const fn of w.listeners) fn();
+      return;
+    }
+    this.dirty.add(w);
+    if (this.flushScheduled) return;
+    this.flushScheduled = true;
+    const flush = () => {
+      this.flushScheduled = false;
+      const ws = [...this.dirty];
+      this.dirty.clear();
+      for (const x of ws) for (const fn of x.listeners) fn();
+    };
+    if (document.visibilityState === "visible") requestAnimationFrame(flush);
+    else setTimeout(flush, 100);
   }
 
   private sendWatch(w: WatchEntry) {

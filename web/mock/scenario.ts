@@ -83,7 +83,7 @@ class Agent implements Actor {
   step(now: number) {
     if (now < this.start) return;
     if (this.phase < 0) {
-      this.p.meta(now, this.title, { cwd: this.cwd, model: "claude-opus-5-5", transcript: `~/.claude/projects/${this.p.run.slice(12)}.jsonl` }, "1h");
+      this.p.meta(now, this.title, { cwd: this.cwd, ...projectAttrs(this.cwd), model: "claude-opus-5-5", transcript: `~/.claude/projects/${this.p.run.slice(12)}.jsonl` }, "1h");
       this.phase = 0;
       this.enter(now);
       this.todo(now);
@@ -149,6 +149,7 @@ class Training implements Actor {
     this.batch = 0;
     this.p.meta(now, `segmenter, lr 3e-4, seed ${this.k}`, {
       cmd: "cargo run --release --bin train -- --seed " + this.k,
+      ...projectAttrs("~/prog/adfucker"),
       cwd: "~/prog/adfucker",
       host: "desktop",
       git: { commit: "80090b7", dirty: false },
@@ -304,7 +305,7 @@ class Vanishing implements Actor {
   step(now: number) {
     if (now < this.start || now > this.stop || now < this.next) return;
     if (this.i === 0) {
-      this.p.meta(now, "classifier 48px, distilled", { cmd: "python ml/train_cls.py", host: "laptop" }, "2m");
+      this.p.meta(now, "classifier 48px, distilled", { cmd: "python ml/train_cls.py", host: "laptop", ...projectAttrs("/home/schulace/scratch/cls48") }, "2m");
       this.p.state(now, "running");
     }
     this.next = now + 5000;
@@ -326,7 +327,7 @@ class Exploding implements Actor {
   step(now: number) {
     if (this.ended || now < this.start || now < this.next) return;
     if (this.i === 0) {
-      this.p.meta(now, "segmenter, lr 1e-3 (too high?)", { cmd: "cargo run --release --bin train -- --lr 1e-3", opt: { lr: 1e-3, batch_size: 32 } }, "30s");
+      this.p.meta(now, "segmenter, lr 1e-3 (too high?)", { cmd: "cargo run --release --bin train -- --lr 1e-3", ...projectAttrs("~/prog/adfucker"), opt: { lr: 1e-3, batch_size: 32 } }, "30s");
       this.p.state(now, "running");
     }
     this.next = now + 10_000;
@@ -360,6 +361,8 @@ class Relay implements Actor {
 }
 
 export function setupStore(store: Store) {
+  store.setProjectDirect("github.com/schulace/adfucker", "high");
+  store.setProjectDirect("/home/schulace/scratch/cls48", "low");
   store.declareResource("gpu0", 1);
   store.declareResource("disk-heavy", 1);
   store.declareResource("bench", 2);
@@ -424,4 +427,19 @@ export function startScenario(store: Store, t0: number = Date.now()): (now: numb
   for (; sim < t0; sim += 1000) step(sim);
   store.now = () => Date.now();
   return step;
+}
+
+/**
+ * The project attrs the relay sets from a run's working directory
+ * (design §7a): the normalized `origin` remote, or the root path when the
+ * checkout has none. Child scripts don't set them and inherit their owner's.
+ */
+function projectAttrs(cwd: string): { [k: string]: JsonValue } {
+  const remotes: { [dir: string]: string } = {
+    "~/prog/adfucker": "github.com/schulace/adfucker",
+    "~/prog/dash": "github.com/schulace/dash",
+  };
+  const root = cwd.replace(/^~/, "C:/Users/schulace");
+  const id = remotes[cwd] ?? cwd;
+  return { project: id, project_name: id.split("/").pop() ?? id, project_root: root };
 }

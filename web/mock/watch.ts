@@ -72,6 +72,8 @@ export function updateFor(w: WatchState, c: Change, store: Store): Update | null
       if (c.kind === "mute") return { update: "mute", ...c.mute };
       if (c.kind === "unmuted") return { update: "unmuted", target: c.target };
       return null;
+    case "projects":
+      return c.kind === "project" ? { update: "project", ...c.project } : null;
     case "ingest_rules":
     case "server":
     case "alert_rules":
