@@ -189,7 +189,7 @@ async fn run_wraps_a_child() {
     let boom = msgs.iter().find(|m| matches!(&m.body, Body::Record(r) if r.msg.as_deref() == Some("ERROR boom"))).expect("boom");
     assert_eq!(boom.level, Level::Error);
     // exit event with the stderr tail
-    let exit = msgs.iter().find(|m| matches!(&m.body, Body::Event(e) if e.name.as_deref() == Some("exit"))).expect("exit event");
+    let exit = msgs.iter().find(|m| matches!(&m.body, Body::Event(e) if e.name.as_deref() == Some(dash_proto::api::events::EXIT))).expect("exit event");
     let Body::Event(ev) = &exit.body else { panic!() };
     assert_eq!(ev.attrs["code"], 3);
     assert!(ev.attrs["stderr_tail"].as_array().unwrap().iter().any(|l| l == "ERROR boom"), "{:?}", ev.attrs);
@@ -389,6 +389,34 @@ async fn acquire_and_release() {
     // a second acquire times out while the first holds it
     let code = dash_relay::execute(args(d.path(), &fake.url, &["acquire", "gpu0", "--timeout", "200ms"]), &env).await.unwrap();
     assert_eq!(code, 1);
+    {
+        // the timed-out request came back queued and was cancelled by id
+        let s = fake.state.lock().unwrap();
+        let second = s.leases.all.keys().copied().find(|k| *k != id).unwrap();
+        assert!(s.leases.log.iter().any(|e| e.0 == second && e.2 == "released"), "{:?}", s.leases.log);
+        assert!(s.leases.queues["gpu0"].is_empty());
+    }
+    // `lock` timing out: cancelled, non-zero exit, the command never runs
+    let mut rest = vec!["lock", "gpu0", "--timeout", "300ms", "--source", "bench", "--run", "waited", "--flush-timeout", "5s", "--"];
+    let cmd = child("child_lock_hold");
+    rest.extend(cmd.iter().map(String::as_str));
+    let code = dash_relay::execute(args(d.path(), &fake.url, &rest), &TestEnv::new(&[])).await.unwrap();
+    assert_eq!(code, 1);
+    {
+        let s = fake.state.lock().unwrap();
+        assert!(s.leases.queues["gpu0"].is_empty(), "queued request cancelled");
+        let run = for_run(&s.accepted, "bench/waited");
+        assert!(!run.iter().any(|m| field(m, "phase").is_some()), "command not run");
+        let last = run.iter().rev().find_map(|m| match &m.body {
+            Body::State(st) => Some((st.clone(), m.level)),
+            _ => None,
+        });
+        let (last, level) = last.unwrap();
+        assert_eq!(level, Level::Error);
+        assert_eq!(last.state, ReportedState::Error);
+        let reason = last.reason.unwrap();
+        assert!(reason.contains("timed out waiting for gpu0 after 300ms (position 1)"), "{reason}");
+    }
     let code = dash_relay::execute(args(d.path(), &fake.url, &["release", &id.to_string()]), &env).await.unwrap();
     assert_eq!(code, 0);
     assert!(fake.state.lock().unwrap().leases.log.iter().any(|e| e.0 == id && e.2 == "released"));
@@ -480,6 +508,8 @@ async fn daemon_takes_queue_http_udp_and_leftover_spools() {
         .wait_for("daemon inputs", Duration::from_secs(15), |m| want.iter().all(|r| m.iter().any(|x| x.run.to_string() == *r)))
         .await;
     assert_eq!(field(for_run(&msgs, "net/udp")[0], "step"), Some(&Scalar::Num(6.0)));
+    assert!(matches!(&for_run(&msgs, "net/http")[0].body, Body::Record(r) if r.stream == Some(StreamKind::Http)));
+    assert!(matches!(&for_run(&msgs, "net/udp")[0].body, Body::Record(r) if r.stream == Some(StreamKind::Udp)));
     assert!(matches!(&for_run(&msgs, "claude-code/queued")[0].body, Body::State(s) if s.state == ReportedState::Idle));
     // the leftover spool went out under its own relay id, then was removed
     let reqs = fake.state.lock().unwrap().requests.clone();

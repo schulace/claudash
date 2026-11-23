@@ -163,10 +163,14 @@ async fn rpc(State(f): State<Fake>, body: String) -> HttpResponse {
                     let s = f.state.lock().unwrap();
                     let lease = &s.leases.all[&id];
                     if matches!(lease.state, LeaseState::Granted { .. }) || Instant::now() >= deadline {
-                        if matches!(lease.state, LeaseState::Granted { .. }) || a.wait.is_none() {
-                            break Response::Ok(Reply::Lease(lease.clone()));
+                        // Granted, or the wait ran out: the lease as it is
+                        // (still queued, with its 1-based position).
+                        let mut view = lease.clone();
+                        if let LeaseState::Queued { position } = &mut view.state {
+                            let q = &s.leases.queues[&res];
+                            *position = q.iter().position(|x| *x == id).map_or(0, |p| p as u32 + 1);
                         }
-                        break api_err(ErrorCode::Timeout, "not granted in time");
+                        break Response::Ok(Reply::Lease(view));
                     }
                 }
                 let left = deadline.saturating_duration_since(Instant::now());

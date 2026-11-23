@@ -6,7 +6,7 @@
 use crate::client::{CallError, Client};
 use crate::ident;
 use crate::spool::Spool;
-use dash_proto::api::{Command, Reply, Request};
+use dash_proto::api::{Command, Reply, Request, events};
 use dash_proto::ingest::{Batch, Body, Event, Level, Message, Origin};
 use dash_proto::PROTOCOL_VERSION;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -136,7 +136,7 @@ impl Pipeline {
             let mut attrs = dash_proto::Attrs::new();
             attrs.insert("dropped".into(), d.total.into());
             attrs.insert("by_run".into(), serde_json::to_value(&d.by_run).unwrap_or_default());
-            let ev = Event { name: Some("relay_dropped".into()), msg: Some(format!("relay queue full: dropped {} messages", d.total)), attrs };
+            let ev = Event { name: Some(events::RELAY_DROPPED.into()), msg: Some(format!("relay queue full: dropped {} messages", d.total)), attrs };
             let m = ident::message(ident::relay_run(), None, Level::Warn, Body::Event(ev));
             lock(&self.inner.spool).append(vec![m])?;
         }

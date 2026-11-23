@@ -3,7 +3,7 @@
 //! lease is lost or its fence changes.
 
 use crate::client::{CallError, Client};
-use dash_proto::api::{AcquireReq, Command, ErrorCode, LeaseId, LeaseState, LeaseView, Reply, Request};
+use dash_proto::api::{AcquireReq, Command, LeaseId, LeaseState, LeaseView, Reply, Request};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -15,8 +15,11 @@ const CALL_SLACK: Duration = Duration::from_secs(30);
 pub enum AcquireError {
     /// Couldn't reach the server (or it kept failing).
     Unreachable(CallError),
-    /// Not granted within `wait`.
-    TimedOut,
+    /// Not granted within `wait`. The server answered with the lease still
+    /// queued; it has been released (cancelled) by id. `cancel_error` says
+    /// why if that failed (the request then stays queued until it expires
+    /// or its holder run ends).
+    TimedOut { lease: LeaseId, position: u32, cancel_error: Option<String> },
     Refused(CallError),
 }
 
@@ -24,7 +27,7 @@ impl std::fmt::Display for AcquireError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AcquireError::Unreachable(e) => write!(f, "{e}"),
-            AcquireError::TimedOut => write!(f, "timed out waiting for the lease"),
+            AcquireError::TimedOut { position, .. } => write!(f, "timed out waiting for the lease (position {position})"),
             AcquireError::Refused(e) => write!(f, "{e}"),
         }
     }
@@ -51,14 +54,13 @@ pub async fn acquire(client: &Client, req: AcquireReq) -> Result<LeaseView, Acqu
     match expect_lease(res) {
         Ok(l) => match l.state {
             LeaseState::Granted { .. } => Ok(l),
-            LeaseState::Queued { .. } => {
-                // The server answered before granting: take our request out.
-                let _ = release(client, l.id).await;
-                Err(AcquireError::TimedOut)
+            LeaseState::Queued { position } => {
+                // The wait ran out: cancel our queued request.
+                let cancel_error = release(client, l.id).await.err().map(|e| e.to_string());
+                Err(AcquireError::TimedOut { lease: l.id, position, cancel_error })
             }
             _ => Err(AcquireError::Refused(CallError::Status(200, format!("lease came back {:?}", l.state)))),
         },
-        Err(CallError::Api(e)) if e.code == ErrorCode::Timeout => Err(AcquireError::TimedOut),
         Err(e @ (CallError::Transport(_) | CallError::Status(..))) if e.is_retryable() => Err(AcquireError::Unreachable(e)),
         Err(e) => Err(AcquireError::Refused(e)),
     }

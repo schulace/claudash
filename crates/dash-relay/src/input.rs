@@ -4,6 +4,7 @@
 use crate::ident;
 use crate::parse::lines::{CR_WINDOW, CrThrottle, LineEnd, LineSplitter, Partial, Piece};
 use crate::parse::{Parsed, ParseOpts, parse_line, tqdm};
+use dash_proto::api::events;
 use dash_proto::ingest::{Body, Event, Level, Message, Record, Scalar, StreamKind};
 use dash_proto::{FieldName, RunRef};
 use std::collections::{BTreeMap, VecDeque};
@@ -62,7 +63,7 @@ impl ErrorReporter {
             attrs.insert("total".into(), e.total.into());
             attrs.insert("samples".into(), std::mem::take(&mut e.samples).into());
             let ev = Event {
-                name: Some("parse_errors".into()),
+                name: Some(events::PARSE_ERRORS.into()),
                 msg: Some(format!("{} lines from {input} could not be parsed", e.new)),
                 attrs,
             };

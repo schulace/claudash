@@ -12,7 +12,7 @@ use crate::config::{Env, ProcessEnv};
 use crate::context::{self, Ctx, enqueue};
 use crate::ident;
 use crate::rawhttp;
-use dash_proto::api::{Command, Reply, Request, Response};
+use dash_proto::api::{Command, Reply, Request, Response, events};
 use dash_proto::ingest::{
     Batch, Body, Event, Level, Message, Record, ReportedState, RunMeta, Scalar, StateChange, StreamKind,
 };
@@ -336,7 +336,7 @@ pub fn map_hook(event: &str, p: &Value, st: &mut SessionState, env_owner: Option
             }
             let msg = if summary.is_empty() { tool.to_owned() } else { format!("{tool}: {summary}") };
             let level = if failed { Level::Warn } else { Level::Debug };
-            msgs.push(here(level, Body::Event(Event { name: Some("tool_use".into()), msg: Some(msg), attrs })));
+            msgs.push(here(level, Body::Event(Event { name: Some(events::TOOL_USE.into()), msg: Some(msg), attrs })));
             let mut fields = BTreeMap::new();
             field(&mut fields, "tools.calls", Scalar::Num(st.tool_calls as f64));
             msgs.push(here(Level::Debug, Body::Record(Record { stream: Some(StreamKind::Hook), msg: None, fields })));
@@ -648,7 +648,7 @@ mod tests {
         let post = json!({"session_id":"s","hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":"cargo build"},"tool_response":{"stdout":"ok"},"tool_use_id":"toolu_1","duration_ms":1234});
         let out = map("PostToolUse", post, &mut st);
         let Body::Event(ev) = &out.messages[0].body else { panic!() };
-        assert_eq!(ev.name.as_deref(), Some("tool_use"));
+        assert_eq!(ev.name.as_deref(), Some(events::TOOL_USE));
         assert_eq!(ev.msg.as_deref(), Some("Bash: cargo build"));
         assert_eq!(ev.attrs["duration_ms"], 1234);
         let Body::Record(r) = &out.messages[1].body else { panic!() };

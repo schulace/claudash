@@ -102,7 +102,7 @@ struct IngestAnswer {
 }
 
 async fn http_ingest(State(st): State<HttpState>, body: String) -> (StatusCode, Json<IngestAnswer>) {
-    let (msgs, rejected) = parse_lines(&body, None, st.owner.as_ref());
+    let (msgs, rejected) = parse_lines(&body, Some(StreamKind::Http), st.owner.as_ref());
     let accepted = msgs.len();
     st.pipeline.push_all(msgs);
     let code = if accepted == 0 && !rejected.is_empty() { StatusCode::BAD_REQUEST } else { StatusCode::OK };

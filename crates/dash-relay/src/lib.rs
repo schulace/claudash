@@ -235,6 +235,24 @@ fn acquire_req(l: &LeaseOpts, holder: RunRef, note: Option<String>) -> anyhow::R
     })
 }
 
+/// "timed out waiting for gpu0 after 30m (position 2)" and the like.
+fn acquire_error_message(e: &lock::AcquireError, l: &LeaseOpts) -> String {
+    match e {
+        lock::AcquireError::TimedOut { lease, position, cancel_error } => {
+            let mut s = format!(
+                "timed out waiting for {} after {} (position {position})",
+                l.resource,
+                humantime::format_duration(l.timeout)
+            );
+            if let Some(c) = cancel_error {
+                s.push_str(&format!("; couldn't cancel queued lease {lease}: {c}"));
+            }
+            s
+        }
+        other => format!("couldn't lock {}: {other}", l.resource),
+    }
+}
+
 fn event(name: &str, msg: String, attrs: Attrs) -> Body {
     Body::Event(Event { name: Some(name.into()), msg: Some(msg), attrs })
 }
@@ -269,12 +287,12 @@ async fn cmd_lock(ctx: &Ctx, env: &dyn Env, l: LeaseOpts, fail_open: bool, id: R
             (None, None)
         }
         Err(e) => {
-            let reason = match &e {
-                lock::AcquireError::TimedOut => format!("timed out after {} waiting for {}", humantime::format_duration(l.timeout), l.resource),
-                other => format!("couldn't lock {}: {other}", l.resource),
-            };
+            let reason = acquire_error_message(&e, &l);
             eprintln!("dash relay: {reason}");
-            session.push(Level::Error, Body::State(StateChange { state: ReportedState::Error, reason: Some(reason) }));
+            // A timed-out request was already cancelled by id; the run fails
+            // (non-zero exit means `error` throughout the relay).
+            let state = StateChange { state: ReportedState::Error, reason: Some(format!("{reason}; command not run")) };
+            session.push(Level::Error, Body::State(state));
             session.finish(id.flush_timeout).await;
             return Ok(1);
         }
@@ -359,7 +377,7 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
                     Ok(0)
                 }
                 Err(e) => {
-                    eprintln!("dash relay: {e}");
+                    eprintln!("dash relay: {}", acquire_error_message(&e, &lease));
                     Ok(1)
                 }
             }

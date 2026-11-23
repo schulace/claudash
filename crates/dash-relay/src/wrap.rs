@@ -5,6 +5,7 @@
 use crate::context::Session;
 use crate::input::{Input, InputSpec};
 use crate::parse::ParseOpts;
+use dash_proto::api::events;
 use dash_proto::ingest::{Body, Event, Heartbeat, Level, ReportedState, RunMeta, StateChange, StreamKind};
 use dash_proto::{Attrs, Duration as WireDuration, RunRef};
 use std::path::Path;
@@ -20,24 +21,93 @@ pub const STDERR_TAIL: usize = 50;
 /// grandchild may keep them open).
 const PIPE_GRACE: Duration = Duration::from_secs(2);
 
-/// Interpreters whose script name makes a better default source.
-const INTERPRETERS: &[&str] =
-    &["python", "python3", "py", "node", "bash", "sh", "zsh", "pwsh", "powershell", "ruby", "perl", "deno", "bun", "uv", "uvx"];
+const INTERPRETERS: &[&str] = &[
+    "python", "python3", "py", "node", "bash", "sh", "zsh", "pwsh", "powershell", "ruby", "perl", "deno", "bun", "uv", "uvx",
+];
+/// Runners whose `run` subcommand comes before the script.
+const RUN_SUBCOMMAND: &[&str] = &["bun", "deno", "uv", "uvx"];
+/// Interpreter flags after which comes inline code, not a script.
+const INLINE_CODE: &[&str] = &["-c", "-e", "--eval", "-p", "--print", "-Command", "-command", "-EncodedCommand"];
+/// Default titles are cut to about this many characters.
+pub const TITLE_MAX: usize = 80;
 
 fn stem(s: &str) -> String {
     Path::new(s).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_else(|| s.to_owned())
 }
 
-/// Default source for a command: the program's name, or the script's for
-/// interpreters (`python train.py` → `train`).
-pub fn default_source(cmd: &[String]) -> String {
-    let prog = cmd.first().map(|c| stem(c)).unwrap_or_default();
-    if INTERPRETERS.contains(&prog.to_ascii_lowercase().as_str())
-        && let Some(script) = cmd.iter().skip(1).find(|a| !a.starts_with('-') && *a != "run")
-    {
-        return crate::ident::sanitize_source(&stem(script));
+/// `C:/long/path/train.py` → `train.py`; other arguments unchanged.
+fn strip_dirs(a: &str) -> &str {
+    if a.contains("://") || !a.contains(['/', '\\']) {
+        return a;
     }
-    crate::ident::sanitize_source(&prog)
+    match a.rsplit(['/', '\\']).next() {
+        Some(last) if !last.is_empty() => last,
+        _ => a,
+    }
+}
+
+fn is_interpreter(prog: &str) -> bool {
+    INTERPRETERS.contains(&prog) || prog.starts_with("python")
+}
+
+/// What an interpreter runs: a script (`python -u x.py`) or a module
+/// (`python -m pkg.mod`), as an index into the command line.
+enum Target {
+    Script(usize),
+    Module(usize),
+}
+
+fn interpreted_target(cmd: &[String]) -> Option<Target> {
+    let prog = stem(cmd.first()?).to_ascii_lowercase();
+    if !is_interpreter(&prog) {
+        return None;
+    }
+    let mut i = 1;
+    while let Some(a) = cmd.get(i) {
+        if a == "-m" {
+            return (i + 1 < cmd.len()).then_some(Target::Module(i + 1));
+        }
+        if INLINE_CODE.contains(&a.as_str()) {
+            return None;
+        }
+        let is_run = i == 1 && a == "run" && RUN_SUBCOMMAND.contains(&prog.as_str());
+        if !a.starts_with('-') && !is_run {
+            return Some(Target::Script(i));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Default source for a command: the program's name, or the script's for
+/// interpreters (`python train.py` → `train`, `python -m pkg.eval` → `eval`).
+pub fn default_source(cmd: &[String]) -> String {
+    let name = match interpreted_target(cmd) {
+        Some(Target::Script(i)) => stem(&cmd[i]),
+        Some(Target::Module(i)) => cmd[i].rsplit('.').next().unwrap_or(&cmd[i]).to_owned(),
+        None => cmd.first().map(|c| stem(c)).unwrap_or_default(),
+    };
+    crate::ident::sanitize_source(&name)
+}
+
+/// Default run title: the script (or module, or program) and its
+/// arguments, without directories: `python C:/x/train.py 40` → `train.py 40`.
+pub fn default_title(cmd: &[String]) -> String {
+    let (head, rest) = match interpreted_target(cmd) {
+        Some(Target::Script(i)) => (strip_dirs(&cmd[i]).to_owned(), &cmd[i + 1..]),
+        Some(Target::Module(i)) => (cmd[i].clone(), &cmd[i + 1..]),
+        None => (cmd.first().map(|c| stem(c)).unwrap_or_default(), cmd.get(1..).unwrap_or(&[])),
+    };
+    let mut t = head;
+    for a in rest {
+        t.push(' ');
+        t.push_str(strip_dirs(a));
+    }
+    if t.chars().count() > TITLE_MAX {
+        t = t.chars().take(TITLE_MAX - 1).collect::<String>().trim_end().to_owned();
+        t.push('…');
+    }
+    t
 }
 
 /// Default run name: local start time plus a random suffix.
@@ -75,7 +145,7 @@ pub async fn announce(session: &Session, cmd: &[String], expect: Duration, extra
     let expect = WireDuration::from(expect);
     session.push(
         Level::Info,
-        Body::Run(RunMeta { title: Some(cmd.join(" ")), attrs, expect: Some(expect), silent_after: None }),
+        Body::Run(RunMeta { title: Some(default_title(cmd)), attrs, expect: Some(expect), silent_after: None }),
     );
     session.push(Level::Info, Body::State(StateChange { state: ReportedState::Running, reason: None }));
     session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(true) }));
@@ -253,7 +323,7 @@ fn finish_report(
     attrs.insert("code".into(), code.into());
     attrs.insert("stderr_tail".into(), tail.into());
     let level = if ok { Level::Info } else { Level::Error };
-    session.push(level, Body::Event(Event { name: Some("exit".into()), msg: Some(reason.clone()), attrs }));
+    session.push(level, Body::Event(Event { name: Some(events::EXIT.into()), msg: Some(reason.clone()), attrs }));
     session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(false) }));
     let state = if ok { ReportedState::Done } else { ReportedState::Error };
     session.push(level, Body::State(StateChange { state, reason: Some(reason) }));
@@ -275,6 +345,27 @@ mod tests {
         assert_eq!(default_source(&v(&["C:/tools/bench.exe"])), "bench");
         assert_eq!(default_source(&v(&["uv", "run", "eval.py"])), "eval");
         assert_eq!(default_source(&v(&["bash"])), "bash");
+        assert_eq!(default_source(&v(&["python", "-m", "pkg.eval", "x"])), "eval");
+        assert_eq!(default_source(&v(&["bun", "run", "mock/server.ts"])), "server");
         assert!(default_run_name().len() > 15);
+    }
+
+    #[test]
+    fn titles() {
+        let t = |s: &[&str]| default_title(&v(s));
+        assert_eq!(t(&["python", "C:/long/path/train.py", "40"]), "train.py 40");
+        assert_eq!(t(&["C:\\Python312\\python.exe", "-u", "C:\\x\\y\\train.py", "--data", "D:/d/set.csv"]), "train.py --data set.csv");
+        assert_eq!(t(&["cargo", "bench", "--bench", "x"]), "cargo bench --bench x");
+        assert_eq!(t(&["C:/Users/me/.cargo/bin/cargo.exe", "bench"]), "cargo bench");
+        assert_eq!(t(&["bun", "run", "mock/server.ts"]), "server.ts");
+        assert_eq!(t(&["deno", "run", "-A", "srv/main.ts", "--port", "1"]), "main.ts --port 1");
+        assert_eq!(t(&["python3", "-m", "pkg.train", "--lr", "1e-4"]), "pkg.train --lr 1e-4");
+        assert_eq!(t(&["node", "--inspect", "app.js"]), "app.js");
+        assert_eq!(t(&["bash", "-c", "echo hi"]), "bash -c echo hi");
+        assert_eq!(t(&["pwsh", "-File", "scripts/go.ps1"]), "go.ps1");
+        assert_eq!(t(&["curl", "https://x.y/a/b"]), "curl https://x.y/a/b");
+        let long = t(&["python", "train.py", &"x".repeat(200)]);
+        assert_eq!(long.chars().count(), TITLE_MAX);
+        assert!(long.ends_with('…'));
     }
 }
