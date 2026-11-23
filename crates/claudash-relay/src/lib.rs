@@ -350,6 +350,19 @@ fn holder_from(flag: Option<&str>, env: &dyn Env) -> anyhow::Result<RunRef> {
     h.parse().with_context(|| format!("holder {h:?} is not \"source/run\""))
 }
 
+/// `run` meta for a lease holder named by `relay acquire`: its working
+/// directory, host and project (from the directory's checkout), and its
+/// owner, so it lands in the right project like a `relay run` would.
+fn holder_meta(holder: RunRef, owner: Option<RunRef>, cwd: &std::path::Path) -> claudash_proto::ingest::Message {
+    let mut attrs = Attrs::new();
+    attrs.insert(claudash_proto::api::attrs::CWD.into(), cwd.display().to_string().into());
+    attrs.insert("host".into(), ident::host().into());
+    if let Some(p) = project::detect(cwd) {
+        attrs.extend(p.attrs());
+    }
+    ident::message(holder, owner, Level::Info, Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None }))
+}
+
 /// Which run `relay describe` describes: `--run`, else the Claude Code
 /// session it runs in, else `$CLAUDASH_OWNER`.
 fn describe_target(flag: Option<String>, env: &dyn Env) -> anyhow::Result<RunRef> {
@@ -448,6 +461,10 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
         RelayCmd::Lock { lease, fail_open, id, cmd } => cmd_lock(&ctx, env, lease, fail_open, id, cmd).await,
         RelayCmd::Acquire { lease, holder } => {
             let holder = holder_from(holder.as_deref(), env)?;
+            // The server would create the holder run bare; give it what `relay run` would.
+            let owner = config::resolve_owner(None, env, None, ctx.cfg.owner.as_deref())?.filter(|o| *o != holder);
+            let cwd = std::env::current_dir().unwrap_or_default();
+            send::deliver(&ctx, &[holder_meta(holder.clone(), owner, &cwd)]).await?;
             let req = acquire_req(&lease, holder, None)?;
             match lock::acquire(&ctx.client()?, req).await {
                 Ok(l) => {
@@ -522,6 +539,24 @@ pub async fn run(args: RelayArgs) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::config::tests::MapEnv;
+
+    #[test]
+    fn acquire_gives_its_holder_a_project() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join(".git")).unwrap();
+        std::fs::write(d.path().join(".git").join("config"), "[remote \"origin\"]\n\turl = git@github.com:me/adfucker.git\n").unwrap();
+        let holder: RunRef = "brandmask/hold-flow-cls".parse().unwrap();
+        let m = holder_meta(holder.clone(), Some("claude-code/s1".parse().unwrap()), d.path());
+        assert_eq!(m.run, holder);
+        assert_eq!(m.owner.as_ref().map(ToString::to_string).as_deref(), Some("claude-code/s1"));
+        let Body::Run(meta) = &m.body else { panic!("{m:?}") };
+        assert_eq!(meta.attrs["project"], "github.com/me/adfucker");
+        assert_eq!(meta.attrs["cwd"], d.path().display().to_string());
+        // outside git: no project attrs (it inherits its owner's, if any)
+        let outside = tempfile::tempdir().unwrap();
+        let Body::Run(meta) = holder_meta(holder, None, outside.path()).body else { panic!() };
+        assert!(!meta.attrs.contains_key("project"));
+    }
 
     #[test]
     fn describe_finds_its_session_and_cleans_text() {
