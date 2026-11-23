@@ -839,6 +839,32 @@ async fn waiting_in_the_queue_keeps_the_holder_alive() {
 }
 
 #[tokio::test]
+async fn a_message_sent_twice_is_taken_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    let ev = |id: Option<&str>| {
+        let mut m = json!({"kind": "event", "run": "claude-code/s", "level": "info", "name": "tool_use", "msg": "Bash: ls"});
+        if let Some(id) = id {
+            m["id"] = json!(id);
+        }
+        line(m)
+    };
+    let ingested = |r: Reply| match r {
+        Reply::Ingested { accepted, duplicates, .. } => (accepted, duplicates),
+        r => panic!("{r:?}"),
+    };
+    // A hook's direct send, then its queued copy with the next hook.
+    assert_eq!(ingested(c.ingest(&ev(Some("a1b2"))).await), (1, 0));
+    assert_eq!(ingested(c.ingest(&(ev(Some("a1b2")) + &ev(Some("c3d4")))).await), (1, 1));
+    // Without an id nothing changes: both count.
+    assert_eq!(ingested(c.ingest(&(ev(None) + &ev(None))).await), (2, 0));
+    let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "claude-code/s", "name": "tool_use"}})).await else { panic!() };
+    assert_eq!(events.len(), 4, "a1b2 once, c3d4, and the two without ids");
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn an_agent_waiting_on_its_job_is_waiting_not_needing_you() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));

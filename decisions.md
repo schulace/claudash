@@ -219,3 +219,8 @@ After the first build (2026-11-23):
   hooks, a skill with the job instructions, and the MCP server (token
   from `$CLAUDASH_AGENT_TOKEN`). `install-hooks --remove` cleans up the
   older settings.json hooks.
+- **2026-11-23: Messages carry an id, and the server drops repeats.** Hook
+  events were sometimes recorded 2 to 5 times: the hook's 25 ms direct send
+  timed out after the server took the batch, and the queued copy was sent
+  again. Hooks can't use `seq` ordering, so each message gets a random id
+  that survives the queue, and the server remembers ids for 10 min.

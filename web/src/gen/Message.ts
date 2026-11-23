@@ -18,6 +18,13 @@ export type Message = {
  */
 seq?: number | null, 
 /**
+ * A unique id (random, up to 64 characters) that stays the same when the
+ * message is sent again: the server drops a repeat it has seen in the last
+ * few minutes. For senders without `seq` ordering, like hooks, whose
+ * quick direct send may time out after the server already took it.
+ */
+id?: string | null, 
+/**
  * When it happened. Missing: the time the server received it. (For
  * records, an ingest rule can also take the time from a field.)
  */

@@ -47,7 +47,7 @@ pub fn relay_run() -> RunRef {
 
 /// A message stamped now.
 pub fn message(run: RunRef, owner: Option<RunRef>, level: Level, body: Body) -> Message {
-    Message { seq: None, ts: Some(Timestamp::now()), run, owner, level, body }
+    Message { seq: None, id: Some(random_hex(16)), ts: Some(Timestamp::now()), run, owner, level, body }
 }
 
 /// Cleans text into a valid source name: invalid characters become `-`.
@@ -80,6 +80,20 @@ pub fn run_ref(source: &str, name: &str) -> RunRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messages_carry_an_id_that_survives_the_queue() {
+        use claudash_proto::ingest::{ReportedState, StateChange};
+        let run: RunRef = "claude-code/s".parse().unwrap();
+        let a = message(run.clone(), None, Level::Info, Body::State(StateChange { state: ReportedState::Running, reason: None }));
+        let b = message(run, None, Level::Info, Body::State(StateChange { state: ReportedState::Running, reason: None }));
+        let id = a.id.clone().unwrap();
+        assert_eq!(id.len(), 16);
+        assert_ne!(a.id, b.id, "one per message");
+        // The queue stores messages as JSON lines: a resend carries the same id.
+        let back: Message = serde_json::from_str(&serde_json::to_string(&a).unwrap()).unwrap();
+        assert_eq!(back.id.as_deref(), Some(id.as_str()));
+    }
 
     #[test]
     fn relay_id_is_stable() {

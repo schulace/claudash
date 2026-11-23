@@ -53,6 +53,12 @@ pub struct Message {
     /// keeps a high-water mark per relay and drops anything at or below it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seq: Option<u64>,
+    /// A unique id (random, up to 64 characters) that stays the same when the
+    /// message is sent again: the server drops a repeat it has seen in the last
+    /// few minutes. For senders without `seq` ordering, like hooks, whose
+    /// quick direct send may time out after the server already took it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     /// When it happened. Missing: the time the server received it. (For
     /// records, an ingest rule can also take the time from a field.)
     #[serde(default, skip_serializing_if = "Option::is_none")]

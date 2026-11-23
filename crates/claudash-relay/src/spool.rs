@@ -413,6 +413,7 @@ mod tests {
         fields.insert(claudash_proto::FieldName::new("i").unwrap(), claudash_proto::ingest::Scalar::Num(i as f64));
         Message {
             seq: None,
+            id: None,
             ts: None,
             run: run.parse().unwrap(),
             owner: None,
@@ -424,6 +425,7 @@ mod tests {
     fn state(run: &str) -> Message {
         Message {
             seq: None,
+            id: None,
             ts: None,
             run: run.parse().unwrap(),
             owner: None,

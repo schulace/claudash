@@ -163,6 +163,14 @@ At-least-once. The relay numbers messages per relay instance (`seq`) and
 sends batches in order. The server keeps a high-water mark per
 `origin.relay` and drops anything at or below it.
 
+Hooks can't use `seq`: they are many short processes, sending in no fixed
+order. Their quick direct send gives up after 25 ms and queues the messages,
+but the server may already have taken them, so the queued copy arrives a
+second time with the next hook. So every relay message carries an `id`
+(random, 16 hex digits) that stays the same through the queue. The server
+remembers ids for 10 minutes (at most 100 000, in memory) and counts a
+repeat as a duplicate.
+
 ---
 
 ## 4. API: one request type, two transports

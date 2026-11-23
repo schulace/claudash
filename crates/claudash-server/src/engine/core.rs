@@ -31,6 +31,43 @@ use tokio::sync::{mpsc, oneshot};
 const MAX_BATCH: usize = 64;
 /// Final runs are still checked by alert rules this long after they ended.
 const RECENT_US: i64 = 3_600_000_000;
+/// How long message ids are remembered to drop repeats.
+const RECENT_IDS_US: i64 = 10 * 60 * 1_000_000;
+/// Most message ids remembered (the oldest go first).
+const MAX_RECENT_IDS: usize = 100_000;
+/// Longest message id kept (a longer one isn't used for deduplication).
+const MAX_ID_LEN: usize = 64;
+
+/// Message ids seen in the last [`RECENT_IDS_US`], to drop a message sent
+/// twice (a hook's quick send timed out after the server took it, and its
+/// queued copy came later). In memory only: repeats come within seconds.
+#[derive(Default)]
+struct RecentIds {
+    seen: HashSet<String>,
+    order: VecDeque<(i64, String)>,
+}
+
+impl RecentIds {
+    /// Records `id`; false if it was seen lately (a repeat).
+    fn first_time(&mut self, id: &str, now_us: i64) -> bool {
+        while let Some((t, _)) = self.order.front()
+            && (now_us - *t > RECENT_IDS_US || self.order.len() > MAX_RECENT_IDS)
+        {
+            if let Some((_, old)) = self.order.pop_front() {
+                self.seen.remove(&old);
+            }
+        }
+        if id.is_empty() || id.len() > MAX_ID_LEN {
+            return true;
+        }
+        if !self.seen.insert(id.to_owned()) {
+            return false;
+        }
+        self.order.push_back((now_us, id.to_owned()));
+        true
+    }
+}
+
 /// Owners take on a child run's activity at most this often.
 const OWNER_ACTIVITY_EVERY_US: i64 = 10_000_000;
 /// Longest title a user can give a run.
@@ -136,6 +173,8 @@ pub(super) struct Core {
     locks: LockManager,
     alerts: AlertEngine,
     pending_locks: LockChanges,
+    /// Message ids seen lately (`Message::id`), oldest first, to drop repeats.
+    recent_ids: RecentIds,
     projects: BTreeMap<String, ProjectDoc>,
     /// Locations and old ids of projects (shared with queries, which resolve old ids).
     project_map: Arc<RwLock<ProjectMap>>,
@@ -185,6 +224,7 @@ impl Core {
             pending_locks: LockChanges::default(),
             projects: BTreeMap::new(),
             project_map,
+            recent_ids: RecentIds::default(),
             purge,
             rederive_all: true,
             next_run: 1,
@@ -638,6 +678,12 @@ impl Core {
                 && !scope.iter().any(|g| g.matches(msg.run.source.as_str()))
             {
                 rejected.push(Rejected { index: i as u32, message: format!("this token may not write source {}", msg.run.source) });
+                continue;
+            }
+            if let Some(id) = msg.id.as_deref()
+                && !self.recent_ids.first_time(id, us(now))
+            {
+                duplicates += 1;
                 continue;
             }
             if let (Some(relay), Some(seq)) = (&relay, msg.seq) {
