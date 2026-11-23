@@ -5,6 +5,7 @@ import type { Command } from "../gen/Command";
 import { useCommand } from "../api/hooks";
 import { NO_PROJECT, PRIORITIES, PRIORITY_MARK } from "../lib/projects";
 import { ErrorNote } from "./bits";
+import { ProjectActions } from "./actions";
 
 /**
  * The `PutProject` command for a change. PutProject replaces both fields,
@@ -191,11 +192,12 @@ export function ProjectBar({
             active={selected === p.id}
             onSelect={() => onSelect(p.id)}
             onMenu={() => setMenu(menu === p.id ? null : p.id)}
-            dim={p.priority === "hidden"}
+            dim={p.priority === "hidden" || p.archived}
             title={`${p.id}\n${p.priority} · ${p.active} active · ${p.runs} runs`}
           >
             {PRIORITY_MARK[p.priority] && <span aria-label={p.priority}>{PRIORITY_MARK[p.priority]}</span>}
             <span className="max-w-[14rem] truncate">{p.name}</span>
+            {p.archived && <span className="text-[10px] uppercase text-muted">archived</span>}
             <NeedsBadge n={p.priority === "hidden" ? 0 : p.needs_you} />
           </Chip>
         ))}
@@ -217,6 +219,9 @@ export function ProjectBar({
             {menuProject.id}
           </div>
           <ProjectSettingsForm p={menuProject} />
+          <div className="mt-3 border-t border-surface1 pt-2">
+            <ProjectActions p={menuProject} onDeleted={() => setMenu(null)} />
+          </div>
         </Popover>
       )}
     </div>
@@ -225,7 +230,7 @@ export function ProjectBar({
 
 /** What the bar shows of a project; `last_seen`-only updates don't re-render it. */
 function barKey(p: ProjectInfo): string {
-  return `${p.id}\u0000${p.name}\u0000${p.priority}\u0000${p.label ?? ""}\u0000${p.needs_you}\u0000${p.active}\u0000${p.runs}`;
+  return `${p.id}\u0000${p.name}\u0000${p.priority}\u0000${p.label ?? ""}\u0000${p.needs_you}\u0000${p.active}\u0000${p.runs}\u0000${p.archived}`;
 }
 
 type BarProps = Parameters<typeof ProjectBar>[0];

@@ -39,6 +39,7 @@ const run = (id: number, status: RunSummary["status"] = "running", owner: string
   title: null,
   owner,
   project: null,
+  archived: false,
   status,
   status_since: "2026-11-23T10:00:00Z",
   reason: null,
@@ -233,7 +234,7 @@ describe("new updates", () => {
 });
 
 describe("project updates", () => {
-  const p = (id: string, o: Partial<import("../gen/ProjectInfo").ProjectInfo> = {}) => ({ id, name: id, priority: "normal" as const, label: null, roots: [], runs: 1, active: 1, needs_you: 0, last_seen: "2026-11-23T10:00:00Z", ...o });
+  const p = (id: string, o: Partial<import("../gen/ProjectInfo").ProjectInfo> = {}) => ({ id, name: id, priority: "normal" as const, label: null, roots: [], runs: 1, active: 1, needs_you: 0, last_seen: "2026-11-23T10:00:00Z", archived: false, ...o });
   const q: Query = { q: "projects" };
   const base = { reply: "projects" as const, projects: [p("a", { needs_you: 2 }), p("b", { last_seen: "2026-11-23T09:00:00Z" }), p("c", { last_seen: "2026-11-23T08:00:00Z" })] };
   const ids = (r: ReturnType<typeof applyUpdate>) => (r !== "resync" && r.reply === "projects" ? r.projects.map((x) => x.id) : null);

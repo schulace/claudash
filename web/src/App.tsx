@@ -7,6 +7,7 @@ import { FieldsPage } from "./pages/Fields";
 import { ResourcesPage } from "./pages/Resources";
 import { AlertsPage } from "./pages/Alerts";
 import { SettingsPage } from "./pages/Settings";
+import { LogsPage } from "./pages/Logs";
 import { Login } from "./pages/Login";
 import { Notifier } from "./components/Notifier";
 import { Empty } from "./components/bits";
@@ -62,6 +63,9 @@ function Nav() {
           <NavLink to="/resources" className={linkCls}>
             Resources
           </NavLink>
+          <NavLink to="/logs" className={linkCls}>
+            Logs
+          </NavLink>
           <NavLink to="/alerts" className={linkCls}>
             Alerts
             <AlertCount />
@@ -94,6 +98,7 @@ export function App() {
           <Route path="/fields/:source" element={<FieldsPage />} />
           <Route path="/resources" element={<ResourcesPage />} />
           <Route path="/alerts" element={<AlertsPage />} />
+          <Route path="/logs" element={<LogsPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Empty>Page not found.</Empty>} />
         </Routes>

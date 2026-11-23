@@ -34,6 +34,7 @@ import type { View } from "../src/gen/View";
 import type { ViewScope } from "../src/gen/ViewScope";
 import type { JsonValue } from "../src/gen/serde_json/JsonValue";
 import type { AttrFilter } from "../src/gen/AttrFilter";
+import type { EventQuery } from "../src/gen/EventQuery";
 import type { ServerInfo } from "../src/gen/ServerInfo";
 import type { MuteView } from "../src/gen/MuteView";
 import type { AlertRuleView } from "../src/gen/AlertRuleView";
@@ -79,6 +80,10 @@ interface RunRec {
   lastAny: number;
   lastActivity: number;
   alive: boolean | null;
+  /** Archived itself (a project archive is separate). */
+  archivedSelf: boolean;
+  /** Created by the message being ingested (for the "new run" unarchive). */
+  isNew: boolean;
 }
 
 interface LeaseRec {
@@ -261,6 +266,7 @@ export class Store {
           title: null,
           owner: null,
           project: null,
+          archived: false,
           status: "running",
           status_since: ts,
           reason: null,
@@ -278,6 +284,8 @@ export class Store {
         lastAny: at,
         lastActivity: at,
         alive: null,
+        archivedSelf: false,
+        isNew: true,
       };
       this.runs.set(ref, r);
       this.addEvent(r, { ts, level: "info", name: "status", msg: "→ running", attrs: { status: "running", from: null, reason: null } });
@@ -384,9 +392,13 @@ export class Store {
     r.lastAny = Math.max(r.lastAny, at);
     if (m.kind !== "heartbeat") r.lastActivity = Math.max(r.lastActivity, at);
     const final = r.s.status === "done" || r.s.status === "error";
-    if (final && m.kind !== "state" && m.kind !== "heartbeat") {
-      this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "reopened", msg: "a message arrived after the run ended", attrs: { from: r.s.status } });
-      r.reported = "running";
+    // Only an explicit state message reopens a finished run (and unarchives it).
+    if (final && m.kind === "state" && m.state !== "done" && m.state !== "error") {
+      this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "reopened", msg: "a state message reopened the run", attrs: { from: r.s.status } });
+      if (r.archivedSelf) {
+        r.archivedSelf = false;
+        this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "archived", attrs: { archived: false, by: "reopened" } });
+      }
     }
     switch (m.kind) {
       case "record": {
@@ -458,6 +470,8 @@ export class Store {
       case "heartbeat":
         if (m.expect) r.expectMs = parseDuration(m.expect) || r.expectMs;
         if (m.alive != null) r.alive = m.alive;
+        // Process stats are series, but not activity (lastActivity is untouched above).
+        if (m.stats) this.addPoints(r, at, null, Object.entries(m.stats));
         break;
       case "run":
         if (m.title != null) r.s = { ...r.s, title: m.title };
@@ -469,6 +483,12 @@ export class Store {
     r.s = { ...r.s, last_seen: toRfc3339(Math.max(parseTs(r.s.last_seen), at)) };
     this.derive(r, recv);
     this.refreshProject(r);
+    if (r.isNew) {
+      r.isNew = false;
+      // A new run arriving in an archived project brings the project back.
+      if (r.s.project && this.projectArchived.has(r.s.project)) this.setProjectArchived(r.s.project, false, "new_run", at, r);
+    }
+    this.syncArchived(r);
     this.emit({ kind: "run", run: r.s });
     this.emitProjects();
   }
@@ -696,6 +716,68 @@ export class Store {
     }
   }
 
+  // ------------------------------------------------------------ archive
+
+  private projectArchived = new Set<string>();
+
+  /** `RunSummary.archived`: archived itself, or its project is. */
+  private syncArchived(r: RunRec): boolean {
+    const a = r.archivedSelf || (r.s.project !== null && this.projectArchived.has(r.s.project));
+    if (a === r.s.archived) return false;
+    r.s = { ...r.s, archived: a };
+    return true;
+  }
+
+  archiveRun(ref: string, archived: boolean, at = this.now()): boolean {
+    const r = this.runs.get(ref);
+    if (!r) return false;
+    if (r.archivedSelf !== archived) {
+      r.archivedSelf = archived;
+      this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "archived", attrs: { archived, by: "user" } });
+    }
+    this.syncArchived(r);
+    this.emit({ kind: "run", run: r.s });
+    this.emitProjects();
+    return true;
+  }
+
+  /** Archive / unarchive a project; the event goes on `eventRun`, or on each of its runs. */
+  setProjectArchived(id: string, archived: boolean, by: "user" | "new_run", at = this.now(), eventRun?: RunRec) {
+    if (archived) this.projectArchived.add(id);
+    else this.projectArchived.delete(id);
+    for (const r of this.runs.values()) {
+      if (r.s.project !== id) continue;
+      if (!eventRun) this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "archived", attrs: { archived, by, project: id } });
+      if (this.syncArchived(r)) this.emit({ kind: "run", run: r.s });
+    }
+    if (eventRun) this.addEvent(eventRun, { ts: toRfc3339(at), level: "info", name: "archived", attrs: { archived, by, project: id } });
+    this.emitProjects();
+  }
+
+  private deleteRunRec(ref: string): boolean {
+    const r = this.runs.get(ref);
+    if (!r) return false;
+    this.runs.delete(ref);
+    for (const x of this.runs.values())
+      if (x.s.owner === ref) {
+        x.s = { ...x.s, owner: null };
+        this.refreshProject(x);
+        this.syncArchived(x);
+        this.emit({ kind: "run", run: x.s });
+      }
+    this.emit({ kind: "run_removed", id: r.s.id, run: ref });
+    return true;
+  }
+
+  deleteProject(id: string): number {
+    const refs = [...this.runs.values()].filter((r) => r.s.project === id).map((r) => r.s.run);
+    for (const ref of refs) this.deleteRunRec(ref);
+    this.projectSettings.delete(id);
+    this.projectArchived.delete(id);
+    this.emitProjects();
+    return refs.length;
+  }
+
   // ------------------------------------------------------------ projects
 
   private projectSettings = new Map<string, { priority: ProjectPriority; label: string | null }>();
@@ -727,13 +809,14 @@ export class Store {
     const p = this.projectOf(r);
     if (p !== r.s.project) {
       r.s = { ...r.s, project: p };
+      this.syncArchived(r);
       if (depth > 0) this.emit({ kind: "run", run: r.s });
     }
     if (depth > 20) return;
     for (const c of this.runs.values()) if (c.s.owner === r.s.run && c.s.project !== this.projectOf(c)) this.refreshProject(c, depth + 1);
   }
 
-  private projectInfos(): ProjectInfo[] {
+  private projectInfos(includeArchived = true): ProjectInfo[] {
     const now = this.now();
     const by = new Map<string, RunRec[]>();
     for (const r of this.runs.values()) {
@@ -760,9 +843,10 @@ export class Store {
         active: list.filter((r) => r.s.status !== "done" && r.s.status !== "error").length,
         needs_you: needs.length,
         last_seen: last ? toRfc3339(last) : null,
+        archived: this.projectArchived.has(id),
       });
     }
-    return sortProjects(out);
+    return sortProjects(includeArchived ? out : out.filter((p) => !p.archived));
   }
 
   /** Send `project` updates for projects whose info changed. */
@@ -791,6 +875,9 @@ export class Store {
     if (f.source && !globMatch(f.source, source)) return false;
     if (f.owner && r.owner !== f.owner) return false;
     if (f.project && r.project !== f.project) return false;
+    const arch = f.archived ?? "exclude";
+    if (arch === "exclude" && r.archived) return false;
+    if (arch === "only" && !r.archived) return false;
     if (f.descendants_of) {
       let cur = r.owner;
       const seen = new Set<string>();
@@ -810,6 +897,29 @@ export class Store {
     if (f.started_after && parseTs(r.first_seen) < parseTs(f.started_after)) return false;
     if (f.started_before && parseTs(r.first_seen) >= parseTs(f.started_before)) return false;
     for (const a of f.attrs ?? []) if (!attrMatches(r.attrs, a)) return false;
+    return true;
+  }
+
+  /** The run-level part of an `EventQuery` (one run, its subtree, or all runs narrowed). */
+  eventRunMatches(q: EventQuery, r: RunSummary): boolean {
+    const arch = q.archived ?? "exclude";
+    // One run asked for by name: its events show even if it's archived.
+    if (q.run && !q.descendants) return r.run === q.run;
+    if (q.run && r.run !== q.run && !this.runMatches({ descendants_of: q.run, archived: "include" }, r)) return false;
+    if (!q.run || r.run !== q.run) {
+      if (arch === "exclude" && r.archived) return false;
+      if (arch === "only" && !r.archived) return false;
+    }
+    if (q.project && r.project !== q.project) return false;
+    if (q.source && !globMatch(q.source, splitRunRef(r.run).source)) return false;
+    return true;
+  }
+
+  /** The event-level part: level, name, text. */
+  eventMatches(q: EventQuery, e: EventView): boolean {
+    if (q.min_level && LEVELS.indexOf(e.level) < LEVELS.indexOf(q.min_level)) return false;
+    if (q.name && e.name !== q.name) return false;
+    if (q.text && !(e.msg ?? "").toLowerCase().includes(q.text.toLowerCase())) return false;
     return true;
   }
 
@@ -909,14 +1019,14 @@ export class Store {
         if (!this.runs.has(q.run)) return err("not_found", `no run ${q.run}`);
         return { ok: { reply: "series", series: this.series(q) } };
       case "events": {
-        const r = this.runs.get(q.run);
-        if (!r) return err("not_found", `no run ${q.run}`);
-        const min = q.min_level ? LEVELS.indexOf(q.min_level) : 0;
+        if (q.run && !this.runs.has(q.run)) return err("not_found", `no run ${q.run}`);
         const before = q.before ? parseTs(q.before) : Infinity;
-        const events = r.events
-          .filter((e) => LEVELS.indexOf(e.level) >= min && (!q.name || e.name === q.name) && parseTs(e.ts) < before)
-          .slice()
-          .reverse()
+        const runs = [...this.runs.values()].filter((r) => this.eventRunMatches(q, r.s));
+        const events = runs
+          .flatMap((r) => r.events)
+          .reverse() // ties: newest written first
+          .filter((e) => parseTs(e.ts) < before && this.eventMatches(q, e))
+          .sort((a, b) => parseTs(b.ts) - parseTs(a.ts))
           .slice(0, q.limit);
         return { ok: { reply: "events", events } };
       }
@@ -947,7 +1057,7 @@ export class Store {
       case "attr_indexes":
         return { ok: { reply: "attr_indexes", paths: this.attrIndexes } };
       case "projects":
-        return { ok: { reply: "projects", projects: this.projectInfos() } };
+        return { ok: { reply: "projects", projects: this.projectInfos(q.include_archived === true) } };
     }
   }
 
@@ -1028,19 +1138,17 @@ export class Store {
         this.emitProjects();
         return ok;
       }
-      case "delete_run": {
-        const r = this.runs.get(c.run);
-        if (!r) return err("not_found", `no run ${c.run}`);
-        this.runs.delete(c.run);
-        for (const x of this.runs.values())
-          if (x.s.owner === c.run) {
-            x.s = { ...x.s, owner: null };
-            this.emit({ kind: "run", run: x.s });
-          }
-        this.emit({ kind: "run_removed", id: r.s.id, run: c.run });
+      case "delete_run":
+        if (!this.deleteRunRec(c.run)) return err("not_found", `no run ${c.run}`);
         this.emitProjects();
         return ok;
-      }
+      case "archive_run":
+        return this.archiveRun(c.run, c.archived) ? ok : err("not_found", `no run ${c.run}`);
+      case "archive_project":
+        this.setProjectArchived(c.id, c.archived, "user");
+        return ok;
+      case "delete_project":
+        return { ok: { reply: "deleted", runs: this.deleteProject(c.id) } };
     }
   }
 

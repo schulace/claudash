@@ -1,11 +1,9 @@
 // Which store changes a watched query gets, as `Update`s (per api.rs docs).
 import type { Query } from "../src/gen/Query";
 import type { Update } from "../src/gen/Update";
-import type { Level } from "../src/gen/Level";
 import { viewScopeKey } from "../src/api/reducers";
 import type { Change, Store } from "./store";
 
-const LEVELS: Level[] = ["trace", "debug", "info", "warn", "error"];
 
 export interface WatchState {
   query: Query;
@@ -48,9 +46,11 @@ export function updateFor(w: WatchState, c: Change, store: Store): Update | null
         return { update: "points", ...c.data };
       return null;
     case "events":
-      if (c.kind !== "event" || c.event.run !== q.run) return null;
-      if (q.min_level && LEVELS.indexOf(c.event.level) < LEVELS.indexOf(q.min_level)) return null;
-      if (q.name && c.event.name !== q.name) return null;
+      if (c.kind !== "event") return null;
+      {
+        const r = store.getRun(c.event.run);
+        if (!r || !store.eventRunMatches(q, r) || !store.eventMatches(q, c.event)) return null;
+      }
       return { update: "event", ...c.event };
     case "alerts":
       return c.kind === "alert" ? { update: "alert", ...c.alert } : null;

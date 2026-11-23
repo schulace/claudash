@@ -10,6 +10,11 @@ import type { ProgressDef } from "../gen/ProgressDef";
 import type { EventView } from "../gen/EventView";
 import { describeEvent } from "../lib/events";
 import { overviewHref, projectName } from "../lib/projects";
+import { logsHref } from "../lib/logs";
+import { claudeLink } from "../lib/claude";
+import { ClaudeActions, SurfaceBadge } from "../components/ClaudeLink";
+import { isResourceSeries, resourceReadouts } from "../lib/resources";
+import { ArchiveRunButton, ArchivedBadge } from "../components/actions";
 import { useCommand, useWatch } from "../api/hooks";
 import { useNow, useProgress, useResolvedView, useViews } from "../lib/hooks";
 import { findView, seriesViewOf, type ResolvedView } from "../lib/views";
@@ -52,7 +57,9 @@ function RunBody({ d }: { d: RunDetail }) {
           </div>
         </Section>
       )}
-      {view && <Charts r={r} names={names} view={view} />}
+      {view && <ResourcesPanel r={r} names={names} />}
+      {view && <Charts r={r} names={names.filter((n) => !isResourceSeries(n))} view={view} title="Series" />}
+      {view && names.some(isResourceSeries) && <ResourceCharts r={r} names={names.filter(isResourceSeries)} view={view} />}
       <Timeline r={r} />
       <div className="grid grid-cols-1 gap-x-6 lg:grid-cols-2">
         <Children d={d} />
@@ -70,6 +77,7 @@ function Header({ d }: { d: RunDetail }) {
   const chain = [...d.ancestors].reverse();
   const cmd = useCommand();
   const nav = useNavigate();
+  const claude = claudeLink(r.run, r.attrs);
   return (
     <div className="mb-5">
       {chain.length > 0 && (
@@ -84,6 +92,8 @@ function Header({ d }: { d: RunDetail }) {
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge status={r.status} />
         <h1 className="m-0 min-w-0 flex-1 truncate text-lg font-semibold" title={r.title ? `${r.title}\n${r.run}` : r.run}>{r.title ?? r.run}</h1>
+        {r.archived && <ArchivedBadge />}
+        {claude && <SurfaceBadge l={claude} />}
       </div>
       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
         {r.title && <span className="break-all">{r.run}</span>}
@@ -96,13 +106,17 @@ function Header({ d }: { d: RunDetail }) {
         </span>
         <span>n = {r.n.toLocaleString()}</span>
         <ProjectLink id={r.project} />
+        <Link to={logsHref({ run: r.run, children: d.children.length > 0 })}>logs{d.children.length > 0 ? " (with children)" : ""}</Link>
+        <ArchiveRunButton r={r} className="text-xs" />
         {d.children.length > 0 && <Link to={overviewHref({ under: r.run })}>focus on overview</Link>}
         <Link to={`/fields/${encodeURIComponent(source)}`}>fields of {source}</Link>
         <button
           className="cursor-pointer border-0 bg-transparent p-0 text-xs text-red underline"
           disabled={cmd.pending}
           onClick={() => {
-            if (!confirm(`Delete ${r.run} with all its series and events? Children are kept.`)) return;
+            if (!confirm(`Delete ${r.run} with all its series and events?
+
+Its children are kept (they lose their owner link). This can't be undone.`)) return;
             void cmd.run({ cmd: "delete_run", run: r.run }).then(() => nav("/"));
           }}
         >
@@ -110,6 +124,11 @@ function Header({ d }: { d: RunDetail }) {
         </button>
       </div>
       {r.reason && <div className="mt-1 text-sm text-subtext1">{r.reason}</div>}
+      {claude && (
+        <div className="mt-2">
+          <ClaudeActions run={r.run} attrs={r.attrs} />
+        </div>
+      )}
       <ErrorNote error={cmd.error} />
     </div>
   );
@@ -146,7 +165,7 @@ function parseXKey(k: string): XAxis {
   return { x: k as "time" | "n" | "step" };
 }
 
-function Charts({ r, names, view }: { r: RunSummary; names: string[]; view: ResolvedView }) {
+function Charts({ r, names, view, title }: { r: RunSummary; names: string[]; view: ResolvedView; title: string }) {
   const flavor = useFlavor();
   const views = useViews();
   const cmd = useCommand();
@@ -175,7 +194,7 @@ function Charts({ r, names, view }: { r: RunSummary; names: string[]; view: Reso
   };
   return (
     <Section
-      title="Series"
+      title={title}
       right={
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <label className="flex items-center gap-1">
@@ -478,5 +497,60 @@ function ProjectLink({ id }: { id: string | null }) {
       </Link>
       {p && p.priority !== "normal" && <span className="text-muted"> ({p.priority})</span>}
     </span>
+  );
+}
+
+/** Compact process / GPU readout with sparklines, when the relay sends stats. */
+function ResourcesPanel({ r, names }: { r: RunSummary; names: string[] }) {
+  const tiles = resourceReadouts(r.latest);
+  if (tiles.length === 0 || !names.some((n) => n.startsWith("proc.") || n.startsWith("gpu."))) return null;
+  return (
+    <Section title="Resources">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
+        {tiles.map((t) => (
+          <Card key={t.key} className="min-w-0 p-2">
+            <div className="truncate text-xs text-muted">{t.label}</div>
+            <div className="truncate text-[15px] font-semibold tabular-nums">{t.value}</div>
+            <div className="truncate text-xs tabular-nums text-subtext1">{t.sub ?? " "}</div>
+            <MiniSpark run={r.run} name={t.series} />
+          </Card>
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+/** A bare sparkline (no label), for the resources tiles. */
+function MiniSpark({ run, name }: { run: string; name: string }) {
+  const w = useWatch({ q: "series", run, names: [name], max_points: 120 });
+  const s = w.data?.series.find((x) => x.name === name);
+  const path = useMemo(() => {
+    if (!s) return "";
+    const n = normalize(s);
+    const pts = n.ts_ms.map((t, i) => [t, n.v[i]!] as const).filter(([, y]) => Number.isFinite(y));
+    if (pts.length < 2) return "";
+    const x0 = pts[0]![0], x1 = pts[pts.length - 1]![0];
+    let lo = Infinity, hi = -Infinity;
+    for (const [, y] of pts) {
+      lo = Math.min(lo, y);
+      hi = Math.max(hi, y);
+    }
+    return pts.map(([x, y], i) => `${i ? "L" : "M"}${(((x - x0) / Math.max(1, x1 - x0)) * 100).toFixed(1)},${(hi > lo ? 22 - ((y - lo) / (hi - lo)) * 20 : 12).toFixed(1)}`).join("");
+  }, [s]);
+  return (
+    <svg viewBox="0 0 100 24" preserveAspectRatio="none" className="mt-1 block h-6 w-full" aria-hidden>
+      {path && <path d={path} fill="none" stroke="rgb(var(--ctp-sapphire))" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
+    </svg>
+  );
+}
+
+/** `proc.*` / `gpu.*` / `host.*` charts, folded by default and only fetched when opened. */
+function ResourceCharts({ r, names, view }: { r: RunSummary; names: string[]; view: ResolvedView }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="mb-6" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className="mb-2 cursor-pointer text-[15px] font-semibold">Process and GPU charts ({names.length})</summary>
+      {open && <Charts r={r} names={names} view={view} title="Process and GPU" />}
+    </details>
   );
 }

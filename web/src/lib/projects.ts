@@ -22,23 +22,26 @@ export interface OverviewState {
   under: RunRef | null;
   /** Group the run tree by project. */
   group: boolean;
+  /** Also show archived runs and projects. */
+  archived: boolean;
 }
 
-export const DEFAULT_STATE: OverviewState = { project: null, under: null, group: false };
+export const DEFAULT_STATE: OverviewState = { project: null, under: null, group: false, archived: false };
 
 export function parseOverviewState(params: URLSearchParams): OverviewState {
   const project = params.get("project");
   const under = params.get("under");
-  return { project: project ? project : null, under: under ? under : null, group: params.get("group") === "project" };
+  return { project: project ? project : null, under: under ? under : null, group: params.get("group") === "project", archived: params.get("archived") === "1" };
 }
 
 /** Search string (without `?`), keeping unrelated params; empty values are left out. */
 export function overviewSearch(state: OverviewState, keep?: URLSearchParams): string {
   const p = new URLSearchParams(keep);
-  for (const k of ["project", "under", "group"]) p.delete(k);
+  for (const k of ["project", "under", "group", "archived"]) p.delete(k);
   if (state.project) p.set("project", state.project);
   if (state.under) p.set("under", state.under);
   if (state.group) p.set("group", "project");
+  if (state.archived) p.set("archived", "1");
   return p.toString();
 }
 
@@ -52,6 +55,7 @@ export function composeFilter(state: OverviewState, base: RunFilter): RunFilter 
   const f: RunFilter = { ...base };
   if (state.project && state.project !== NO_PROJECT) f.project = state.project;
   if (state.under) f.descendants_of = state.under;
+  if (state.archived) f.archived = "include";
   return f;
 }
 
@@ -89,7 +93,7 @@ export function priorityLookup(projects: readonly ProjectInfo[] | undefined): Pr
  */
 export function needsYouSorted(runs: readonly RunSummary[], prio: PriorityOf, now = Date.now(), includeHidden = false): RunSummary[] {
   return runs
-    .filter((r) => wantsYou(r, now))
+    .filter((r) => wantsYou(r, now) && !r.archived)
     .filter((r) => includeHidden || prio(r.project) !== "hidden")
     .sort((a, b) => PRIORITY_RANK[prio(a.project)] - PRIORITY_RANK[prio(b.project)] || parseTs(a.status_since) - parseTs(b.status_since));
 }

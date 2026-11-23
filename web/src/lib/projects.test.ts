@@ -22,6 +22,7 @@ const run = (id: number, ref: string, o: Partial<RunSummary> = {}): RunSummary =
   title: null,
   owner: null,
   project: null,
+  archived: false,
   status: "running",
   status_since: "2026-11-23T10:00:00Z",
   reason: null,
@@ -43,6 +44,7 @@ const proj = (id: string, o: Partial<ProjectInfo> = {}): ProjectInfo => ({
   active: 1,
   needs_you: 0,
   last_seen: "2026-11-23T10:00:00Z",
+  archived: false,
   ...o,
 });
 
@@ -98,10 +100,10 @@ describe("needs-you order", () => {
 describe("URL state", () => {
   test("round trip, keeping unrelated params", () => {
     const states: OverviewState[] = [
-      { project: null, under: null, group: false },
-      { project: A, under: null, group: false },
-      { project: NO_PROJECT, under: "claude-code/8c1e", group: true },
-      { project: "c:/users/me/x y", under: "train/a/b?c", group: false },
+      { project: null, under: null, group: false, archived: false },
+      { project: A, under: null, group: false, archived: false },
+      { project: NO_PROJECT, under: "claude-code/8c1e", group: true, archived: true },
+      { project: "c:/users/me/x y", under: "train/a/b?c", group: false, archived: false },
     ];
     for (const s of states) {
       const q = overviewSearch(s, new URLSearchParams("other=1"));
@@ -113,15 +115,15 @@ describe("URL state", () => {
   test("defaults give a clean URL", () => {
     expect(overviewHref({})).toBe("/");
     expect(overviewHref({ project: A })).toBe("/?project=github.com%2Fyou%2Fa");
-    expect(parseOverviewState(new URLSearchParams("project=&under="))).toEqual({ project: null, under: null, group: false });
+    expect(parseOverviewState(new URLSearchParams("project=&under="))).toEqual({ project: null, under: null, group: false, archived: false });
   });
 });
 
 describe("filter composition", () => {
   test("project + under go to the server; no-project stays client-side", () => {
-    expect(composeFilter({ project: A, under: "cc/x", group: false }, { active: true })).toEqual({ active: true, project: A, descendants_of: "cc/x" });
-    expect(composeFilter({ project: NO_PROJECT, under: null, group: true }, { active: true })).toEqual({ active: true });
-    expect(composeFilter({ project: null, under: null, group: false }, { status: ["done"] })).toEqual({ status: ["done"] });
+    expect(composeFilter({ project: A, under: "cc/x", group: false, archived: false }, { active: true })).toEqual({ active: true, project: A, descendants_of: "cc/x" });
+    expect(composeFilter({ project: NO_PROJECT, under: null, group: true, archived: false }, { active: true })).toEqual({ active: true });
+    expect(composeFilter({ project: null, under: null, group: false, archived: false }, { status: ["done"] })).toEqual({ status: ["done"] });
   });
   test("client check: project, no project, and the focused subtree including its root", () => {
     const root = run(1, "cc/root", { project: A });
@@ -131,11 +133,11 @@ describe("filter composition", () => {
     const noProj = run(5, "s/np", { owner: "cc/root" });
     const byRef = new Map([root, child, grand, other, noProj].map((r) => [r.run, r]));
     const under = (r: RunSummary) => isDescendant(r, "cc/root", byRef);
-    const st: OverviewState = { project: A, under: "cc/root", group: false };
+    const st: OverviewState = { project: A, under: "cc/root", group: false, archived: false };
     expect([root, child, grand, other, noProj].filter((r) => matchesState(st, r, under)).map((r) => r.id)).toEqual([1, 2, 3]);
-    const none: OverviewState = { project: NO_PROJECT, under: "cc/root", group: false };
+    const none: OverviewState = { project: NO_PROJECT, under: "cc/root", group: false, archived: false };
     expect([root, child, grand, other, noProj].filter((r) => matchesState(none, r, under)).map((r) => r.id)).toEqual([5]);
-    expect([root, other].filter((r) => matchesState({ project: null, under: null, group: false }, r)).length).toBe(2);
+    expect([root, other].filter((r) => matchesState({ project: null, under: null, group: false, archived: false }, r)).length).toBe(2);
   });
   test("isDescendant survives owner cycles", () => {
     const a = run(1, "a/a", { owner: "b/b" });

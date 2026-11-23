@@ -19,6 +19,7 @@ export const EVENT_NAMES = [
   "tool_use",
   "relay_dropped",
   "parse_errors",
+  "archived",
 ] as const;
 
 export interface EventText {
@@ -80,6 +81,13 @@ export function describeEvent(e: EventView): EventText {
       if (!a) return base;
       const parts = [typeof a.rule === "string" ? a.rule : "alert", typeof a.state === "string" ? a.state : "", a.acked === true ? "(acked)" : ""];
       return { ...base, text: parts.filter(Boolean).join(" ") + (msg ? ` · ${msg}` : ""), rest: without(a, ["rule", "state", "acked", "alert"]) };
+    }
+    case "archived": {
+      const by = a?.by;
+      const on = a?.archived === true;
+      const why = by === "user" ? "by user" : by === "reopened" ? "reopened" : by === "new_run" ? "new run" : typeof by === "string" ? by : "";
+      const what = typeof a?.project === "string" ? ` (project ${a.project})` : "";
+      return { ...base, text: `${on ? "archived" : "unarchived"}${why ? (on ? ` ${why}` : `: ${why}`) : ""}${what}`, rest: without(a, ["archived", "by", "project"]) };
     }
     case "log":
       return { ...base, tag: typeof a?.stream === "string" ? a.stream : null, rest: without(a, ["stream"]) };

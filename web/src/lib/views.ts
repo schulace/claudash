@@ -69,7 +69,8 @@ export function scaled(x: number, sv: SeriesView | undefined): number {
  */
 export function formatScaled(x: number, sv: SeriesView | undefined, now = Date.now()): string {
   const d = sv?.display ?? NUMBER;
-  const unit = sv?.unit ? ` ${sv.unit}` : "";
+  // "/s" hugs the number ("40 MiB/s"); other units get a space ("3.2 cores").
+  const unit = sv?.unit ? (sv.unit.startsWith("/") ? sv.unit : ` ${sv.unit}`) : "";
   if (!Number.isFinite(x)) return formatNumber(x);
   switch (d.as) {
     case "number":
@@ -79,7 +80,7 @@ export function formatScaled(x: number, sv: SeriesView | undefined, now = Date.n
     case "duration":
       return formatDuration(durUnitToMs(x, d.unit));
     case "bytes":
-      return formatBytes(x);
+      return formatBytes(x) + unit;
     case "percent":
       return `${formatNumber(x * 100, 3)}%`;
   }
@@ -145,6 +146,21 @@ export function guessDisplay(name: MetricName, latest: Value | undefined, now = 
       if (Math.abs(s - nowS) < 5 * 365 * 86400) return { display: { as: "timestamp", unit } };
     }
   }
+  return defaultDisplay(name);
+}
+
+/**
+ * Default display rules by series name (design §7b), used when no view
+ * rule exists and shown as guesses: `*_bytes_per_s` → bytes "/s",
+ * `*_bytes` → bytes, `*_cores` → "cores", `*.util` → percent,
+ * `*_per_s` → "/s".
+ */
+export function defaultDisplay(name: MetricName): SeriesView | null {
+  if (/_bytes_per_s$/.test(name)) return { display: { as: "bytes" }, unit: "/s" };
+  if (/_bytes$/.test(name)) return { display: { as: "bytes" } };
+  if (/_cores(_total)?$/.test(name)) return { display: { as: "number" }, unit: "cores" };
+  if (/(^|\.)util$/.test(name)) return { display: { as: "percent" } };
+  if (/_per_s$/.test(name)) return { display: { as: "number" }, unit: "/s" };
   if (/(^|[._])(bytes|mem|memory|rss|vram)($|[._])/.test(name)) return { display: { as: "bytes" } };
   if (/(^|[._])(lr|learning_rate)$/.test(name)) return { display: NUMBER, log_scale: true };
   return null;

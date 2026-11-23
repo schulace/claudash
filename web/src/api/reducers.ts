@@ -44,6 +44,9 @@ function runMatchesLocally(f: RunFilter, r: RunSummary): boolean {
   if (f.source && !globMatch(f.source, source)) return false;
   if (f.owner && r.owner !== f.owner) return false;
   if (f.project && r.project !== f.project) return false;
+  const arch = f.archived ?? "exclude";
+  if (arch === "exclude" && r.archived) return false;
+  if (arch === "only" && !r.archived) return false;
   if (f.status && f.status.length > 0 && !f.status.includes(r.status)) return false;
   if (f.active && (r.status === "done" || r.status === "error")) return false;
   if (f.last_seen_after && Date.parse(r.last_seen.replace(/(\.\d{3})\d+/, "$1")) < Date.parse(f.last_seen_after)) return false;
@@ -183,6 +186,8 @@ export function applyUpdate(query: Query, reply: Reply, update: Update): Reply |
     case "projects": {
       if (update.update !== "project") return reply;
       const p = stripTag(update);
+      const includeArchived = query.q === "projects" && query.include_archived === true;
+      if (p.archived && !includeArchived) return { ...reply, projects: reply.projects.filter((x) => x.id !== p.id) };
       const i = reply.projects.findIndex((x) => x.id === p.id);
       // Its last run left: the reply leaves such projects out, so do we.
       if (p.runs === 0) return i < 0 ? reply : { ...reply, projects: reply.projects.filter((x) => x.id !== p.id) };

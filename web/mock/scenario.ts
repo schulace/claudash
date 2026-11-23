@@ -40,8 +40,8 @@ class Producer {
   meta(now: number, title: string, attrs: { [k: string]: JsonValue }, expect?: string, silent_after?: string) {
     this.send(now, "info", { kind: "run", title, attrs, ...(expect ? { expect } : {}), ...(silent_after ? { silent_after } : {}) });
   }
-  heartbeat(now: number, alive = true) {
-    this.send(now, "trace", { kind: "heartbeat", expect: "30s", alive });
+  heartbeat(now: number, alive = true, stats?: { [k: string]: number }) {
+    this.send(now, "trace", { kind: "heartbeat", expect: "30s", alive, ...(stats ? { stats } : {}) });
   }
 }
 
@@ -74,6 +74,8 @@ class Agent implements Actor {
     private start: number,
     private phases: { state: ReportedState; secs: number }[],
     owner: string | null = null,
+    /** What the relay reads from the allowlisted env (design §6.4). */
+    private claude: { [k: string]: string } = {},
   ) {
     this.p = new Producer(store, run, owner);
   }
@@ -83,7 +85,7 @@ class Agent implements Actor {
   step(now: number) {
     if (now < this.start) return;
     if (this.phase < 0) {
-      this.p.meta(now, this.title, { cwd: this.cwd, ...projectAttrs(this.cwd), model: "claude-opus-5-5", transcript: `~/.claude/projects/${this.p.run.slice(12)}.jsonl` }, "1h");
+      this.p.meta(now, this.title, { cwd: this.cwd, ...projectAttrs(this.cwd), ...this.claude, claude_resume: `claude --resume ${this.p.run.slice(12)}`, model: "claude-opus-5-5", transcript: `~/.claude/projects/${this.p.run.slice(12)}.jsonl` }, "1h");
       this.phase = 0;
       this.enter(now);
       this.todo(now);
@@ -135,6 +137,27 @@ class Training implements Actor {
   private finishedAt = 0;
   readonly epochs = 30;
   readonly batches = 200;
+  private rssPeak = 0;
+  private startedAt = 0;
+  /** What `dash relay run` samples (ingest::stats): RSS grows, CPU varies, GPU busy. */
+  private stats(now: number): { [k: string]: number } {
+    if (!this.startedAt) this.startedAt = now;
+    const mins = (now - this.startedAt) / 60_000;
+    const rss = Math.round((3.1e9 + mins * 4.5e7 + Math.random() * 1.5e8));
+    this.rssPeak = Math.max(this.rssPeak, rss);
+    return {
+      "proc.rss_bytes": rss,
+      "proc.rss_peak_bytes": this.rssPeak,
+      "proc.cpu_cores": Number((2.5 + Math.random() * 3).toFixed(2)),
+      "proc.read_bytes_per_s": Math.round(4e7 + Math.random() * 6e7),
+      "proc.write_bytes_per_s": Math.round(Math.random() * 2e6),
+      "proc.count": 9,
+      "gpu.proc_mem_bytes": Math.round(7.1e9 + Math.random() * 2e8),
+      "gpu.0.util": Number((0.82 + Math.random() * 0.15).toFixed(3)),
+      "gpu.0.mem_used_bytes": Math.round(7.6e9 + Math.random() * 2e8),
+      "gpu.0.mem_total_bytes": 12e9,
+    };
+  }
   constructor(
     private store: Store,
     private start: number,
@@ -171,7 +194,7 @@ class Training implements Actor {
     const p = this.p!;
     if (now >= this.nextHb) {
       this.nextHb = now + 10_000;
-      p.heartbeat(now);
+      p.heartbeat(now, true, this.stats(now));
     }
     if (now < this.nextMsg) return;
     this.nextMsg = now + 2000;
@@ -212,6 +235,8 @@ class Training implements Actor {
 /** A short child script with a tqdm bar (`prep.n` / `prep.total`), holding disk-heavy. */
 class Script implements Actor {
   private p: Producer | null = null;
+  private nextHb = 0;
+  private peak = 0;
   private k = 0;
   private n = 0;
   private endedAt = 0;
@@ -222,6 +247,7 @@ class Script implements Actor {
     if (!this.p || (this.endedAt && now - this.endedAt > 40_000)) {
       this.k++;
       this.endedAt = 0;
+      this.peak = 0;
       this.n = 0;
       this.p = new Producer(this.store, `script/prep-shards-${this.k}`, this.owner);
       this.p.meta(now, `prep shards (part ${this.k})`, { cmd: "bash scripts/prep_shards.sh", cwd: "~/prog/adfucker" }, "30s");
@@ -230,6 +256,19 @@ class Script implements Actor {
     }
     if (this.endedAt || now < this.nextMsg) return;
     this.nextMsg = now + 1500;
+    if (now >= this.nextHb) {
+      this.nextHb = now + 5000;
+      const rss = Math.round(4e8 + (this.n / 5000) * 1.2e9 + Math.random() * 3e7);
+      this.peak = Math.max(this.peak, rss);
+      this.p.heartbeat(now, true, {
+        "proc.rss_bytes": rss,
+        "proc.rss_peak_bytes": this.peak,
+        "proc.cpu_cores": Number((0.6 + Math.random() * 1.4).toFixed(2)),
+        "proc.read_bytes_per_s": Math.round(1e7 + Math.random() * 1e7),
+        "proc.write_bytes_per_s": Math.round(3e7 + Math.random() * 2e7),
+        "proc.count": 3,
+      });
+    }
     this.n = Math.min(5000, this.n + 40 + Math.round(Math.random() * 20));
     this.p.record(now, { "prep.n": this.n, "prep.total": 5000, "prep.rate": Number((33 + Math.random() * 6).toFixed(1)) }, "trace");
     if (this.n >= 5000) {
@@ -400,18 +439,33 @@ export function startScenario(store: Store, t0: number = Date.now()): (now: numb
     { state: "needs_input", secs: 25 },
     { state: "running", secs: 30 },
     { state: "idle", secs: 20 },
-  ]);
+  ], null, {
+    // Remote Control connected: a documented link.
+    claude_url: "https://claude.ai/code/session_01J8C1E2F4AREMOTECONTROL",
+    claude_surface: "remote_control",
+    claude_title: "adfucker: segmenter refactor",
+  });
   const agentB = new Agent(store, "claude-code/5ab9d7c1", "dash: docs pass", "~/prog/dash", t0 - 49 * min, [
     { state: "running", secs: 40 * 60 },
     { state: "idle", secs: 15 * 60 },
     { state: "running", secs: 60 },
     { state: "needs_input", secs: 90 },
-  ]);
+  ], null, {
+    // Claude desktop app, Remote Control off: no link, only the title to look for.
+    claude_surface: "claude-desktop",
+    claude_title: "Docs pass for dash",
+  });
+  // A terminal session: only the resume command.
+  const agentC = new Agent(store, "claude-code/3f7a90bd", "cls48: tidy notebooks", "/home/schulace/scratch/cls48", t0 - 15 * min, [
+    { state: "running", secs: 120 },
+    { state: "idle", secs: 240 },
+  ], null, { claude_surface: "cli" });
   const actors: Actor[] = [
     new Relay(store, t0 - 3 * 60 * min),
     new Exploding(store, t0 - 3 * 60 * min),
     agentB,
     agentA,
+    agentC,
     new Vanishing(store, t0 - 40 * min, t0 - 12 * min),
     new Training(store, t0 - 22 * min, agentA.ref, () => {}),
     new Bench(store, t0 - 21 * min, agentB.ref),

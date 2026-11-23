@@ -101,3 +101,9 @@ export function useCommand() {
   const run = useCallback(<C extends Command>(command: C) => mutateAsync(command) as Promise<ReplyForCommand<C>>, [mutateAsync]);
   return { run, pending: m.isPending, error: m.error, reset: m.reset };
 }
+
+/** A function for one-off queries outside TanStack Query (e.g. paging). */
+export function useQueryOnce() {
+  const c = useClient();
+  return useCallback(async <Q extends Query>(query: Q): Promise<ReplyFor<Q>> => expectReply(await send(c, { query }), query.q) as ReplyFor<Q>, [c]);
+}

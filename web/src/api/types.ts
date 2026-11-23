@@ -22,7 +22,9 @@ export type CommandReplyKind<C extends Command> = C extends { cmd: "ingest" }
   ? "ingested"
   : C extends { cmd: "acquire" } | { cmd: "renew" }
     ? "lease"
-    : "ok";
+    : C extends { cmd: "delete_project" }
+      ? "deleted"
+      : "ok";
 export type ReplyForCommand<C extends Command> = ReplyOf<CommandReplyKind<C>>;
 
 export class DashError extends Error {

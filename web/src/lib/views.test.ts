@@ -104,6 +104,7 @@ const run = (id: number, ref: string, owner: string | null, status: RunSummary["
   title: null,
   owner,
   project: null,
+  archived: false,
   status,
   status_since: since,
   reason: null,
