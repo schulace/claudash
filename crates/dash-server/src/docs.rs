@@ -47,6 +47,12 @@ pub struct RunDoc {
     /// Own `attrs.project`, else the nearest owner's (worked out by the engine).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// Archived by the user (`Command::ArchiveRun`).
+    #[serde(default)]
+    pub archived_self: bool,
+    /// Archived itself, or its project is (worked out by the engine).
+    #[serde(default)]
+    pub archived: bool,
 }
 
 impl RunDoc {
@@ -65,6 +71,7 @@ impl RunDoc {
             attrs: self.attrs.clone(),
             latest: self.latest.clone(),
             project: self.project.clone(),
+            archived: self.archived,
         }
     }
 }
@@ -85,6 +92,19 @@ pub struct FieldDoc {
     pub first_seen: Timestamp,
     pub last_seen: Timestamp,
     pub samples: Vec<Scalar>,
+}
+
+/// `projects.doc`: the user's settings for a project, plus whether it's
+/// archived (kept apart so `PutProject` doesn't reset it).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProjectDoc {
+    pub id: String,
+    #[serde(default)]
+    pub priority: dash_proto::api::ProjectPriority,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// `resources.doc`.

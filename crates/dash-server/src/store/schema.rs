@@ -128,5 +128,11 @@ CREATE TABLE relay_hwm (
              CREATE INDEX runs_project ON runs (project);\n\
              CREATE TABLE projects (id TEXT PRIMARY KEY, doc {doc} NOT NULL);"
         ),
+        // 4: archive (§7b), and the tail of the cross-run event log
+        "ALTER TABLE runs ADD COLUMN archived SMALLINT NOT NULL DEFAULT 0;\n\
+         CREATE INDEX runs_archived ON runs (archived);\n\
+         CREATE INDEX runs_project_archived ON runs (project, archived);\n\
+         CREATE INDEX events_ts ON events (ts_us);"
+            .to_owned(),
     ]
 }

@@ -115,6 +115,9 @@ impl BucketDelta {
 #[derive(Debug, Clone)]
 pub enum Op {
     UpsertRun { id: RunId, run: RunRef, owner_id: Option<RunId>, first_seen_us: i64, last_seen_us: i64, doc: RunDoc },
+    /// The run row, its alerts, and owner links to it. Its series, points,
+    /// buckets and events are purged afterwards in small batches
+    /// ([`Store::purge_run`]); nothing reads them once the run is gone.
     DeleteRun { id: RunId },
     UpsertSeries { id: SeriesId, run_id: RunId, name: MetricName, doc: SeriesDoc },
     Points(Vec<PointRow>),
@@ -128,7 +131,8 @@ pub enum Op {
     UpsertResource { name: ResourceName, doc: ResourceDoc },
     UpsertLease { holder_run_id: Option<RunId>, doc: LeaseDoc },
     SetHwm { relay: String, seq: u64 },
-    PutProject(dash_proto::api::ProjectSettings),
+    PutProject(crate::docs::ProjectDoc),
+    DeleteProject(String),
     PutMeta { key: String, doc: serde_json::Value },
 }
 
@@ -165,7 +169,7 @@ pub struct Loaded {
     /// Open (pending or firing) alerts.
     pub alerts: Vec<AlertDoc>,
     pub mutes: Vec<MuteDoc>,
-    pub projects: Vec<dash_proto::api::ProjectSettings>,
+    pub projects: Vec<crate::docs::ProjectDoc>,
     pub max_event_id: u64,
     pub max_alert_id: u64,
     pub max_lease_id: u64,
@@ -209,7 +213,12 @@ pub trait Store: Send + Sync {
     #[allow(clippy::type_complexity)]
     async fn projects(
         &self,
-    ) -> StoreResult<Versioned<(Vec<(String, crate::projects::RunRow)>, Vec<dash_proto::api::ProjectSettings>)>>;
+    ) -> StoreResult<Versioned<(Vec<(String, crate::projects::RunRow)>, Vec<crate::docs::ProjectDoc>)>>;
+    /// Delete one batch of a deleted run's leftover rows (points, buckets,
+    /// series, events). Returns rows deleted; 0 when nothing is left.
+    async fn purge_run(&self, run_id: RunId, batch: u32) -> StoreResult<u64>;
+    /// Runs that were deleted but still have rows (after a crash mid-purge).
+    async fn orphan_run_ids(&self) -> StoreResult<Vec<RunId>>;
 
     async fn create_attr_index(&self, path: &[String]) -> StoreResult<()>;
     /// Returns false if there was no such index.

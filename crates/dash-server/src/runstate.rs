@@ -112,6 +112,8 @@ mod tests {
             implicit: false,
             other_owners: vec![],
             project: None,
+            archived_self: false,
+            archived: false,
         }
     }
 

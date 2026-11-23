@@ -12,9 +12,10 @@ use crate::locks::{LockChanges, LockError, LockManager};
 use crate::runstate::{Touch, derive, status_level};
 use crate::store::sqlite::event_level;
 use crate::store::{BUCKET_WIDTHS, BucketDelta, Loaded, Op, PointRow, SeriesId, Store, merge_patch};
+use crate::docs::ProjectDoc;
 use crate::projects;
 use dash_proto::api::{
-    Command, ErrorCode, EventView, MuteView, ProjectSettings, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, attrs, events,
+    Command, ErrorCode, EventView, MuteView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, attrs, events,
 };
 use dash_proto::ingest::{Batch, Body, Event, Level, Message, ReportedState, Value};
 use dash_proto::rules::IngestRules;
@@ -78,6 +79,11 @@ struct Tx {
     project_roots: BTreeSet<RunId>,
     /// Projects whose counts or settings may have changed.
     touched_projects: BTreeSet<String>,
+    /// Runs that got their first message of their own in this transaction
+    /// (a new run in an archived project unarchives it).
+    new_runs: BTreeSet<RunId>,
+    /// Deleted runs, purged after the commit.
+    purged: Vec<RunId>,
     replies: Vec<(oneshot::Sender<ApiResult>, ApiResult)>,
     done: Vec<oneshot::Sender<()>>,
 }
@@ -103,7 +109,9 @@ pub(super) struct Core {
     locks: LockManager,
     alerts: AlertEngine,
     pending_locks: LockChanges,
-    projects: BTreeMap<String, ProjectSettings>,
+    projects: BTreeMap<String, ProjectDoc>,
+    /// Deleted runs whose rows the purge task removes.
+    purge: mpsc::UnboundedSender<RunId>,
     /// Re-derive every run's project at the next flush (after loading).
     rederive_all: bool,
     next_run: RunId,
@@ -123,6 +131,7 @@ impl Core {
         cfg: EngineConfig,
         loaded: Loaded,
         tx: mpsc::WeakSender<Msg>,
+        purge: mpsc::UnboundedSender<RunId>,
     ) -> Core {
         let notifier = Notifier {
             http: reqwest::Client::new(),
@@ -145,6 +154,7 @@ impl Core {
             locks: LockManager::new(1),
             pending_locks: LockChanges::default(),
             projects: BTreeMap::new(),
+            purge,
             rederive_all: true,
             next_run: 1,
             next_series: 1,
@@ -245,6 +255,8 @@ impl Core {
             implicit,
             other_owners: vec![],
             project: None,
+            archived_self: false,
+            archived: false,
         };
         self.by_ref.insert(run.clone(), id);
         self.runs.insert(
@@ -263,6 +275,7 @@ impl Core {
         tx.project_roots.insert(id);
         if !implicit {
             tx.created.insert(id);
+            tx.new_runs.insert(id);
         }
         id
     }
@@ -272,7 +285,13 @@ impl Core {
         self.runs.get_mut(&id).expect("run exists")
     }
 
+    fn archived_event(&mut self, tx: &mut Tx, id: RunId, now: Timestamp, archived: bool, by: &str) {
+        let msg = format!("{} ({by})", if archived { "archived" } else { "unarchived" });
+        self.sys_event(tx, id, now, Level::Info, events::ARCHIVED, msg, json!({"archived": archived, "by": by}));
+    }
+
     fn event(&mut self, tx: &mut Tx, run_id: RunId, ts: Timestamp, level: Level, event: Event) {
+        let ancestors = self.ancestors(run_id);
         let Some(run) = self.runs.get(&run_id) else { return };
         let id = self.next_event;
         self.next_event += 1;
@@ -284,7 +303,12 @@ impl Core {
             name: event.name.clone(),
             doc: serde_json::to_value(&event).expect("events serialize"),
         });
-        tx.changes.push(Change::Event(EventView { run: run.run.clone(), ts, level, event }));
+        tx.changes.push(Change::Event {
+            view: EventView { run: run.run.clone(), ts, level, event },
+            project: run.doc.project.clone(),
+            archived: run.doc.archived,
+            ancestors,
+        });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -331,6 +355,7 @@ impl Core {
         if r.doc.implicit {
             r.doc.implicit = false;
             tx.created.insert(id);
+            tx.new_runs.insert(id);
         }
         if touch.is_activity() {
             r.doc.last_activity = now;
@@ -339,8 +364,12 @@ impl Core {
             let from = r.doc.status;
             r.doc.reported = ReportedState::Running;
             r.doc.reason = None;
+            let unarchive = std::mem::take(&mut r.doc.archived_self);
             let msg = format!("reopened after {}", status_str(from));
             self.sys_event(tx, id, now, Level::Info, events::REOPENED, msg, json!({"from": status_str(from)}));
+            if unarchive {
+                self.archived_event(tx, id, now, false, "reopened");
+            }
         }
         tx.alert_runs.insert(id);
     }
@@ -504,6 +533,12 @@ impl Core {
                 if h.alive.is_some() {
                     r.doc.alive = h.alive;
                 }
+                // Process stats are series, but not activity: `n` stays
+                // and `silent` still applies.
+                let n = r.doc.n;
+                for (name, v) in h.stats {
+                    self.add_point(tx, id, name, ts, n, None, v, now);
+                }
             }
             Body::Run(meta) => {
                 let r = self.run_mut(tx, id);
@@ -626,21 +661,72 @@ impl Core {
                 if p.id.trim().is_empty() {
                     return Err(err(ErrorCode::BadRequest, "project id is empty"));
                 }
+                let archived = self.projects.get(&p.id).is_some_and(|d| d.archived);
+                let doc = ProjectDoc { id: p.id.clone(), priority: p.priority, label: p.label, archived };
                 tx.touched_projects.insert(p.id.clone());
-                self.projects.insert(p.id.clone(), p.clone());
-                tx.ops.push(Op::PutProject(p));
+                self.projects.insert(p.id, doc.clone());
+                tx.ops.push(Op::PutProject(doc));
                 Ok(Reply::Ok)
             }
             Command::DeleteRun { run } => {
                 let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
-                self.delete_run(tx, id, now);
+                self.delete_runs(tx, vec![id], now);
                 Ok(Reply::Ok)
+            }
+            Command::ArchiveRun { run, archived } => {
+                let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
+                if self.runs[&id].doc.archived_self != archived {
+                    self.run_mut(tx, id).doc.archived_self = archived;
+                    self.archived_event(tx, id, now, archived, "user");
+                }
+                Ok(Reply::Ok)
+            }
+            Command::ArchiveProject { id, archived } => {
+                if id.trim().is_empty() {
+                    return Err(err(ErrorCode::BadRequest, "project id is empty"));
+                }
+                self.set_project_archived(tx, &id, archived);
+                Ok(Reply::Ok)
+            }
+            Command::DeleteProject { id } => {
+                let ids: Vec<RunId> = self.runs.values().filter(|r| r.doc.project.as_deref() == Some(id.as_str())).map(|r| r.id).collect();
+                let n = ids.len() as u32;
+                self.delete_runs(tx, ids, now);
+                self.projects.remove(&id);
+                tx.ops.push(Op::DeleteProject(id.clone()));
+                tx.touched_projects.insert(id);
+                Ok(Reply::Deleted { runs: n })
+            }
+        }
+    }
+
+    fn set_project_archived(&mut self, tx: &mut Tx, id: &str, archived: bool) {
+        let doc = self.projects.entry(id.to_owned()).or_insert_with(|| ProjectDoc { id: id.to_owned(), ..Default::default() });
+        if doc.archived == archived {
+            return;
+        }
+        doc.archived = archived;
+        tx.ops.push(Op::PutProject(doc.clone()));
+        tx.touched_projects.insert(id.to_owned());
+        let ids: Vec<RunId> = self.runs.values().filter(|r| r.doc.project.as_deref() == Some(id)).map(|r| r.id).collect();
+        tx.dirty_runs.extend(ids);
+    }
+
+    /// Delete runs (`DeleteRun`, `DeleteProject`). Rows go in the same
+    /// commit as the run itself only where small (the run, its alerts,
+    /// owner links); points, buckets, series and events are purged
+    /// afterwards in small batches.
+    fn delete_runs(&mut self, tx: &mut Tx, ids: Vec<RunId>, now: Timestamp) {
+        for id in ids {
+            if self.runs.contains_key(&id) {
+                self.delete_run(tx, id, now);
             }
         }
     }
 
     fn delete_run(&mut self, tx: &mut Tx, id: RunId, now: Timestamp) {
         let r = self.runs.remove(&id).expect("run exists");
+        tx.purged.push(id);
         self.by_ref.remove(&r.run);
         tx.touched_projects.extend(r.doc.project.clone());
         tx.ops.push(Op::DeleteRun { id });
@@ -718,7 +804,7 @@ impl Core {
                 last_any_us: r.last_seen_us,
                 metrics: Some(&r.metrics),
                 waiting: w.map(|(res, since)| (res.as_str(), *since)),
-                quiet: projects::is_hidden(&self.projects, r.doc.project.as_deref()),
+                quiet: r.doc.archived || projects::is_hidden(&self.projects, r.doc.project.as_deref()),
             };
             let out = self.alerts.evaluate(&ctx, now);
             tx.alerts.merge(out);
@@ -731,6 +817,7 @@ impl Core {
     fn flush(&mut self, tx: &mut Tx) {
         let now = self.clock.now();
         self.rederive_projects(tx);
+        self.settle_archived(tx, now);
         self.evaluate_alerts(tx, now);
 
         let alerts = std::mem::take(&mut tx.alerts);
@@ -891,6 +978,26 @@ impl Core {
         }
     }
 
+    /// A new run in an archived project unarchives it; then every dirty
+    /// run's effective `archived` (own flag, or its project's).
+    fn settle_archived(&mut self, tx: &mut Tx, now: Timestamp) {
+        for id in std::mem::take(&mut tx.new_runs) {
+            let Some(p) = self.runs.get(&id).and_then(|r| r.doc.project.clone()) else { continue };
+            if self.projects.get(&p).is_some_and(|d| d.archived) {
+                self.set_project_archived(tx, &p, false);
+                self.archived_event(tx, id, now, false, "new_run");
+            }
+        }
+        let dirty: Vec<RunId> = tx.dirty_runs.iter().copied().collect();
+        for id in dirty {
+            let Some(r) = self.runs.get(&id) else { continue };
+            let eff = r.doc.archived_self || r.doc.project.as_ref().and_then(|p| self.projects.get(p)).is_some_and(|d| d.archived);
+            if eff != r.doc.archived {
+                self.runs.get_mut(&id).expect("exists").doc.archived = eff;
+            }
+        }
+    }
+
     fn project_info(&self, id: &str) -> dash_proto::api::ProjectInfo {
         let rows: Vec<projects::RunRow> = self
             .runs
@@ -902,6 +1009,7 @@ impl Core {
                 last_seen_us: r.last_seen_us,
                 root: projects::attr_str(&r.doc.attrs, attrs::PROJECT_ROOT),
                 name: projects::attr_str(&r.doc.attrs, attrs::PROJECT_NAME),
+                archived: r.doc.archived,
             })
             .collect();
         projects::info(id, self.projects.get(id), &rows)
@@ -1007,7 +1115,7 @@ pub(super) async fn run(mut core: Core, mut rx: mpsc::Receiver<Msg>, bus: Bus, t
             }
         }
         core.flush(&mut tx);
-        let Tx { ops, changes, replies, done, .. } = tx;
+        let Tx { ops, changes, replies, done, purged, .. } = tx;
         if ops.is_empty() && changes.is_empty() {
             for (reply, r) in replies {
                 let _ = reply.send(r);
@@ -1019,6 +1127,9 @@ pub(super) async fn run(mut core: Core, mut rx: mpsc::Receiver<Msg>, bus: Bus, t
         }
         match core.store.commit(ops).await {
             Ok(version) => {
+                for id in purged {
+                    let _ = core.purge.send(id);
+                }
                 let _ = bus.send(Arc::new(Commit { version, changes }));
                 for (reply, r) in replies {
                     let _ = reply.send(r);

@@ -39,7 +39,8 @@ pub enum Change {
     SeriesAdded(SeriesInfo),
     /// New raw points of one series.
     Points(SeriesData),
-    Event(EventView),
+    /// A new event, with what cross-run event watchers filter on.
+    Event { view: EventView, project: Option<String>, archived: bool, ancestors: Vec<RunRef> },
     Alert(dash_proto::api::AlertView),
     Resource(ResourceView),
     Lease(LeaseView),
@@ -118,6 +119,27 @@ impl Default for EngineConfig {
     }
 }
 
+/// Rows of one purge statement.
+pub const PURGE_BATCH: u32 = 2000;
+/// Pause between purge statements, to go easy on the disk.
+pub const PURGE_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Deletes deleted runs' series, points, buckets and events in small batches.
+async fn purge_task(store: Arc<dyn Store>, mut rx: mpsc::UnboundedReceiver<RunId>) {
+    while let Some(id) = rx.recv().await {
+        loop {
+            match store.purge_run(id, PURGE_BATCH).await {
+                Ok(0) => break,
+                Ok(_) => tokio::time::sleep(PURGE_PAUSE).await,
+                Err(e) => {
+                    tracing::warn!("purging deleted run {id}: {e:#}");
+                    break;
+                }
+            }
+        }
+    }
+}
+
 pub struct Engine {
     store: Arc<dyn Store>,
     tx: mpsc::Sender<Msg>,
@@ -144,7 +166,13 @@ impl Engine {
         };
         let (tx, rx) = mpsc::channel(QUEUE);
         let (bus, _) = broadcast::channel(BUS);
-        let core = core::Core::new(store.clone(), clock.clone(), cfg.clone(), loaded, tx.downgrade());
+        let (purge, purge_rx) = mpsc::unbounded_channel();
+        // Leftovers of runs deleted before a restart.
+        for id in store.orphan_run_ids().await.unwrap_or_default() {
+            let _ = purge.send(id);
+        }
+        tokio::spawn(purge_task(store.clone(), purge_rx));
+        let core = core::Core::new(store.clone(), clock.clone(), cfg.clone(), loaded, tx.downgrade(), purge);
         tokio::spawn(core::run(core, rx, bus.clone(), cfg.tick));
         let rules = RwLock::new(cfg.rule_views(&cfg.rules));
         let engine = Arc::new(Engine { store, tx, bus, clock, info, cfg, rules });

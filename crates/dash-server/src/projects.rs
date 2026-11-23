@@ -2,7 +2,8 @@
 //! the user. Pure; used by both the query (rows read from the store) and
 //! the engine (live updates from memory), so both agree.
 
-use dash_proto::api::{ProjectInfo, ProjectPriority, ProjectSettings, RunStatus, attrs};
+use crate::docs::ProjectDoc;
+use dash_proto::api::{ProjectInfo, ProjectPriority, RunStatus, attrs};
 use dash_proto::{Attrs, Source};
 use jiff::Timestamp;
 use std::cmp::Reverse;
@@ -38,20 +39,22 @@ pub struct RunRow {
     pub last_seen_us: i64,
     pub root: Option<String>,
     pub name: Option<String>,
+    /// Archived itself or by its project: not active, doesn't need you.
+    pub archived: bool,
 }
 
 /// Aggregate one project's runs.
-pub fn info<'a>(id: &str, settings: Option<&ProjectSettings>, runs: impl IntoIterator<Item = &'a RunRow>) -> ProjectInfo {
+pub fn info<'a>(id: &str, settings: Option<&ProjectDoc>, runs: impl IntoIterator<Item = &'a RunRow>) -> ProjectInfo {
     let (mut n, mut active, mut needs) = (0u32, 0u32, 0u32);
     let mut last: Option<i64> = None;
     let mut roots = BTreeSet::new();
     let mut named: Option<(i64, String)> = None;
     for r in runs {
         n += 1;
-        if !crate::docs::is_final(r.status) {
+        if !r.archived && !crate::docs::is_final(r.status) {
             active += 1;
         }
-        if needs_you(&r.source, r.status) {
+        if !r.archived && needs_you(&r.source, r.status) {
             needs += 1;
         }
         last = Some(last.map_or(r.last_seen_us, |l| l.max(r.last_seen_us)));
@@ -79,6 +82,7 @@ pub fn info<'a>(id: &str, settings: Option<&ProjectSettings>, runs: impl IntoIte
         active,
         needs_you: needs,
         last_seen: last.map(crate::clock::from_us),
+        archived: settings.is_some_and(|s| s.archived),
     }
 }
 
@@ -88,18 +92,20 @@ pub fn sort(projects: &mut [ProjectInfo]) {
     projects.sort_by_key(|p| (p.priority, Reverse(p.needs_you), Reverse(p.last_seen.unwrap_or(Timestamp::MIN)), p.id.clone()));
 }
 
-/// All projects that have runs, in display order.
-pub fn list(rows: Vec<(String, RunRow)>, settings: &BTreeMap<String, ProjectSettings>) -> Vec<ProjectInfo> {
+/// All projects that have runs, in display order; archived ones only with
+/// `include_archived`.
+pub fn list(rows: Vec<(String, RunRow)>, settings: &BTreeMap<String, ProjectDoc>, include_archived: bool) -> Vec<ProjectInfo> {
     let mut by: BTreeMap<String, Vec<RunRow>> = BTreeMap::new();
     for (p, r) in rows {
         by.entry(p).or_default().push(r);
     }
-    let mut out: Vec<ProjectInfo> = by.iter().map(|(id, runs)| info(id, settings.get(id), runs)).collect();
+    let mut out: Vec<ProjectInfo> =
+        by.iter().map(|(id, runs)| info(id, settings.get(id), runs)).filter(|p| include_archived || !p.archived).collect();
     sort(&mut out);
     out
 }
 
-pub fn is_hidden(settings: &BTreeMap<String, ProjectSettings>, project: Option<&str>) -> bool {
+pub fn is_hidden(settings: &BTreeMap<String, ProjectDoc>, project: Option<&str>) -> bool {
     project.and_then(|p| settings.get(p)).is_some_and(|s| s.priority == ProjectPriority::Hidden)
 }
 
@@ -114,6 +120,7 @@ mod tests {
             last_seen_us: t,
             root: root.map(str::to_owned),
             name: name.map(str::to_owned),
+            archived: false,
         }
     }
 
@@ -130,17 +137,22 @@ mod tests {
         assert_eq!(p.name, "dash", "the most recent project_name");
         assert_eq!(p.roots, ["/home/a", "c:/a"]);
         assert_eq!(p.last_seen, Some(crate::clock::from_us(4)));
-        let s = ProjectSettings { id: p.id.clone(), priority: ProjectPriority::High, label: Some("Dash!".into()) };
+        let s = ProjectDoc { id: p.id.clone(), priority: ProjectPriority::High, label: Some("Dash!".into()), archived: false };
         let p = info("github.com/me/dash", Some(&s), &rows);
         assert_eq!((p.name.as_str(), p.priority), ("Dash!", ProjectPriority::High));
         assert_eq!(info("c:/x/proj", None, &[row("t", RunStatus::Running, 1, None, None)]).name, "proj");
+        // Archived runs count as runs, but not as active or needing you.
+        let mut archived = row("claude-code", RunStatus::NeedsInput, 5, None, None);
+        archived.archived = true;
+        let p = info("x", None, &[archived]);
+        assert_eq!((p.runs, p.active, p.needs_you), (1, 0, 0));
     }
 
     #[test]
     fn display_order() {
         let mut settings = BTreeMap::new();
-        let set = |s: &mut BTreeMap<String, ProjectSettings>, id: &str, priority| {
-            s.insert(id.to_owned(), ProjectSettings { id: id.to_owned(), priority, label: None });
+        let set = |s: &mut BTreeMap<String, ProjectDoc>, id: &str, priority| {
+            s.insert(id.to_owned(), ProjectDoc { id: id.to_owned(), priority, label: None, archived: false });
         };
         set(&mut settings, "pinned", ProjectPriority::Pinned);
         set(&mut settings, "hidden", ProjectPriority::Hidden);
@@ -155,8 +167,11 @@ mod tests {
             r("old", RunStatus::Running, 2),
             r("pinned", RunStatus::Done, 0),
         ];
-        let ids: Vec<String> = list(rows, &settings).into_iter().map(|p| p.id).collect();
+        let ids: Vec<String> = list(rows.clone(), &settings, false).into_iter().map(|p| p.id).collect();
         assert_eq!(ids, ["pinned", "busy", "recent", "old", "low", "hidden"]);
+        settings.get_mut("low").unwrap().archived = true;
+        assert_eq!(list(rows.clone(), &settings, false).len(), 5, "archived projects are left out");
+        assert_eq!(list(rows, &settings, true).len(), 6);
         assert!(is_hidden(&settings, Some("hidden")) && !is_hidden(&settings, Some("low")) && !is_hidden(&settings, None));
     }
 }

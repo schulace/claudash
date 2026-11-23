@@ -4,7 +4,7 @@
 
 use super::validate_attr_path;
 use crate::docs::status_str;
-use dash_proto::api::{AttrOp, RunFilter, RunStatus};
+use dash_proto::api::{ArchivedFilter, AttrOp, EventQuery, RunFilter, RunStatus};
 
 /// A bound SQL parameter.
 #[derive(Debug, Clone, PartialEq)]
@@ -97,6 +97,90 @@ pub fn glob_to_like(glob: &str) -> String {
     out
 }
 
+fn push_archived(sql: &mut String, col: &str, f: ArchivedFilter) {
+    match f {
+        ArchivedFilter::Exclude => sql.push_str(&format!(" AND {col} = 0")),
+        ArchivedFilter::Only => sql.push_str(&format!(" AND {col} = 1")),
+        ArchivedFilter::Include => {}
+    }
+}
+
+/// `%`, `_` and `\` escaped for a LIKE pattern with `ESCAPE '\'`.
+pub fn like_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The SQL for `Query::Events`: one run (optionally with descendants) or
+/// all runs, newest first. Columns: ts_us, level, doc, source, name.
+/// Returns whether rows need the exact source-glob check in Rust.
+pub fn events_sql(d: &dyn Dialect, q: &EventQuery) -> (String, Vec<Arg>, bool) {
+    let mut sql = String::new();
+    let mut args = Vec::new();
+    let mut recheck = false;
+    if let (Some(run), true) = (&q.run, q.descendants) {
+        sql.push_str(
+            "WITH RECURSIVE sub(id) AS (SELECT id FROM runs WHERE source = ? AND name = ? \
+             UNION SELECT r.id FROM runs r JOIN sub ON r.owner_id = sub.id) ",
+        );
+        args.push(Arg::T(run.source.to_string()));
+        args.push(Arg::T(run.run.to_string()));
+    }
+    sql.push_str(&format!(
+        "SELECT e.ts_us, e.level, {}, r.source, r.name FROM events e JOIN runs r ON r.id = e.run_id WHERE 1 = 1",
+        d.doc_out("e.doc")
+    ));
+    match (&q.run, q.descendants) {
+        (Some(_), true) => sql.push_str(" AND e.run_id IN (SELECT id FROM sub)"),
+        (Some(run), false) => {
+            sql.push_str(" AND r.source = ? AND r.name = ?");
+            args.push(Arg::T(run.source.to_string()));
+            args.push(Arg::T(run.run.to_string()));
+        }
+        (None, _) => {}
+    }
+    if let Some(p) = &q.project {
+        sql.push_str(" AND r.project = ?");
+        args.push(Arg::T(p.clone()));
+    }
+    if let Some(g) = &q.source {
+        if g.contains(['*', '?']) {
+            sql.push_str(" AND r.source LIKE ? ESCAPE '\\'");
+            args.push(Arg::T(glob_to_like(g)));
+            recheck = true;
+        } else {
+            sql.push_str(" AND r.source = ?");
+            args.push(Arg::T(g.clone()));
+        }
+    }
+    push_archived(&mut sql, "r.archived", q.archived);
+    if let Some(l) = q.min_level {
+        sql.push_str(" AND e.level >= ?");
+        args.push(Arg::I(crate::store::sqlite::event_level(l)));
+    }
+    if let Some(n) = &q.name {
+        sql.push_str(" AND e.name = ?");
+        args.push(Arg::T(n.clone()));
+    }
+    if let Some(b) = q.before {
+        sql.push_str(" AND e.ts_us < ?");
+        args.push(Arg::I(b.as_microsecond()));
+    }
+    if let Some(t) = q.text.as_ref().filter(|t| !t.is_empty()) {
+        sql.push_str(" AND LOWER(e.doc ->> 'msg') LIKE LOWER(?) ESCAPE '\\'");
+        args.push(Arg::T(format!("%{}%", like_escape(t))));
+    }
+    sql.push_str(" ORDER BY e.ts_us DESC, e.id DESC LIMIT ?");
+    args.push(Arg::I(q.limit.min(10_000) as i64));
+    (d.placeholders(&sql), args, recheck)
+}
+
 /// The SQL for `Query::Runs`. Returns the statement, its arguments, and
 /// whether rows still need the exact check in Rust (attr filters and
 /// source globs narrow in SQL but are decided by
@@ -163,6 +247,7 @@ pub fn runs_sql(d: &dyn Dialect, f: &RunFilter, default_limit: u32) -> Result<(S
         sql.push_str(" AND project = ?");
         args.push(Arg::T(p.clone()));
     }
+    push_archived(&mut sql, "archived", f.archived);
     if let Some(t) = f.last_seen_after {
         sql.push_str(" AND last_seen_us > ?");
         args.push(Arg::I(t.as_microsecond()));
@@ -232,6 +317,7 @@ mod tests {
         let (sql, args, recheck) = runs_sql(&d, &f, 500).unwrap();
         assert!(!recheck);
         assert!(sql.contains("source = ?") && sql.contains("NOT IN ('done', 'error')") && sql.ends_with("LIMIT ?"));
+        assert!(sql.contains("archived = 0"), "archived runs are left out by default");
         assert_eq!(args, vec![Arg::T("claude-code".into()), Arg::I(5)]);
 
         let f = RunFilter {

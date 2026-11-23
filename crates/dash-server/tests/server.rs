@@ -760,3 +760,189 @@ async fn hidden_projects_are_quiet() {
     assert!(tokio::time::timeout(Duration::from_millis(500), hooks.recv()).await.is_err());
     s.stop().await;
 }
+
+fn names(runs: &[dash_proto::api::RunSummary]) -> Vec<String> {
+    let mut v: Vec<String> = runs.iter().map(|r| r.run.to_string()).collect();
+    v.sort();
+    v
+}
+
+async fn events(c: &Client, q: J) -> Vec<dash_proto::api::EventView> {
+    let mut query = json!({"q": "events"});
+    query.as_object_mut().unwrap().extend(q.as_object().unwrap().clone());
+    match c.rpc(json!({"query": query})).await {
+        Reply::Events { events } => events,
+        r => panic!("{r:?}"),
+    }
+}
+
+async fn projects(c: &Client, include_archived: bool) -> Vec<dash_proto::api::ProjectInfo> {
+    match c.rpc(json!({"query": {"q": "projects", "include_archived": include_archived}})).await {
+        Reply::Projects { projects } => projects,
+        r => panic!("{r:?}"),
+    }
+}
+
+#[tokio::test]
+async fn archive_delete_and_logs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    let (p, q) = ("github.com/me/p", "github.com/me/q");
+    let mut body = String::new();
+    body += &line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "attrs": {"project": p}}));
+    body += &line(json!({"kind": "state", "run": "claude-code/s1", "level": "warn", "state": "needs_input"}));
+    body += &line(json!({"kind": "record", "run": "train-seg/a", "level": "info", "owner": "claude-code/s1", "msg": "step BOOM one"}));
+    body += &line(json!({"kind": "run", "run": "bench/q", "level": "info", "attrs": {"project": q}}));
+    body += &line(json!({"kind": "record", "run": "bench/q", "level": "error", "msg": "boom in q"}));
+    body += &line(json!({"kind": "run", "run": "bench/own", "level": "info", "owner": "bench/q", "attrs": {"project": "github.com/me/r"}}));
+    body += &line(json!({"kind": "record", "run": "t/x", "level": "info", "msg": "100%_done"}));
+    c.ingest(&body).await;
+
+    // ---- logs across runs
+    let all = events(&c, json!({"name": "log"})).await;
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].run.to_string(), "t/x", "newest first");
+    let boom = events(&c, json!({"text": "boom"})).await;
+    assert_eq!(names_of(&boom), ["bench/q", "train-seg/a"], "case-insensitive substring");
+    assert_eq!(events(&c, json!({"text": "%_"})).await.len(), 1, "% and _ are literal");
+    assert_eq!(names_of(&events(&c, json!({"text": "boom", "project": p})).await), ["train-seg/a"]);
+    assert_eq!(names_of(&events(&c, json!({"text": "boom", "source": "bench*"})).await), ["bench/q"]);
+    assert_eq!(names_of(&events(&c, json!({"name": "log", "run": "claude-code/s1", "descendants": true})).await), ["train-seg/a"]);
+    assert!(events(&c, json!({"name": "log", "run": "claude-code/s1"})).await.is_empty());
+    assert_eq!(events(&c, json!({"min_level": "error", "name": "log"})).await.len(), 1);
+    let older = events(&c, json!({"name": "log", "before": all[0].ts, "limit": 1})).await;
+    assert!(older.iter().all(|e| e.ts < all[0].ts), "`before` pages back");
+
+    let mut ws = ws_connect(&s, ("Authorization", format!("Bearer {}", s.tokens.ui))).await;
+    send(&mut ws, json!({"op": "watch", "id": 1, "query": {"q": "runs"}})).await;
+    let ServerFrame::Reply { id: 1, .. } = next_frame(&mut ws).await else { panic!() };
+    send(&mut ws, json!({"op": "watch", "id": 2, "query": {"q": "runs", "archived": "only"}})).await;
+    let ServerFrame::Reply { id: 2, response: Response::Ok(Reply::Runs { runs }) } = next_frame(&mut ws).await else { panic!() };
+    assert!(runs.is_empty());
+    send(&mut ws, json!({"op": "watch", "id": 3, "query": {"q": "events", "project": p, "text": "boom"}})).await;
+    let ServerFrame::Reply { id: 3, .. } = next_frame(&mut ws).await else { panic!() };
+    c.ingest(&(line(json!({"kind": "record", "run": "bench/q", "level": "info", "msg": "boom elsewhere"}))
+        + &line(json!({"kind": "record", "run": "train-seg/a", "level": "info", "msg": "Boom again"})))).await;
+    loop {
+        match next_frame(&mut ws).await {
+            ServerFrame::Update { id: 3, update: Update::Event(e) } => {
+                assert_eq!(e.event.msg.as_deref(), Some("Boom again"), "only matching events are pushed");
+                break;
+            }
+            ServerFrame::Update { id: 1, .. } => {}
+            f => panic!("unexpected {f:?}"),
+        }
+    }
+
+    // ---- archive a run
+    c.rpc(json!({"command": {"cmd": "archive_run", "run": "train-seg/a", "archived": true}})).await;
+    let (mut removed, mut archived) = (false, false);
+    while !(removed && archived) {
+        match next_frame(&mut ws).await {
+            ServerFrame::Update { id: 1, update: Update::RunRemoved { .. } } => removed = true,
+            ServerFrame::Update { id: 2, update: Update::Run(r) } => {
+                assert!(r.archived && r.run.to_string() == "train-seg/a");
+                archived = true;
+            }
+            ServerFrame::Update { id: 1 | 3, .. } => {}
+            f => panic!("unexpected {f:?}"),
+        }
+    }
+    assert!(!names(&c.runs(json!({})).await).contains(&"train-seg/a".to_owned()));
+    assert_eq!(names(&c.runs(json!({"archived": "only"})).await), ["train-seg/a"]);
+    assert!(events(&c, json!({"run": "train-seg/a", "name": "log"})).await.is_empty(), "archived runs' events are left out");
+    assert_eq!(events(&c, json!({"run": "train-seg/a", "name": "log", "archived": "include"})).await.len(), 2);
+    // A state on an open run doesn't unarchive; reopening does.
+    c.ingest(&line(json!({"kind": "state", "run": "train-seg/a", "level": "info", "state": "running"}))).await;
+    assert_eq!(c.runs(json!({"archived": "only"})).await.len(), 1);
+    c.ingest(&line(json!({"kind": "state", "run": "train-seg/a", "level": "info", "state": "done"}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "train-seg/a", "level": "info", "state": "running"}))).await;
+    assert!(c.runs(json!({"archived": "only"})).await.is_empty(), "reopening unarchives");
+    let ev = events(&c, json!({"run": "train-seg/a", "name": "archived"})).await;
+    assert_eq!(ev[0].event.attrs["by"], "reopened");
+    assert_eq!(ev[1].event.attrs["by"], "user");
+
+    // ---- archive a project
+    c.rpc(json!({"command": {"cmd": "archive_project", "id": p, "archived": true}})).await;
+    assert!(!projects(&c, false).await.iter().any(|x| x.id == p));
+    let pi = projects(&c, true).await.into_iter().find(|x| x.id == p).unwrap();
+    assert!(pi.archived);
+    assert_eq!((pi.runs, pi.active, pi.needs_you), (2, 0, 0), "archived runs don't need you");
+    assert_eq!(names(&c.runs(json!({"archived": "only"})).await), ["claude-code/s1", "train-seg/a"]);
+    // PutProject keeps `archived`.
+    c.rpc(json!({"command": {"cmd": "put_project", "id": p, "priority": "high"}})).await;
+    assert!(projects(&c, true).await.iter().any(|x| x.id == p && x.archived));
+    // A new run in the archived project brings it back.
+    c.ingest(&line(json!({"kind": "run", "run": "bench/new", "level": "info", "attrs": {"project": p}}))).await;
+    let pi = projects(&c, false).await.into_iter().find(|x| x.id == p).unwrap();
+    assert!(!pi.archived && pi.needs_you == 1 && pi.priority == dash_proto::api::ProjectPriority::High);
+    let ev = events(&c, json!({"run": "bench/new", "name": "archived"})).await;
+    assert_eq!(ev[0].event.attrs["by"], "new_run");
+
+    // ---- delete a project
+    c.rpc(json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": "bench/q"}})).await;
+    send(&mut ws, json!({"op": "watch", "id": 4, "query": {"q": "projects"}})).await;
+    while !matches!(next_frame(&mut ws).await, ServerFrame::Reply { id: 4, .. }) {}
+    let Reply::Deleted { runs } = c.rpc(json!({"command": {"cmd": "delete_project", "id": q}})).await else { panic!() };
+    assert_eq!(runs, 1);
+    let left = c.runs(json!({"archived": "include"})).await;
+    assert!(!names(&left).contains(&"bench/q".to_owned()));
+    let own = left.iter().find(|r| r.run.to_string() == "bench/own").unwrap();
+    assert!(own.owner.is_none(), "runs in other projects lose the owner link");
+    assert_eq!(own.project.as_deref(), Some("github.com/me/r"));
+    assert!(events(&c, json!({"text": "boom in q", "archived": "include"})).await.is_empty());
+    let Reply::Resources { resources } = c.rpc(json!({"query": {"q": "resources"}})).await else { panic!() };
+    assert!(resources[0].holders.is_empty(), "its leases are released");
+    loop {
+        match next_frame(&mut ws).await {
+            ServerFrame::Update { id: 4, update: Update::Project(x) } if x.id == q => {
+                assert_eq!(x.runs, 0);
+                break;
+            }
+            ServerFrame::Update { .. } => {}
+            f => panic!("unexpected {f:?}"),
+        }
+    }
+    assert!(!projects(&c, true).await.iter().any(|x| x.id == q));
+    let (st, _) = c.rpc_raw(json!({"query": {"q": "events", "run": "bench/q"}})).await;
+    assert_eq!(st, 404);
+    s.stop().await;
+}
+
+fn names_of(events: &[dash_proto::api::EventView]) -> Vec<String> {
+    let mut v: Vec<String> = events.iter().map(|e| e.run.to_string()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+#[tokio::test]
+async fn heartbeat_stats_are_series_but_not_activity() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = dash_proto::Duration::from_secs(0);
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    c.ingest(&(line(json!({"kind": "state", "run": "train-seg/a", "level": "info", "state": "running"}))
+        + &line(json!({"kind": "metric", "run": "train-seg/a", "level": "info", "values": {"loss": 1}}))))
+    .await;
+    for i in 0..31 {
+        clock.advance(Duration::from_secs(10));
+        c.ingest(&line(json!({"kind": "heartbeat", "run": "train-seg/a", "level": "trace", "alive": true,
+            "stats": {"proc.rss_bytes": 1000 + i, "proc.cpu_cores": 0.5}})))
+        .await;
+    }
+    let r = c.runs(json!({})).await.remove(0);
+    assert_eq!(r.status, RunStatus::Silent, "stats alone don't count as activity");
+    assert_eq!(r.n, 1, "stats don't advance n");
+    assert_eq!(r.latest[&"proc.rss_bytes".parse().unwrap()].as_f64(), 1030.0);
+    let Reply::Series { series } = c.rpc(json!({"query": {"q": "series", "run": "train-seg/a", "names": ["proc.rss_bytes"]}})).await else {
+        panic!()
+    };
+    let SeriesData::Raw { n, step, value, .. } = &series[0] else { panic!() };
+    assert_eq!(value.len(), 31);
+    assert!(n.iter().all(|n| *n == 1) && step.iter().all(Option::is_none));
+    s.stop().await;
+}

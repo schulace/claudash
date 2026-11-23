@@ -14,7 +14,7 @@ use crate::glob::Glob;
 use crate::locks::lease_view;
 use anyhow::{Context, anyhow};
 use dash_proto::api::{
-    AlertView, EventQuery, EventView, LeaseView, ResourceView, RunDetail, RunFilter, RunSummary, SeriesData, SeriesInfo,
+    AlertView, EventQuery, EventView, LeaseView, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData, SeriesInfo,
     SeriesQuery,
 };
 use dash_proto::ingest::{Event, Level};
@@ -209,10 +209,10 @@ impl SqliteStore {
         match op {
             Op::UpsertRun { id, run, owner_id, first_seen_us, last_seen_us, doc } => {
                 sqlx::query(
-                    "INSERT INTO runs (id, source, name, owner_id, status, first_seen_us, last_seen_us, project, doc) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, jsonb(?)) ON CONFLICT (id) DO UPDATE SET owner_id = excluded.owner_id, \
+                    "INSERT INTO runs (id, source, name, owner_id, status, first_seen_us, last_seen_us, project, archived, doc) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, jsonb(?)) ON CONFLICT (id) DO UPDATE SET owner_id = excluded.owner_id, \
                      status = excluded.status, first_seen_us = excluded.first_seen_us, last_seen_us = excluded.last_seen_us, \
-                     project = excluded.project, doc = excluded.doc",
+                     project = excluded.project, archived = excluded.archived, doc = excluded.doc",
                 )
                 .bind(id as i64)
                 .bind(run.source.as_str())
@@ -222,6 +222,7 @@ impl SqliteStore {
                 .bind(first_seen_us)
                 .bind(last_seen_us)
                 .bind(doc.project.as_deref())
+                .bind(doc.archived as i64)
                 .bind(to_json(&doc))
                 .execute(&mut *c)
                 .await?;
@@ -229,10 +230,6 @@ impl SqliteStore {
             Op::DeleteRun { id } => {
                 let id = id as i64;
                 for sql in [
-                    "DELETE FROM points WHERE series_id IN (SELECT id FROM series WHERE run_id = ?)",
-                    "DELETE FROM buckets WHERE series_id IN (SELECT id FROM series WHERE run_id = ?)",
-                    "DELETE FROM series WHERE run_id = ?",
-                    "DELETE FROM events WHERE run_id = ?",
                     "DELETE FROM alerts WHERE run_id = ?",
                     "UPDATE runs SET owner_id = NULL WHERE owner_id = ?",
                     "DELETE FROM runs WHERE id = ?",
@@ -377,6 +374,9 @@ impl SqliteStore {
                     .await?;
             }
             Op::PutMeta { key, doc } => put_meta(c, &key, &doc).await?,
+            Op::DeleteProject(id) => {
+                sqlx::query("DELETE FROM projects WHERE id = ?").bind(id).execute(&mut *c).await?;
+            }
             Op::PutProject(p) => {
                 sqlx::query("INSERT INTO projects (id, doc) VALUES (?, jsonb(?)) ON CONFLICT (id) DO UPDATE SET doc = excluded.doc")
                     .bind(p.id.as_str())
@@ -705,28 +705,21 @@ impl Store for SqliteStore {
         let mut c = self.read.acquire().await?;
         let mut tx = c.begin().await?;
         let v = read_version(&mut tx).await?;
-        let run_id = Self::run_id(&mut tx, &q.run).await?.ok_or_else(|| anyhow!(NotFound(format!("no run {}", q.run))))?;
-        let mut sql = String::from("SELECT ts_us, level, json(doc) FROM events WHERE run_id = ?");
-        let mut args = vec![Arg::I(run_id)];
-        if let Some(l) = q.min_level {
-            sql.push_str(" AND level >= ?");
-            args.push(Arg::I(level_int(l)));
+        if let Some(run) = &q.run {
+            Self::run_id(&mut tx, run).await?.ok_or_else(|| anyhow!(NotFound(format!("no run {run}"))))?;
         }
-        if let Some(n) = &q.name {
-            sql.push_str(" AND name = ?");
-            args.push(Arg::T(n.clone()));
-        }
-        if let Some(b) = q.before {
-            sql.push_str(" AND ts_us < ?");
-            args.push(Arg::I(b.as_microsecond()));
-        }
-        sql.push_str(" ORDER BY ts_us DESC, id DESC LIMIT ?");
-        args.push(Arg::I(q.limit.min(10_000) as i64));
+        let (sql, args, recheck) = super::dialect::events_sql(&self.dialect, q);
         let rows = bind_args(sqlx::query(&sql), &args).fetch_all(&mut *tx).await?;
+        let glob = q.source.as_ref().map(|g| Glob::new(g.clone()));
         let mut out = Vec::new();
         for r in rows {
+            let source: String = r.try_get(3)?;
+            if recheck && glob.as_ref().is_some_and(|g| !g.matches(&source)) {
+                continue;
+            }
+            let run = RunRef::new(Source::new(source)?, r.try_get::<String, _>(4)?.parse()?);
             let event: Event = parse_doc(&r.try_get::<String, _>(2)?)?;
-            out.push(EventView { run: q.run.clone(), ts: from_us(r.try_get(0)?), level: level_from_int(r.try_get(1)?), event });
+            out.push(EventView { run, ts: from_us(r.try_get(0)?), level: level_from_int(r.try_get(1)?), event });
         }
         Ok((v, out))
     }
@@ -842,12 +835,12 @@ impl Store for SqliteStore {
 
     async fn projects(
         &self,
-    ) -> StoreResult<Versioned<(Vec<(String, crate::projects::RunRow)>, Vec<dash_proto::api::ProjectSettings>)>> {
+    ) -> StoreResult<Versioned<(Vec<(String, crate::projects::RunRow)>, Vec<crate::docs::ProjectDoc>)>> {
         let mut c = self.read.acquire().await?;
         let mut tx = c.begin().await?;
         let v = read_version(&mut tx).await?;
         let sql = format!(
-            "SELECT project, source, status, last_seen_us, {}, {} FROM runs WHERE project IS NOT NULL",
+            "SELECT project, source, status, last_seen_us, {}, {}, archived FROM runs WHERE project IS NOT NULL",
             self.dialect.attr_text(&[dash_proto::api::attrs::PROJECT_ROOT.to_owned()]),
             self.dialect.attr_text(&[dash_proto::api::attrs::PROJECT_NAME.to_owned()]),
         );
@@ -865,12 +858,42 @@ impl Store for SqliteStore {
                     last_seen_us: r.try_get(3)?,
                     root: text(4),
                     name: text(5),
+                    archived: r.try_get::<i64, _>(6)? != 0,
                 },
             ));
         }
         let settings: Vec<(String,)> = sqlx::query_as("SELECT json(doc) FROM projects").fetch_all(&mut *tx).await?;
         let settings = settings.iter().map(|(s,)| parse_doc(s)).collect::<anyhow::Result<_>>()?;
         Ok((v, (rows, settings)))
+    }
+
+    async fn purge_run(&self, run_id: RunId, batch: u32) -> StoreResult<u64> {
+        let (id, batch) = (run_id as i64, batch.max(1) as i64);
+        let mut deleted = 0;
+        for sql in [
+            "DELETE FROM points WHERE (series_id, ts_us, n) IN (SELECT series_id, ts_us, n FROM points \
+             WHERE series_id IN (SELECT id FROM series WHERE run_id = ?) LIMIT ?)",
+            "DELETE FROM buckets WHERE (series_id, width_s, start_us) IN (SELECT series_id, width_s, start_us FROM buckets \
+             WHERE series_id IN (SELECT id FROM series WHERE run_id = ?) LIMIT ?)",
+            "DELETE FROM events WHERE id IN (SELECT id FROM events WHERE run_id = ? LIMIT ?)",
+        ] {
+            deleted += sqlx::query(sql).bind(id).bind(batch).execute(&self.write).await?.rows_affected();
+        }
+        if deleted == 0 {
+            // Points and buckets are gone: now the series rows.
+            deleted += sqlx::query("DELETE FROM series WHERE run_id = ?").bind(id).execute(&self.write).await?.rows_affected();
+        }
+        Ok(deleted)
+    }
+
+    async fn orphan_run_ids(&self) -> StoreResult<Vec<RunId>> {
+        let rows: Vec<(i64,)> = sqlx::query_as(
+            "SELECT DISTINCT run_id FROM series WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = series.run_id) \
+             UNION SELECT DISTINCT run_id FROM events WHERE NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = events.run_id)",
+        )
+        .fetch_all(&self.read)
+        .await?;
+        Ok(rows.into_iter().map(|(i,)| i as u64).collect())
     }
 
     async fn create_attr_index(&self, path: &[String]) -> StoreResult<()> {
@@ -996,6 +1019,8 @@ mod tests {
             implicit: false,
             other_owners: vec![],
             project: None,
+            archived_self: false,
+            archived: false,
         }
     }
 
@@ -1133,6 +1158,69 @@ mod tests {
         let (_, raw) = s.series(&q(1500)).await.unwrap();
         let SeriesData::Raw { value, .. } = &raw[0] else { panic!() };
         assert_eq!(value.len(), 50);
+    }
+
+    #[tokio::test]
+    async fn cross_run_events_are_fast_and_purge_is_batched() {
+        let (_dir, s) = store().await;
+        let mut ops = Vec::new();
+        for i in 0..20u64 {
+            let mut op = run_op(i + 1, &format!("src{}/r{i}", i % 4), None, serde_json::json!({}), i as i64);
+            if let Op::UpsertRun { doc, .. } = &mut op {
+                doc.project = Some(format!("proj{}", i % 2));
+            }
+            ops.push(op);
+        }
+        for e in 0..10_000u64 {
+            let msg = if e % 1000 == 0 { format!("line {e} NEEDLE here") } else { format!("line {e} hay") };
+            ops.push(Op::InsertEvent {
+                id: e + 1,
+                run_id: e % 20 + 1,
+                ts_us: e as i64 * 1000,
+                level: 2,
+                name: Some("log".into()),
+                doc: serde_json::json!({"name": "log", "msg": msg}),
+            });
+        }
+        s.commit(ops).await.unwrap();
+        let q = |v: serde_json::Value| serde_json::from_value::<EventQuery>(v).unwrap();
+        let t = std::time::Instant::now();
+        let (_, tail) = s.events(&q(serde_json::json!({}))).await.unwrap();
+        let (_, hits) = s.events(&q(serde_json::json!({"text": "needle", "project": "proj0"}))).await.unwrap();
+        let (_, src) = s.events(&q(serde_json::json!({"source": "src1*", "limit": 50}))).await.unwrap();
+        let (_, one) = s.events(&q(serde_json::json!({"run": "src3/r3", "limit": 5}))).await.unwrap();
+        let elapsed = t.elapsed();
+        assert_eq!(tail.len(), 200);
+        assert_eq!(tail[0].event.msg.as_deref(), Some("line 9999 hay"), "newest first");
+        assert_eq!(hits.len(), 10, "every 1000th event, all on even runs (proj0)");
+        assert!(src.iter().all(|e| e.run.source.as_str() == "src1") && src.len() == 50);
+        assert!(one.iter().all(|e| e.run.to_string() == "src3/r3") && one.len() == 5);
+        assert!(elapsed < std::time::Duration::from_secs(2), "four queries over 10k events took {elapsed:?}");
+
+        // Delete run 1: its row goes now, the rest in batches.
+        let p = PointRow { series_id: 1, ts_us: 0, n: 0, step: None, value: Value::Num(1.0) };
+        s.commit(vec![
+            Op::UpsertSeries {
+                id: 1,
+                run_id: 1,
+                name: MetricName::new("x").unwrap(),
+                doc: SeriesDoc { count: 1, first: from_us(0), last: from_us(0), last_value: Value::Num(1.0) },
+            },
+            Op::Points(vec![p.clone()]),
+            Op::Buckets(vec![BucketDelta::new(1, 10, &p)]),
+            Op::DeleteRun { id: 1 },
+        ])
+        .await
+        .unwrap();
+        assert_eq!(s.orphan_run_ids().await.unwrap(), vec![1]);
+        let mut passes = 0;
+        while s.purge_run(1, 100).await.unwrap() > 0 {
+            passes += 1;
+        }
+        assert!(passes >= 5, "500 events in batches of 100, then the series row ({passes} passes)");
+        assert!(s.orphan_run_ids().await.unwrap().is_empty());
+        let (_, rest) = s.events(&q(serde_json::json!({"limit": 10000}))).await.unwrap();
+        assert_eq!(rest.len(), 9500);
     }
 
     #[tokio::test]

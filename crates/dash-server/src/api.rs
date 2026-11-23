@@ -10,8 +10,8 @@ use crate::glob::Glob;
 use crate::store::attr_matches;
 use crate::store::sqlite::{BadRequest, NotFound};
 use dash_proto::api::{
-    ApiError, Command, ErrorCode, LeaseState, MuteView, Query, Reply, Request, Response, RunFilter, RunId, RunSummary, SeriesData,
-    Update,
+    ApiError, ArchivedFilter, Command, ErrorCode, EventQuery, EventView, LeaseState, MuteView, Query, Reply, Request, Response,
+    RunFilter, RunId, RunSummary, SeriesData, Update,
 };
 use dash_proto::rules::{IngestRules, ViewScope};
 use dash_proto::RunRef;
@@ -92,9 +92,9 @@ pub async fn run(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
         }),
         Query::Views { scope } => store.views(scope.as_ref()).await.map(|(v, views)| (v, Reply::Views { views })),
         Query::Server => store.version().await.map(|v| (v, Reply::Server(engine.info().clone()))),
-        Query::Projects => store.projects().await.map(|(v, (rows, settings))| {
+        Query::Projects { include_archived } => store.projects().await.map(|(v, (rows, settings))| {
             let settings = settings.into_iter().map(|s| (s.id.clone(), s)).collect();
-            (v, Reply::Projects { projects: crate::projects::list(rows, &settings) })
+            (v, Reply::Projects { projects: crate::projects::list(rows, &settings, *include_archived) })
         }),
         Query::AlertRules => store.version().await.map(|v| (v, Reply::AlertRules { rules: engine.alert_rules() })),
         Query::Mutes => store.mutes().await.map(|(v, mutes)| {
@@ -122,7 +122,37 @@ pub fn run_matches(f: &RunFilter, s: &RunSummary, ancestors: &[RunRef]) -> bool 
         && f.started_before.is_none_or(|t| s.first_seen < t)
         && f.last_seen_after.is_none_or(|t| s.last_seen > t)
         && f.project.as_ref().is_none_or(|p| s.project.as_ref() == Some(p))
+        && archived_matches(f.archived, s.archived)
         && f.attrs.iter().all(|a| attr_matches(&s.attrs, a))
+}
+
+pub fn archived_matches(f: ArchivedFilter, archived: bool) -> bool {
+    match f {
+        ArchivedFilter::Exclude => !archived,
+        ArchivedFilter::Include => true,
+        ArchivedFilter::Only => archived,
+    }
+}
+
+/// Does a new event match an events query? The same meaning as
+/// `store::dialect::events_sql` (minus `limit`; `text` lowercases ASCII
+/// only, as SQL `LOWER` does).
+pub fn event_matches(q: &EventQuery, e: &EventView, project: Option<&str>, archived: bool, ancestors: &[RunRef]) -> bool {
+    let run_ok = match &q.run {
+        None => true,
+        Some(r) => &e.run == r || (q.descendants && ancestors.contains(r)),
+    };
+    let text_ok = q.text.as_ref().filter(|t| !t.is_empty()).is_none_or(|t| {
+        e.event.msg.as_ref().is_some_and(|m| m.to_ascii_lowercase().contains(&t.to_ascii_lowercase()))
+    });
+    run_ok
+        && text_ok
+        && q.project.as_deref().is_none_or(|p| project == Some(p))
+        && q.source.as_ref().is_none_or(|g| Glob::new(g.clone()).matches(e.run.source.as_str()))
+        && archived_matches(q.archived, archived)
+        && q.min_level.is_none_or(|l| e.level >= l)
+        && q.name.as_ref().is_none_or(|n| e.event.name.as_ref() == Some(n))
+        && q.before.is_none_or(|b| e.ts < b)
 }
 
 /// A live query: the updates after its first reply.
@@ -204,13 +234,10 @@ impl Watch {
                         out.push(Update::Points(d));
                     }
                 }
-                (Query::Events(q), Change::Event(e))
-                    if e.run == q.run
-                        && q.min_level.is_none_or(|l| e.level >= l)
-                        && q.name.as_ref().is_none_or(|n| e.event.name.as_ref() == Some(n))
-                        && q.before.is_none_or(|b| e.ts < b) =>
+                (Query::Events(q), Change::Event { view, project, archived, ancestors })
+                    if event_matches(q, view, project.as_deref(), *archived, ancestors) =>
                 {
-                    out.push(Update::Event(e.clone()))
+                    out.push(Update::Event(view.clone()))
                 }
                 (Query::Alerts { .. }, Change::Alert(a)) => out.push(Update::Alert(a.clone())),
                 (Query::Resources, Change::Resource(r)) => out.push(Update::Resource(r.clone())),
@@ -221,7 +248,7 @@ impl Watch {
                     out.push(Update::ViewRemoved { scope: s.clone() })
                 }
                 (Query::Mutes, Change::Mute(m)) => out.push(Update::Mute(m.clone())),
-                (Query::Projects, Change::Project(p)) => out.push(Update::Project(p.clone())),
+                (Query::Projects { .. }, Change::Project(p)) => out.push(Update::Project(p.clone())),
                 (Query::Mutes, Change::Unmuted(t)) => out.push(Update::Unmuted { target: t.clone() }),
                 _ => {}
             }
@@ -356,6 +383,7 @@ mod tests {
             attrs: Default::default(),
             latest: Default::default(),
             project: None,
+            archived: false,
         }
     }
 
