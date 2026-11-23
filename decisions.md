@@ -107,3 +107,9 @@ After the first build (2026-11-23):
   They're stored as series but aren't activity, so silent detection still
   works. The relay samples the process tree with `sysinfo`, plus NVML for
   the GPU when present.
+- **2026-11-23: MCP server for agents**, as Streamable HTTP at `/mcp` on
+  the dash server (the user's choice over local stdio). Read access plus
+  safe actions (ack and mute alerts, archive runs) with a new agent token.
+  "This project" is matched from the agent's `cwd` against known checkout
+  roots. Progress/ETA is ported to Rust with golden cases generated from the
+  TS implementation.

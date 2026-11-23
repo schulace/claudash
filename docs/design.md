@@ -724,6 +724,50 @@ usable for streaming ingest) and receives commands for runs it sends for
 
 ---
 
+## 14a. MCP server (for agents)
+
+Agents ask dash directly ("pull up the dashboard for this project", "what
+needs input?", "how far along is training?") through MCP. **One tool call
+answers one question**: tools return a short readable answer plus
+structured content, not raw data.
+
+- **Transport:** MCP Streamable HTTP at `/mcp` on the dash server. To add
+  it: `claude mcp add --transport http dash http://<host>:7700/mcp --header
+  "Authorization: Bearer <agent token>"`.
+- **Code:** the `dash-mcp` crate. Its `router()` is mounted by dash-server.
+  Tools go through the same `Request` dispatcher as `/rpc` (behind a small
+  `ApiHandle` trait), so there is no second data path.
+- **Auth:** a new **agent token** (generated into `tokens.toml` as
+  `[[agent]]`). It allows every `Query`, plus the commands `AckAlert`,
+  `Mute`, `Unmute` and `ArchiveRun`. Nothing else: no deletes, locks,
+  priorities, rules or ingest.
+- **"This project":** tools take the agent's `cwd`. The server matches it
+  against the checkout roots it has seen (`ProjectInfo.roots`, longest
+  prefix, paths normalized with `project::id_from_path`). An explicit
+  `project` (id or name) also works. Tool descriptions tell agents to
+  always pass `cwd`.
+- **Progress and ETA** are computed in Rust in dash-mcp: a port of
+  `web/src/lib/progress.ts`, including the view rules and suggested
+  defaults. Both are checked against shared golden cases
+  (`tools/progress-fixtures.ts` writes `crates/dash-mcp/tests/progress_cases.json`
+  from the TS implementation), so the dashboard and agents agree.
+- **Links** use `public_url` from config, else the request's `Host`.
+
+| Tool | Answers |
+|---|---|
+| `dashboard_url {cwd?, project?, run?, page?}` | a link to the project overview, a run, logs, resources or alerts |
+| `needs_attention {cwd?, project?}` | what's waiting on the user, in priority order: why, for how long, a link |
+| `project_status {cwd?, project?}` | counts, then one line per active run: status, progress, ETA |
+| `progress {cwd?, project?, run?}` | progress bars with ETA across active runs ("how far along is training") |
+| `run_status {run? or search?, cwd?, project?}` | a run (fuzzy match on title or ref): status, owners, progress, key metrics with trend, resources, leases, recent warnings, a link |
+| `recent_logs {run?, cwd?, project?, min_level?, text?, limit?}` | the last N log lines |
+| `metric_history {run, names, window?}` | first/last/min/max/trend, optionally ≤ 50 downsampled points |
+| `locks {}` | resources, holders, queues |
+| `alerts {open_only?}` | firing and pending alerts |
+| `ack_alert {alert}`, `mute {target, for}`, `archive_run {run, archived}` | the safe actions |
+
+---
+
 ## 15. Open questions
 
 1. Check `$CLAUDE_ENV_FILE` from a `SessionStart` hook: does it reach every
