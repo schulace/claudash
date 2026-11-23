@@ -1,0 +1,55 @@
+import type { RunStatus } from "../gen/RunStatus";
+import type { RunSummary } from "../gen/RunSummary";
+import { parseTs } from "./time";
+
+export const ALL_STATUSES: readonly RunStatus[] = ["running", "needs_input", "idle", "error", "silent", "lost", "done"];
+
+export const STATUS_LABEL: { [S in RunStatus]: string } = {
+  running: "running",
+  needs_input: "needs input",
+  idle: "idle",
+  error: "error",
+  done: "done",
+  silent: "silent",
+  lost: "lost",
+};
+
+/**
+ * Status → Catppuccin accent. needs_input and idle stand out (filled),
+ * error is red, lost/silent are peach/yellow, done is muted.
+ */
+export const STATUS_COLOR: { [S in RunStatus]: string } = {
+  running: "blue",
+  needs_input: "mauve",
+  idle: "sky",
+  error: "red",
+  done: "overlay1",
+  silent: "yellow",
+  lost: "peach",
+};
+
+/** Filled badges for states that want a person; tinted for the rest. */
+export const STATUS_FILLED: { [S in RunStatus]: boolean } = {
+  running: false,
+  needs_input: true,
+  idle: true,
+  error: true,
+  done: false,
+  silent: true,
+  lost: true,
+};
+
+export const isFinal = (s: RunStatus) => s === "done" || s === "error";
+
+/** States that belong in the "Needs you" strip. */
+export const NEEDS_YOU: readonly RunStatus[] = ["needs_input", "idle", "error", "silent", "lost"];
+/** Errors and lost runs older than this drop out of "Needs you". */
+export const NEEDS_YOU_MAX_AGE_MS = 24 * 3_600_000;
+
+/** Runs that need a person, oldest first. */
+export function needsYou(runs: readonly RunSummary[], now = Date.now()): RunSummary[] {
+  return runs
+    .filter((r) => NEEDS_YOU.includes(r.status))
+    .filter((r) => !(r.status === "error" || r.status === "lost") || now - parseTs(r.status_since) < NEEDS_YOU_MAX_AGE_MS)
+    .sort((a, b) => parseTs(a.status_since) - parseTs(b.status_since));
+}

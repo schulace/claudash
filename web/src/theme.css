@@ -1,0 +1,170 @@
+/* Catppuccin Latte (light) and Frappé (dark), values copied from @catppuccin/palette
+   (src/theme.test.ts checks they match). Channels are "r g b" so Tailwind can add alpha. */
+@import "tailwindcss";
+
+:root {
+  --ctp-rosewater: 220 138 120;
+  --ctp-flamingo: 221 120 120;
+  --ctp-pink: 234 118 203;
+  --ctp-mauve: 136 57 239;
+  --ctp-red: 210 15 57;
+  --ctp-maroon: 230 69 83;
+  --ctp-peach: 254 100 11;
+  --ctp-yellow: 223 142 29;
+  --ctp-green: 64 160 43;
+  --ctp-teal: 23 146 153;
+  --ctp-sky: 4 165 229;
+  --ctp-sapphire: 32 159 181;
+  --ctp-blue: 30 102 245;
+  --ctp-lavender: 114 135 253;
+  --ctp-text: 76 79 105;
+  --ctp-subtext1: 92 95 119;
+  --ctp-subtext0: 108 111 133;
+  --ctp-overlay2: 124 127 147;
+  --ctp-overlay1: 140 143 161;
+  --ctp-overlay0: 156 160 176;
+  --ctp-surface2: 172 176 190;
+  --ctp-surface1: 188 192 204;
+  --ctp-surface0: 204 208 218;
+  --ctp-base: 239 241 245;
+  --ctp-mantle: 230 233 239;
+  --ctp-crust: 220 224 232;
+  /* Latte accents are mid-tones: light text on dark accents, Frappé crust (35 38 52) on light ones. */
+  /* Latte subtext0 is only 4.1:1 on mantle; secondary text uses subtext1 instead. */
+  --muted: var(--ctp-subtext1);
+  --on-red: var(--ctp-base); --on-mauve: var(--ctp-base); --on-blue: var(--ctp-base);
+  --on-sky: 35 38 52; --on-yellow: 35 38 52; --on-peach: 35 38 52; --on-green: 35 38 52;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="latte"]) {
+    --ctp-rosewater: 242 213 207;
+    --ctp-flamingo: 238 190 190;
+    --ctp-pink: 244 184 228;
+    --ctp-mauve: 202 158 230;
+    --ctp-red: 231 130 132;
+    --ctp-maroon: 234 153 156;
+    --ctp-peach: 239 159 118;
+    --ctp-yellow: 229 200 144;
+    --ctp-green: 166 209 137;
+    --ctp-teal: 129 200 190;
+    --ctp-sky: 153 209 219;
+    --ctp-sapphire: 133 193 220;
+    --ctp-blue: 140 170 238;
+    --ctp-lavender: 186 187 241;
+    --ctp-text: 198 208 245;
+    --ctp-subtext1: 181 191 226;
+    --ctp-subtext0: 165 173 206;
+    --ctp-overlay2: 148 156 187;
+    --ctp-overlay1: 131 139 167;
+    --ctp-overlay0: 115 121 148;
+    --ctp-surface2: 98 104 128;
+    --ctp-surface1: 81 87 109;
+    --ctp-surface0: 65 69 89;
+    --ctp-base: 48 52 70;
+    --ctp-mantle: 41 44 60;
+    --ctp-crust: 35 38 52;
+    --muted: var(--ctp-subtext0);
+  --on-red: var(--ctp-crust); --on-mauve: var(--ctp-crust); --on-sky: var(--ctp-crust);
+    --on-yellow: var(--ctp-crust); --on-peach: var(--ctp-crust); --on-blue: var(--ctp-crust); --on-green: var(--ctp-crust);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="frappe"] {
+  --ctp-rosewater: 242 213 207;
+  --ctp-flamingo: 238 190 190;
+  --ctp-pink: 244 184 228;
+  --ctp-mauve: 202 158 230;
+  --ctp-red: 231 130 132;
+  --ctp-maroon: 234 153 156;
+  --ctp-peach: 239 159 118;
+  --ctp-yellow: 229 200 144;
+  --ctp-green: 166 209 137;
+  --ctp-teal: 129 200 190;
+  --ctp-sky: 153 209 219;
+  --ctp-sapphire: 133 193 220;
+  --ctp-blue: 140 170 238;
+  --ctp-lavender: 186 187 241;
+  --ctp-text: 198 208 245;
+  --ctp-subtext1: 181 191 226;
+  --ctp-subtext0: 165 173 206;
+  --ctp-overlay2: 148 156 187;
+  --ctp-overlay1: 131 139 167;
+  --ctp-overlay0: 115 121 148;
+  --ctp-surface2: 98 104 128;
+  --ctp-surface1: 81 87 109;
+  --ctp-surface0: 65 69 89;
+  --ctp-base: 48 52 70;
+  --ctp-mantle: 41 44 60;
+  --ctp-crust: 35 38 52;
+  --muted: var(--ctp-subtext0);
+  --on-red: var(--ctp-crust); --on-mauve: var(--ctp-crust); --on-sky: var(--ctp-crust);
+  --on-yellow: var(--ctp-crust); --on-peach: var(--ctp-crust); --on-blue: var(--ctp-crust); --on-green: var(--ctp-crust);
+  color-scheme: dark;
+}
+:root[data-theme="latte"] {
+  --ctp-rosewater: 220 138 120;
+  --ctp-flamingo: 221 120 120;
+  --ctp-pink: 234 118 203;
+  --ctp-mauve: 136 57 239;
+  --ctp-red: 210 15 57;
+  --ctp-maroon: 230 69 83;
+  --ctp-peach: 254 100 11;
+  --ctp-yellow: 223 142 29;
+  --ctp-green: 64 160 43;
+  --ctp-teal: 23 146 153;
+  --ctp-sky: 4 165 229;
+  --ctp-sapphire: 32 159 181;
+  --ctp-blue: 30 102 245;
+  --ctp-lavender: 114 135 253;
+  --ctp-text: 76 79 105;
+  --ctp-subtext1: 92 95 119;
+  --ctp-subtext0: 108 111 133;
+  --ctp-overlay2: 124 127 147;
+  --ctp-overlay1: 140 143 161;
+  --ctp-overlay0: 156 160 176;
+  --ctp-surface2: 172 176 190;
+  --ctp-surface1: 188 192 204;
+  --ctp-surface0: 204 208 218;
+  --ctp-base: 239 241 245;
+  --ctp-mantle: 230 233 239;
+  --ctp-crust: 220 224 232;
+  /* Latte accents are mid-tones: light text on dark accents, Frappé crust (35 38 52) on light ones. */
+  /* Latte subtext0 is only 4.1:1 on mantle; secondary text uses subtext1 instead. */
+  --muted: var(--ctp-subtext1);
+  --on-red: var(--ctp-base); --on-mauve: var(--ctp-base); --on-blue: var(--ctp-base);
+  --on-sky: 35 38 52; --on-yellow: 35 38 52; --on-peach: 35 38 52; --on-green: 35 38 52;
+  color-scheme: light;
+}
+
+@theme inline {
+  --color-rosewater: rgb(var(--ctp-rosewater));
+  --color-flamingo: rgb(var(--ctp-flamingo));
+  --color-pink: rgb(var(--ctp-pink));
+  --color-mauve: rgb(var(--ctp-mauve));
+  --color-red: rgb(var(--ctp-red));
+  --color-maroon: rgb(var(--ctp-maroon));
+  --color-peach: rgb(var(--ctp-peach));
+  --color-yellow: rgb(var(--ctp-yellow));
+  --color-green: rgb(var(--ctp-green));
+  --color-teal: rgb(var(--ctp-teal));
+  --color-sky: rgb(var(--ctp-sky));
+  --color-sapphire: rgb(var(--ctp-sapphire));
+  --color-blue: rgb(var(--ctp-blue));
+  --color-lavender: rgb(var(--ctp-lavender));
+  --color-text: rgb(var(--ctp-text));
+  --color-subtext1: rgb(var(--ctp-subtext1));
+  --color-subtext0: rgb(var(--ctp-subtext0));
+  --color-overlay2: rgb(var(--ctp-overlay2));
+  --color-overlay1: rgb(var(--ctp-overlay1));
+  --color-overlay0: rgb(var(--ctp-overlay0));
+  --color-surface2: rgb(var(--ctp-surface2));
+  --color-surface1: rgb(var(--ctp-surface1));
+  --color-surface0: rgb(var(--ctp-surface0));
+  --color-base: rgb(var(--ctp-base));
+  --color-mantle: rgb(var(--ctp-mantle));
+  --color-crust: rgb(var(--ctp-crust));
+  --color-muted: rgb(var(--muted));
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+}

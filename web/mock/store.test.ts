@@ -1,0 +1,80 @@
+import { expect, test } from "bun:test";
+import type { Message } from "../src/gen/Message";
+import type { Change } from "./store";
+import { Store } from "./store";
+import { newWatch, updateFor } from "./watch";
+
+const T0 = Date.parse("2026-11-23T10:00:00Z");
+function mk() {
+  const s = new Store();
+  let now = T0;
+  s.now = () => now;
+  const set = (t: number) => (now = t);
+  const send = (m: Partial<Message> & Pick<Message, "kind">, at = now) =>
+    s.ingest({ v: 1, messages: [{ run: "train/a", level: "info", ts: new Date(at).toISOString(), ...m } as Message] });
+  return { s, set, send };
+}
+
+test("default interpretation: numbers → metrics sharing n, strings → attrs, rfc3339 ts field → time", () => {
+  const { s, send } = mk();
+  send({ kind: "record", fields: { epoch: 1, loss: 0.5, phase: "warmup" } });
+  send({ kind: "record", fields: { loss: "NaN", ts: "2026-11-23T10:00:05Z" } });
+  const r = s.query({ q: "run", run: "train/a" });
+  expect("ok" in r && r.ok.reply === "run" && [r.ok.summary.n, r.ok.summary.attrs.phase, r.ok.summary.latest.loss]).toEqual([2, "warmup", "NaN"]);
+  const ser = s.query({ q: "series", run: "train/a", names: ["loss", "epoch"], max_points: 100 });
+  if (!("ok" in ser) || ser.ok.reply !== "series") throw new Error();
+  const loss = ser.ok.series.find((x) => x.name === "loss")!;
+  expect(loss.shape === "raw" && [loss.n, loss.ts_us[1]]).toEqual([[0, 1], Date.parse("2026-11-23T10:00:05Z") * 1000]);
+});
+
+test("ingest rules apply to new data: a unix-seconds field as the timestamp", () => {
+  const { s, send } = mk();
+  s.command({ cmd: "put_ingest_rules", source: "train", fields: { time: { use: { as: "timestamp", unit: "unix_s" } } } });
+  send({ kind: "record", fields: { time: 1_795_428_000, loss: 1 } });
+  const ser = s.query({ q: "series", run: "train/a", names: [], max_points: 10 });
+  if (!("ok" in ser) || ser.ok.reply !== "series") throw new Error();
+  expect(ser.ok.series.map((x) => x.name)).toEqual(["loss"]);
+  expect(ser.ok.series[0]!.ts_us[0]).toBe(1_795_428_000 * 1e6);
+});
+
+test("silent and lost are derived from timing; status changes are events", () => {
+  const { s, set, send } = mk();
+  send({ kind: "run", silent_after: "1m", expect: "30s" });
+  send({ kind: "heartbeat", alive: true });
+  set(T0 + 61_000);
+  send({ kind: "heartbeat", alive: true });
+  expect(s.getRun("train/a")?.status).toBe("silent");
+  set(T0 + 61_000 + 91_000);
+  s.tick();
+  expect(s.getRun("train/a")?.status).toBe("lost");
+  send({ kind: "record", fields: { x: 1 } });
+  expect(s.getRun("train/a")?.status).toBe("running");
+  const ev = s.query({ q: "events", run: "train/a", name: "status", limit: 10 });
+  expect("ok" in ev && ev.ok.reply === "events" && ev.ok.events.map((e) => e.attrs?.status)).toEqual(["running", "lost", "silent"]);
+});
+
+test("leases: exclusive queue, grant on release, release when the holder finishes", () => {
+  const { s, send } = mk();
+  s.declareResource("gpu0", 1);
+  const a = s.acquire({ cmd: "acquire", resource: "gpu0", mode: "exclusive", holder: "train/a", priority: 0 });
+  const b = s.acquire({ cmd: "acquire", resource: "gpu0", mode: "shared", holder: "train/b", priority: 0 });
+  expect(a.state.state).toBe("granted");
+  expect(b.state).toEqual({ state: "queued", position: 1 });
+  send({ kind: "state", state: "done" });
+  const lease = s.query({ q: "lease", lease: b.id });
+  expect("ok" in lease && lease.ok.reply === "lease" && lease.ok.state.state).toBe("granted");
+});
+
+test("watches: runs filter adds and removes; series watch gets points", () => {
+  const { s, send } = mk();
+  const changes: Change[] = [];
+  s.onChange((c) => changes.push(c));
+  const w = newWatch({ q: "runs", active: true }, s);
+  const sw = newWatch({ q: "series", run: "train/a", names: ["loss"], max_points: 10 }, s);
+  send({ kind: "record", fields: { loss: 1 } });
+  send({ kind: "state", state: "done" });
+  const ups = changes.map((c) => updateFor(w, c, s)).filter(Boolean).map((u) => u!.update);
+  expect(ups).toContain("run");
+  expect(ups[ups.length - 1]).toBe("run_removed");
+  expect(changes.map((c) => updateFor(sw, c, s)).filter(Boolean).map((u) => u!.update)).toEqual(["points"]);
+});

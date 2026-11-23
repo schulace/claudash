@@ -1,0 +1,103 @@
+import { NavLink, Route, Routes } from "react-router-dom";
+import { useClient, useConnState, useWatch } from "./api/hooks";
+import { setTheme, useThemeChoice } from "./lib/theme";
+import { Overview } from "./pages/Overview";
+import { RunPage } from "./pages/Run";
+import { FieldsPage } from "./pages/Fields";
+import { ResourcesPage } from "./pages/Resources";
+import { AlertsPage } from "./pages/Alerts";
+import { SettingsPage } from "./pages/Settings";
+import { Login } from "./pages/Login";
+import { Notifier } from "./components/Notifier";
+import { Empty } from "./components/bits";
+
+function ConnDot() {
+  const s = useConnState();
+  const color = s === "open" ? "green" : s === "unauthorized" ? "red" : "yellow";
+  const label = s === "open" ? "live" : s === "connecting" ? "connecting" : s === "reconnecting" ? "reconnecting…" : "logged out";
+  return (
+    <span className="flex items-center gap-1 text-xs text-muted" title={`live connection: ${s}`}>
+      <span className={`inline-block size-2 rounded-full ${s === "open" ? "" : "animate-pulse"}`} style={{ background: `rgb(var(--ctp-${color}))` }} />
+      <span className="hidden sm:inline">{label}</span>
+    </span>
+  );
+}
+
+function ThemeButton() {
+  const t = useThemeChoice();
+  const next = t === "auto" ? "frappe" : t === "frappe" ? "latte" : "auto";
+  const icon = t === "auto" ? "◐" : t === "frappe" ? "☾" : "☀";
+  return (
+    <button className="btn px-2 text-sm" onClick={() => setTheme(next)} title={`theme: ${t} (click for ${next})`} aria-label={`theme ${t}, switch to ${next}`}>
+      {icon}
+    </button>
+  );
+}
+
+function AlertCount() {
+  const w = useWatch({ q: "alerts", open_only: true });
+  const n = (w.data?.alerts ?? []).filter((a) => a.state === "firing" && !a.acked).length;
+  if (!n) return null;
+  return (
+    <span className="ml-1 rounded-full px-1.5 text-[11px] font-semibold" style={{ background: "rgb(var(--ctp-red))", color: "rgb(var(--on-red))" }}>
+      {n}
+    </span>
+  );
+}
+
+const linkCls = ({ isActive }: { isActive: boolean }) =>
+  `rounded px-2 py-1 text-sm no-underline ${isActive ? "bg-surface0 text-text font-semibold" : "text-subtext1 hover:text-text"}`;
+
+function Nav() {
+  return (
+    <header className="sticky top-0 z-10 border-b border-surface0 bg-mantle/95 backdrop-blur">
+      <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2">
+        <NavLink to="/" className="mr-2 font-bold text-text no-underline">
+          dash
+        </NavLink>
+        <nav className="flex flex-wrap items-center gap-1">
+          <NavLink to="/" end className={linkCls}>
+            Overview
+          </NavLink>
+          <NavLink to="/resources" className={linkCls}>
+            Resources
+          </NavLink>
+          <NavLink to="/alerts" className={linkCls}>
+            Alerts
+            <AlertCount />
+          </NavLink>
+          <NavLink to="/settings" className={linkCls}>
+            Settings
+          </NavLink>
+        </nav>
+        <div className="ml-auto flex items-center gap-2">
+          <ConnDot />
+          <ThemeButton />
+        </div>
+      </div>
+    </header>
+  );
+}
+
+export function App() {
+  const state = useConnState();
+  const client = useClient();
+  if (state === "unauthorized") return <Login onDone={() => client.reconnectNow()} />;
+  return (
+    <div className="min-h-dvh bg-base">
+      <Nav />
+      <Notifier />
+      <main className="mx-auto max-w-[1600px] px-4 py-4">
+        <Routes>
+          <Route path="/" element={<Overview />} />
+          <Route path="/run" element={<RunPage />} />
+          <Route path="/fields/:source" element={<FieldsPage />} />
+          <Route path="/resources" element={<ResourcesPage />} />
+          <Route path="/alerts" element={<AlertsPage />} />
+          <Route path="/settings" element={<SettingsPage />} />
+          <Route path="*" element={<Empty>Page not found.</Empty>} />
+        </Routes>
+      </main>
+    </div>
+  );
+}

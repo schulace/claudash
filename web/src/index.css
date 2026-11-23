@@ -1,0 +1,93 @@
+@import "./theme.css";
+@import "uplot/dist/uPlot.min.css";
+
+@layer base {
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+html,
+body {
+  background: rgb(var(--ctp-base));
+  color: rgb(var(--ctp-text));
+  overflow-x: hidden;
+}
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+}
+a {
+  color: rgb(var(--ctp-blue));
+}
+code,
+.mono {
+  font-family: var(--font-mono);
+}
+:focus-visible {
+  outline: 2px solid rgb(var(--ctp-lavender));
+  outline-offset: 2px;
+}
+input,
+select,
+textarea,
+button {
+  font: inherit;
+  color: inherit;
+}
+}
+
+@layer components {
+.field {
+  background: rgb(var(--ctp-mantle));
+  border: 1px solid rgb(var(--ctp-surface1));
+  border-radius: 6px;
+  padding: 4px 8px;
+  min-height: 32px;
+}
+.btn {
+  background: rgb(var(--ctp-surface0));
+  border: 1px solid rgb(var(--ctp-surface1));
+  border-radius: 6px;
+  padding: 4px 10px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.btn:hover {
+  background: rgb(var(--ctp-surface1));
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.btn-primary {
+  background: rgb(var(--ctp-blue));
+  color: rgb(var(--on-blue));
+  border-color: transparent;
+}
+.btn-primary:hover {
+  background: rgb(var(--ctp-blue) / 0.85);
+}
+
+}
+
+/* uPlot, themed. */
+.uplot {
+  font-family: var(--font-sans);
+  color: rgb(var(--muted));
+}
+.uplot .u-legend {
+  font-size: 12px;
+  color: rgb(var(--ctp-subtext1));
+}
+.uplot .u-legend .u-marker {
+  border-radius: 2px;
+}
+.u-select {
+  background: rgb(var(--ctp-overlay0) / 0.2);
+}
+.uplot .u-cursor-x,
+.uplot .u-cursor-y {
+  border-color: rgb(var(--ctp-overlay1)) !important;
+}
