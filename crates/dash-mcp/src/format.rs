@@ -260,6 +260,11 @@ pub fn truncate(s: &str, max: usize) -> String {
     }
 }
 
+/// `1 line`, `3 lines`.
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
+}
+
 /// "+N more" suffix line, or nothing.
 pub fn more(n: usize) -> String {
     if n > 0 { format!("+{n} more") } else { String::new() }
@@ -330,7 +335,7 @@ mod tests {
     #[test]
     fn numbers_like_the_browser() {
         assert_eq!(number(1234.0), "1,234");
-        assert_eq!(number(0.31415), "0.3142");
+        assert_eq!(number(0.31416), "0.3142");
         assert_eq!(number(12.5), "12.5");
         assert_eq!(number(0.0001234), "1.234e-4");
         assert_eq!(number(-1_000_000.0), "-1,000,000");

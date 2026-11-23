@@ -22,6 +22,7 @@ use jiff::tz::TimeZone;
 use serde::Serialize;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeSet, HashMap};
+use std::cmp::Reverse;
 use std::fmt::Write as _;
 
 /// How far back series are read for rates, ETAs and trends.
@@ -890,7 +891,7 @@ pub async fn progress(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&str>, r
         None => {
             let mut rs = ctx.runs(RunFilter { project: scope.id().map(str::to_owned), active: true, limit: Some(500), ..Default::default() }).await?;
             rs.retain(|r| !chains_of(&views, r, false).0.is_empty());
-            rs.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+            rs.sort_by_key(|r| Reverse(r.last_seen));
             (rs, Vec::new(), false)
         }
     };
@@ -1062,7 +1063,7 @@ pub async fn run_status(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&str>,
         );
     }
     for b in &ins.bars {
-        let _ = writeln!(text, "Progress: {}{}", bar_text(ctx, b), if b.guessed { " (guessed bar)" } else { "" });
+        let _ = writeln!(text, "Progress: {}", bar_text(ctx, b));
     }
     let mut metrics_json = Vec::new();
     let mut mparts = Vec::new();
@@ -1199,7 +1200,7 @@ pub async fn recent_logs(
     if events.is_empty() {
         let _ = write!(text, "No log lines{what}. {url}");
     } else {
-        let _ = writeln!(text, "**Last {} log lines**{what} → {url}", events.len());
+        let _ = writeln!(text, "**Last {}**{what} → {url}", fmt::plural(events.len(), "log line", "log lines"));
         let today = ctx.now.to_zoned(ctx.tz.clone()).date();
         for e in &events {
             let z = e.ts.to_zoned(ctx.tz.clone());
@@ -1241,7 +1242,10 @@ fn glob_match(pat: &str, s: &str) -> bool {
 
 /// Values of a series reply: raw values, or bucket averages (with true
 /// min/max from the buckets).
-fn series_points(s: &SeriesData) -> (MetricName, Vec<i64>, Vec<f64>, Option<(f64, f64)>) {
+/// A series as (name, times in µs, values, true min/max for buckets).
+type Points = (MetricName, Vec<i64>, Vec<f64>, Option<(f64, f64)>);
+
+fn series_points(s: &SeriesData) -> Points {
     match s {
         SeriesData::Raw { name, ts_us, value, .. } => (name.clone(), ts_us.clone(), value.iter().map(|v| v.as_f64()).collect(), None),
         SeriesData::Buckets { name, ts_us, min, max, avg, .. } => {
@@ -1328,13 +1332,13 @@ pub async fn metric_history(
         let f = |x: f64| display_value(&views, &r.run, &name, x);
         let _ = writeln!(
             text,
-            "- {name}: {} now {} (first {}, min {}, max {}; {} points{})",
+            "- {name}: {} now {} (first {}, min {}, max {}; {}{})",
             f(t.last),
             t.arrow(),
             f(t.first),
             f(t.min),
             f(t.max),
-            t.points,
+            fmt::plural(t.points, "point", "points"),
             if bucket_range.is_some() { ", bucketed" } else { "" }
         );
         let mut j = json!({ "name": name, "first": t.first, "last": t.last, "min": t.min, "max": t.max, "trend": t.dir, "count": t.points,
@@ -1364,7 +1368,7 @@ pub async fn locks(ctx: &Ctx<'_>) -> Result<Answer, Fail> {
     if resources.is_empty() {
         return Ok(Answer { text: format!("No resources or leases. {url}"), data: json!({ "resources": [], "url": url }) });
     }
-    let mut text = format!("**{} resources** → {url}\n", resources.len());
+    let mut text = format!("**{}** → {url}\n", fmt::plural(resources.len(), "resource", "resources"));
     for res in &resources {
         let held = if res.holders.is_empty() {
             "free".to_owned()

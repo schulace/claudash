@@ -275,7 +275,7 @@ pub fn estimate(points: &[FracPoint], now: f64) -> Option<Estimate> {
         return None;
     }
     let b = sxy / sxx;
-    if !(b > 0.0) {
+    if b.is_nan() || b <= 0.0 {
         return None;
     }
     let a = ym - b * xm; // fitted fraction at t_last
