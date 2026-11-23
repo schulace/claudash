@@ -7,21 +7,36 @@ import { ErrorNote } from "./bits";
 
 export function ArchivedBadge() {
   return (
-    <span className="rounded border border-dashed border-overlay1 px-1 text-[11px] text-muted" title="archived: hidden from the overview and default queries; data kept">
+    <span
+      className="rounded border border-dashed border-overlay1 px-1 text-[11px] text-muted"
+      title="archived: hidden from the overview and default queries; data kept"
+    >
       archived
     </span>
   );
 }
 
 /** Small archive / unarchive link for a run. */
-export function ArchiveRunButton({ r, className = "" }: { r: Pick<RunSummary, "run" | "archived">; className?: string }) {
+export function ArchiveRunButton({
+  r,
+  className = "",
+}: {
+  r: Pick<RunSummary, "run" | "archived">;
+  className?: string;
+}) {
   const cmd = useCommand();
   return (
     <button
       className={`cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text ${className}`}
       disabled={cmd.pending}
-      title={r.archived ? "show it again in the overview" : "hide from the overview and default queries (data kept; a reopening state message brings it back)"}
-      onClick={() => void cmd.run({ cmd: "archive_run", run: r.run, archived: !r.archived })}
+      title={
+        r.archived
+          ? "show it again in the overview"
+          : "hide from the overview and default queries (data kept; a reopening state message brings it back)"
+      }
+      onClick={() =>
+        void cmd.run({ cmd: "archive_run", run: r.run, archived: !r.archived })
+      }
     >
       {r.archived ? "unarchive" : "archive"}
     </button>
@@ -29,12 +44,20 @@ export function ArchiveRunButton({ r, className = "" }: { r: Pick<RunSummary, "r
 }
 
 /** Text for the delete confirmation. */
-export function deleteProjectPrompt(p: Pick<ProjectInfo, "name" | "id" | "runs">): string {
+export function deleteProjectPrompt(
+  p: Pick<ProjectInfo, "name" | "id" | "runs">,
+): string {
   return `Delete project ${p.name} (${p.id})?\n\nThis deletes ${p.runs} run${p.runs === 1 ? "" : "s"} with all their series and events, and the project's settings.\nThis can't be undone.`;
 }
 
 /** Archive / unarchive and delete for a project, for chip menus and headers. */
-export function ProjectActions({ p, onDeleted }: { p: ProjectInfo; onDeleted?: (runs: number) => void }) {
+export function ProjectActions({
+  p,
+  onDeleted,
+}: {
+  p: ProjectInfo;
+  onDeleted?: (runs: number) => void;
+}) {
   const cmd = useCommand();
   const [done, setDone] = useState<string | null>(null);
   return (
@@ -43,8 +66,16 @@ export function ProjectActions({ p, onDeleted }: { p: ProjectInfo; onDeleted?: (
         <button
           className="btn px-2 text-xs"
           disabled={cmd.pending}
-          title={p.archived ? "show its runs again" : "hide all its runs (data kept; a new run brings it back)"}
-          onClick={() => void cmd.run({ cmd: "archive_project", id: p.id, archived: !p.archived }).then(() => setDone(p.archived ? "Unarchived." : "Archived."))}
+          title={
+            p.archived
+              ? "show its runs again"
+              : "hide all its runs (data kept; a new run brings it back)"
+          }
+          onClick={() =>
+            void cmd
+              .run({ cmd: "archive_project", id: p.id, archived: !p.archived })
+              .then(() => setDone(p.archived ? "Unarchived." : "Archived."))
+          }
         >
           {p.archived ? "unarchive project" : "archive project"}
         </button>

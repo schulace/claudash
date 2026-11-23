@@ -18,13 +18,17 @@ export interface ChartX {
 
 /** Whether the x-axis shows wall-clock time (uPlot time scale, seconds). */
 export function xIsTime(x: ChartX): boolean {
-  return x.axis.x === "time" || (x.axis.x === "series" && x.view?.display.as === "timestamp");
+  return (
+    x.axis.x === "time" ||
+    (x.axis.x === "series" && x.view?.display.as === "timestamp")
+  );
 }
 
 function xTransform(x: ChartX): ((v: number) => number) | undefined {
   if (x.axis.x !== "series") return undefined;
   const d = x.view?.display;
-  if (d?.as === "timestamp") return (v) => tsUnitToMs(scaled(v, x.view), d.unit) / 1000;
+  if (d?.as === "timestamp")
+    return (v) => tsUnitToMs(scaled(v, x.view), d.unit) / 1000;
   return (v) => scaled(v, x.view);
 }
 
@@ -55,7 +59,18 @@ export interface SeriesChartProps {
   height?: number;
 }
 
-export function SeriesChart({ norm, sv, x, smoothing, log, syncKey, color, flavor, finishAt, height = 180 }: SeriesChartProps) {
+export function SeriesChart({
+  norm,
+  sv,
+  x,
+  smoothing,
+  log,
+  syncKey,
+  color,
+  flavor,
+  finishAt,
+  height = 180,
+}: SeriesChartProps) {
   const time = xIsTime(x);
   const data = useMemo((): uPlot.AlignedData => {
     const a = align(x.axis, [norm], x.norm, { xTransform: xTransform(x) });
@@ -82,10 +97,31 @@ export function SeriesChart({ norm, sv, x, smoothing, log, syncKey, color, flavo
     const series: uPlot.Series[] = [
       { label: xLabel(x), value: (_u, v) => fmtX(v) },
       smoothing > 0
-        ? { label: `${label} (raw)`, stroke: color.replace(")", " / 0.3)"), width: 1, value: (_u, v) => fmtY(v), points: { show: false } }
-        : { label, stroke: color, width: 1.5, value: (_u, v) => fmtY(v), points: { show: false }, spanGaps: true },
+        ? {
+            label: `${label} (raw)`,
+            stroke: color.replace(")", " / 0.3)"),
+            width: 1,
+            value: (_u, v) => fmtY(v),
+            points: { show: false },
+          }
+        : {
+            label,
+            stroke: color,
+            width: 1.5,
+            value: (_u, v) => fmtY(v),
+            points: { show: false },
+            spanGaps: true,
+          },
     ];
-    if (smoothing > 0) series.push({ label, stroke: color, width: 1.75, value: (_u, v) => fmtY(v), points: { show: false }, spanGaps: true });
+    if (smoothing > 0)
+      series.push({
+        label,
+        stroke: color,
+        width: 1.75,
+        value: (_u, v) => fmtY(v),
+        points: { show: false },
+        spanGaps: true,
+      });
     return {
       width: 400,
       height,
@@ -99,7 +135,12 @@ export function SeriesChart({ norm, sv, x, smoothing, log, syncKey, color, flavo
                 range: (_u, min, max): uPlot.Range.MinMax => {
                   const span = max - min;
                   const f = finRef.current;
-                  return [min, f !== null && f > max && f - max <= span ? f + span * 0.02 : max];
+                  return [
+                    min,
+                    f !== null && f > max && f - max <= span
+                      ? f + span * 0.02
+                      : max,
+                  ];
                 },
               }
             : {}),
@@ -107,13 +148,29 @@ export function SeriesChart({ norm, sv, x, smoothing, log, syncKey, color, flavo
         y: log ? { distr: 3 } : {},
       },
       axes: [
-        themedAxis(time ? {} : { values: (_u, splits) => splits.map((v) => fmtX(v)) }),
-        themedAxis({ size: 60, values: (_u, splits) => splits.map((v) => fmtY(v)) }),
+        themedAxis(
+          time ? {} : { values: (_u, splits) => splits.map((v) => fmtX(v)) },
+        ),
+        themedAxis({
+          size: 60,
+          values: (_u, splits) => splits.map((v) => fmtY(v)),
+        }),
       ],
       series,
-      plugins: finishS !== null ? [markerPlugin(() => finRef.current, "finish ≈", () => ctp("green"))] : [],
+      plugins:
+        finishS !== null
+          ? [
+              markerPlugin(
+                () => finRef.current,
+                "finish ≈",
+                () => ctp("green"),
+              ),
+            ]
+          : [],
     };
   };
 
-  return <UPlot optsKey={optsKey} makeOpts={makeOpts} data={data} height={height} />;
+  return (
+    <UPlot optsKey={optsKey} makeOpts={makeOpts} data={data} height={height} />
+  );
 }

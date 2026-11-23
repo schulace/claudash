@@ -2,7 +2,15 @@ import type { RunStatus } from "../gen/RunStatus";
 import type { RunSummary } from "../gen/RunSummary";
 import { parseTs } from "./time";
 
-export const ALL_STATUSES: readonly RunStatus[] = ["running", "needs_input", "idle", "error", "silent", "lost", "done"];
+export const ALL_STATUSES: readonly RunStatus[] = [
+  "running",
+  "needs_input",
+  "idle",
+  "error",
+  "silent",
+  "lost",
+  "done",
+];
 
 export const STATUS_LABEL: { [S in RunStatus]: string } = {
   running: "running",
@@ -42,7 +50,13 @@ export const STATUS_FILLED: { [S in RunStatus]: boolean } = {
 export const isFinal = (s: RunStatus) => s === "done" || s === "error";
 
 /** States that belong in the "Needs you" strip (idle only for agents, see `wantsYou`). */
-export const NEEDS_YOU: readonly RunStatus[] = ["needs_input", "idle", "error", "silent", "lost"];
+export const NEEDS_YOU: readonly RunStatus[] = [
+  "needs_input",
+  "idle",
+  "error",
+  "silent",
+  "lost",
+];
 /** Errors and lost runs older than this drop out of "Needs you". */
 export const NEEDS_YOU_MAX_AGE_MS = 24 * 3_600_000;
 /** Sources whose `idle` means "an agent finished its turn and waits for you" (as the server counts). */
@@ -51,12 +65,19 @@ export const AGENT_SOURCES: readonly string[] = ["claude-code"];
 /** Does this run want a person? Same rule as the server's `needs_you` count. */
 export function wantsYou(r: RunSummary, now = Date.now()): boolean {
   if (!NEEDS_YOU.includes(r.status)) return false;
-  if (r.status === "idle") return AGENT_SOURCES.includes(r.run.slice(0, r.run.indexOf("/")));
-  if (r.status === "error" || r.status === "lost") return now - parseTs(r.status_since) < NEEDS_YOU_MAX_AGE_MS;
+  if (r.status === "idle")
+    return AGENT_SOURCES.includes(r.run.slice(0, r.run.indexOf("/")));
+  if (r.status === "error" || r.status === "lost")
+    return now - parseTs(r.status_since) < NEEDS_YOU_MAX_AGE_MS;
   return true;
 }
 
 /** Runs that need a person, oldest first. */
-export function needsYou(runs: readonly RunSummary[], now = Date.now()): RunSummary[] {
-  return runs.filter((r) => wantsYou(r, now)).sort((a, b) => parseTs(a.status_since) - parseTs(b.status_since));
+export function needsYou(
+  runs: readonly RunSummary[],
+  now = Date.now(),
+): RunSummary[] {
+  return runs
+    .filter((r) => wantsYou(r, now))
+    .sort((a, b) => parseTs(a.status_since) - parseTs(b.status_since));
 }

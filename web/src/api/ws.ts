@@ -76,7 +76,10 @@ export function defaultWsUrl(): string {
   return `${proto}//${location.host}${WS_PATH}`;
 }
 
-export function backoffMs(attempt: number, random: () => number = Math.random): number {
+export function backoffMs(
+  attempt: number,
+  random: () => number = Math.random,
+): number {
   const base = Math.min(30_000, 500 * 2 ** Math.min(attempt, 10));
   return Math.round(base * (0.5 + random() * 0.5));
 }
@@ -113,7 +116,8 @@ export class WsClient {
     if (this._state === s) return;
     this._state = s;
     for (const fn of this.stateListeners) fn();
-    if (s !== "open") for (const w of this.watches.values()) this.patch(w, { stale: true });
+    if (s !== "open")
+      for (const w of this.watches.values()) this.patch(w, { stale: true });
   }
 
   start(): void {
@@ -146,10 +150,14 @@ export class WsClient {
 
   private connect() {
     this.gotHello = false;
-    this.setState(this.attempt === 0 && !this.hello ? "connecting" : "reconnecting");
+    this.setState(
+      this.attempt === 0 && !this.hello ? "connecting" : "reconnecting",
+    );
     let sock: SocketLike;
     try {
-      sock = this.opts.makeSocket ? this.opts.makeSocket(this.opts.url) : (new WebSocket(this.opts.url) as unknown as SocketLike);
+      sock = this.opts.makeSocket
+        ? this.opts.makeSocket(this.opts.url)
+        : (new WebSocket(this.opts.url) as unknown as SocketLike);
     } catch {
       this.scheduleReconnect();
       return;
@@ -187,7 +195,9 @@ export class WsClient {
     this.byId.clear();
     for (const [id, c] of this.calls) {
       if (c.timer) clearTimeout(c.timer);
-      c.reject(new DashError("disconnected", "connection lost before the reply"));
+      c.reject(
+        new DashError("disconnected", "connection lost before the reply"),
+      );
       this.calls.delete(id);
     }
     if (this.stopped) return;
@@ -230,7 +240,8 @@ export class WsClient {
         this.setState("open");
         if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => this.ping(), PING_EVERY_MS);
-        for (const w of this.watches.values()) if (w.listeners.size > 0 || w.lingerTimer) this.sendWatch(w);
+        for (const w of this.watches.values())
+          if (w.listeners.size > 0 || w.lingerTimer) this.sendWatch(w);
         const q = this.queued;
         this.queued = [];
         for (const c of q) this.sendCall(c);
@@ -248,8 +259,22 @@ export class WsClient {
         }
         const w = this.byId.get(f.id);
         if (!w) return;
-        if ("ok" in f.response) this.patch(w, { reply: f.response.ok, error: undefined, loading: false, stale: false });
-        else this.patch(w, { error: new DashError(f.response.error.code, f.response.error.message), loading: false, stale: false });
+        if ("ok" in f.response)
+          this.patch(w, {
+            reply: f.response.ok,
+            error: undefined,
+            loading: false,
+            stale: false,
+          });
+        else
+          this.patch(w, {
+            error: new DashError(
+              f.response.error.code,
+              f.response.error.message,
+            ),
+            loading: false,
+            stale: false,
+          });
         return;
       }
       case "update": {
@@ -299,7 +324,13 @@ export class WsClient {
   call(request: Request): Promise<Response> {
     return new Promise((resolve, reject) => {
       const frame = { op: "call" as const, id: this.nextId++, request };
-      const c: PendingCall = { frame, resolve, reject, timer: null, sent: false };
+      const c: PendingCall = {
+        frame,
+        resolve,
+        reject,
+        timer: null,
+        sent: false,
+      };
       if (this._state === "open" && this.gotHello) this.sendCall(c);
       else this.queued.push(c);
     });
@@ -357,7 +388,12 @@ export class WsClient {
         key,
         query,
         id: null,
-        snap: { reply: undefined, error: undefined, loading: true, stale: this._state !== "open" },
+        snap: {
+          reply: undefined,
+          error: undefined,
+          loading: true,
+          stale: this._state !== "open",
+        },
         listeners: new Set(),
         lingerTimer: null,
         retryTimer: null,
@@ -383,7 +419,9 @@ export class WsClient {
    */
   private patchBatched(w: WatchEntry, p: Partial<WatchSnapshot>) {
     w.snap = { ...w.snap, ...p };
-    const raf = typeof requestAnimationFrame === "function" && typeof document !== "undefined";
+    const raf =
+      typeof requestAnimationFrame === "function" &&
+      typeof document !== "undefined";
     if (!raf) {
       for (const fn of w.listeners) fn();
       return;

@@ -12,10 +12,19 @@ import { ProjectActions } from "./actions";
  * so a priority change keeps the current label and vice versa; an empty
  * label clears it.
  */
-export function putProjectCommand(p: Pick<ProjectInfo, "id" | "priority" | "label">, change: { priority?: ProjectPriority; label?: string }): Extract<Command, { cmd: "put_project" }> {
+export function putProjectCommand(
+  p: Pick<ProjectInfo, "id" | "priority" | "label">,
+  change: { priority?: ProjectPriority; label?: string },
+): Extract<Command, { cmd: "put_project" }> {
   const priority = change.priority ?? p.priority;
-  const label = change.label !== undefined ? change.label.trim() : (p.label ?? "");
-  return { cmd: "put_project", id: p.id, priority, ...(label ? { label } : {}) };
+  const label =
+    change.label !== undefined ? change.label.trim() : (p.label ?? "");
+  return {
+    cmd: "put_project",
+    id: p.id,
+    priority,
+    ...(label ? { label } : {}),
+  };
 }
 
 /**
@@ -33,22 +42,41 @@ export function ProjectSettingsForm({ p }: { p: ProjectInfo }) {
     if (x === priority) return;
     const before = priority;
     setPriority(x);
-    void cmd.run(putProjectCommand({ ...p, priority: before }, { priority: x })).catch(() => setPriority(before));
+    void cmd
+      .run(putProjectCommand({ ...p, priority: before }, { priority: x }))
+      .catch(() => setPriority(before));
   };
   const labelDirty = label.trim() !== (p.label ?? "");
   const saveLabel = () => {
-    if (labelDirty && !cmd.pending) void cmd.run(putProjectCommand({ ...p, priority }, { label })).catch(() => {});
+    if (labelDirty && !cmd.pending)
+      void cmd
+        .run(putProjectCommand({ ...p, priority }, { label }))
+        .catch(() => {});
   };
   return (
     <div className="flex flex-col gap-2 text-sm">
-      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="priority">
+      <div
+        className="flex flex-wrap gap-1"
+        role="radiogroup"
+        aria-label="priority"
+      >
         {PRIORITIES.map((x) => (
-          <button key={x} role="radio" aria-checked={priority === x} className={`btn px-2 text-xs ${priority === x ? "btn-primary" : ""}`} onClick={() => pick(x)}>
+          <button
+            key={x}
+            role="radio"
+            aria-checked={priority === x}
+            className={`btn px-2 text-xs ${priority === x ? "btn-primary" : ""}`}
+            onClick={() => pick(x)}
+          >
             {PRIORITY_MARK[x]} {x}
           </button>
         ))}
       </div>
-      {priority === "hidden" && <div className="text-xs text-muted">Hidden: folded away, and its alerts are recorded but not notified.</div>}
+      {priority === "hidden" && (
+        <div className="text-xs text-muted">
+          Hidden: folded away, and its alerts are recorded but not notified.
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         <input
           className="field min-w-0 flex-1"
@@ -59,7 +87,11 @@ export function ProjectSettingsForm({ p }: { p: ProjectInfo }) {
           onBlur={saveLabel}
           aria-label="label"
         />
-        <button className="btn btn-primary text-xs" disabled={!labelDirty || cmd.pending} onClick={saveLabel}>
+        <button
+          className="btn btn-primary text-xs"
+          disabled={!labelDirty || cmd.pending}
+          onClick={saveLabel}
+        >
           save label
         </button>
       </div>
@@ -68,7 +100,13 @@ export function ProjectSettingsForm({ p }: { p: ProjectInfo }) {
   );
 }
 
-function Popover({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+function Popover({
+  children,
+  onClose,
+}: {
+  children: ReactNode;
+  onClose: () => void;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
@@ -83,7 +121,11 @@ function Popover({ children, onClose }: { children: ReactNode; onClose: () => vo
     };
   }, [onClose]);
   return (
-    <div ref={ref} className="fixed inset-x-4 top-24 z-30 rounded-lg border border-surface1 bg-mantle p-3 shadow-lg sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-1 sm:w-80" role="dialog">
+    <div
+      ref={ref}
+      className="fixed inset-x-4 top-24 z-30 rounded-lg border border-surface1 bg-mantle p-3 shadow-lg sm:absolute sm:inset-x-auto sm:left-0 sm:top-full sm:mt-1 sm:w-80"
+      role="dialog"
+    >
       {children}
     </div>
   );
@@ -120,7 +162,9 @@ function Chip({
     timer.current = null;
   };
   return (
-    <span className={`inline-flex shrink-0 items-stretch overflow-hidden rounded-full border text-sm ${active ? "border-blue bg-blue/15" : "border-surface1 bg-mantle"} ${dim ? "opacity-60" : ""}`}>
+    <span
+      className={`inline-flex shrink-0 items-stretch overflow-hidden rounded-full border text-sm ${active ? "border-blue bg-blue/15" : "border-surface1 bg-mantle"} ${dim ? "opacity-60" : ""}`}
+    >
       <button
         className="flex cursor-pointer items-center gap-1 border-0 bg-transparent py-1 pl-3 pr-2 whitespace-nowrap"
         aria-pressed={active}
@@ -144,7 +188,12 @@ function Chip({
         {children}
       </button>
       {onMenu && (
-        <button className="cursor-pointer border-0 border-l border-surface1 bg-transparent px-2 text-muted hover:text-text" onClick={onMenu} aria-label="project settings" title="priority and label">
+        <button
+          className="cursor-pointer border-0 border-l border-surface1 bg-transparent px-2 text-muted hover:text-text"
+          onClick={onMenu}
+          aria-label="project settings"
+          title="priority and label"
+        >
           ⋯
         </button>
       )}
@@ -155,7 +204,14 @@ function Chip({
 function NeedsBadge({ n }: { n: number }) {
   if (!n) return null;
   return (
-    <span className="rounded-full px-1.5 text-[11px] font-semibold" style={{ background: "rgb(var(--ctp-mauve))", color: "rgb(var(--on-mauve))" }} title={`${n} need you`}>
+    <span
+      className="rounded-full px-1.5 text-[11px] font-semibold"
+      style={{
+        background: "rgb(var(--ctp-mauve))",
+        color: "rgb(var(--on-mauve))",
+      }}
+      title={`${n} need you`}
+    >
       {n}
     </span>
   );
@@ -182,7 +238,11 @@ export function ProjectBar({
   const menuProject = projects.find((p) => p.id === menu);
   return (
     <div className="relative mb-4">
-      <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:thin]" role="toolbar" aria-label="projects">
+      <div
+        className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:thin]"
+        role="toolbar"
+        aria-label="projects"
+      >
         <Chip active={selected === null} onSelect={() => onSelect(null)}>
           All <NeedsBadge n={allNeeds} />
         </Chip>
@@ -195,14 +255,23 @@ export function ProjectBar({
             dim={p.priority === "hidden" || p.archived}
             title={`${p.id}\n${p.priority} · ${p.active} active · ${p.runs} runs`}
           >
-            {PRIORITY_MARK[p.priority] && <span aria-label={p.priority}>{PRIORITY_MARK[p.priority]}</span>}
+            {PRIORITY_MARK[p.priority] && (
+              <span aria-label={p.priority}>{PRIORITY_MARK[p.priority]}</span>
+            )}
             <span className="max-w-[14rem] truncate">{p.name}</span>
-            {p.archived && <span className="text-[10px] uppercase text-muted">archived</span>}
+            {p.archived && (
+              <span className="text-[10px] uppercase text-muted">archived</span>
+            )}
             <NeedsBadge n={p.priority === "hidden" ? 0 : p.needs_you} />
           </Chip>
         ))}
-        <Chip active={selected === NO_PROJECT} onSelect={() => onSelect(NO_PROJECT)} title="runs without a project">
-          <span className="text-muted">No project</span> <NeedsBadge n={noneNeeds} />
+        <Chip
+          active={selected === NO_PROJECT}
+          onSelect={() => onSelect(NO_PROJECT)}
+          title="runs without a project"
+        >
+          <span className="text-muted">No project</span>{" "}
+          <NeedsBadge n={noneNeeds} />
         </Chip>
       </div>
       {menuProject && (
@@ -211,11 +280,18 @@ export function ProjectBar({
             <span className="truncate font-semibold" title={menuProject.id}>
               {menuProject.name}
             </span>
-            <button className="btn px-2 text-xs" onClick={() => setMenu(null)} aria-label="close">
+            <button
+              className="btn px-2 text-xs"
+              onClick={() => setMenu(null)}
+              aria-label="close"
+            >
               ✕
             </button>
           </div>
-          <div className="mb-2 truncate text-xs text-muted" title={menuProject.id}>
+          <div
+            className="mb-2 truncate text-xs text-muted"
+            title={menuProject.id}
+          >
             {menuProject.id}
           </div>
           <ProjectSettingsForm p={menuProject} />

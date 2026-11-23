@@ -54,7 +54,8 @@ export function formatBytes(x: number): string {
     v /= 1024;
     i++;
   }
-  const s = i === 0 ? String(Math.round(v)) : v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0);
+  const s =
+    i === 0 ? String(Math.round(v)) : v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0);
   return `${x < 0 ? "-" : ""}${s} ${units[i]}`;
 }
 
@@ -67,10 +68,18 @@ export function scaled(x: number, sv: SeriesView | undefined): number {
  * Format an already-scaled value per its display. `percent` treats the
  * value as a fraction (0.42 → 42%); set `scale: 0.01` for 0–100 values.
  */
-export function formatScaled(x: number, sv: SeriesView | undefined, now = Date.now()): string {
+export function formatScaled(
+  x: number,
+  sv: SeriesView | undefined,
+  now = Date.now(),
+): string {
   const d = sv?.display ?? NUMBER;
   // "/s" hugs the number ("40 MiB/s"); other units get a space ("3.2 cores").
-  const unit = sv?.unit ? (sv.unit.startsWith("/") ? sv.unit : ` ${sv.unit}`) : "";
+  const unit = sv?.unit
+    ? sv.unit.startsWith("/")
+      ? sv.unit
+      : ` ${sv.unit}`
+    : "";
   if (!Number.isFinite(x)) return formatNumber(x);
   switch (d.as) {
     case "number":
@@ -87,14 +96,21 @@ export function formatScaled(x: number, sv: SeriesView | undefined, now = Date.n
 }
 
 /** Format a raw stored value through its series view (scale, then display). */
-export function formatValue(v: Value | number | undefined, sv: SeriesView | undefined, now = Date.now()): string {
+export function formatValue(
+  v: Value | number | undefined,
+  sv: SeriesView | undefined,
+  now = Date.now(),
+): string {
   if (v === undefined) return "–";
   if (typeof v === "boolean") return String(v);
   const x = typeof v === "number" ? v : valueToNumber(v);
   return formatScaled(scaled(x, sv), sv, now);
 }
 
-export function seriesLabel(name: MetricName, sv: SeriesView | undefined): string {
+export function seriesLabel(
+  name: MetricName,
+  sv: SeriesView | undefined,
+): string {
   return sv?.label || name;
 }
 
@@ -105,7 +121,12 @@ export function cleanFieldName(field: string): MetricName {
     .replace(/[^A-Za-z0-9_.-]/g, "_")
     .replace(/\.{2,}/g, ".")
     .replace(/^\.+|\.+$/g, "");
-  return s.split(".").map((p) => p || "_").join(".") || "_";
+  return (
+    s
+      .split(".")
+      .map((p) => p || "_")
+      .join(".") || "_"
+  );
 }
 
 // ------------------------------------------------------------ resolution
@@ -116,12 +137,20 @@ export interface ResolvedView {
   progress: ProgressDef[];
   pinned: MetricName | null;
   /** Where things came from, to label defaults as guesses in the UI. */
-  from: { source: boolean; run: boolean; progressGuessed: boolean; pinnedGuessed: boolean };
+  from: {
+    source: boolean;
+    run: boolean;
+    progressGuessed: boolean;
+    pinnedGuessed: boolean;
+  };
   /** Display rules guessed from values (not saved); shown as guesses. */
   guessed: { [name: MetricName]: SeriesView };
 }
 
-export function findView(views: readonly View[], scope: View["scope"]): View | undefined {
+export function findView(
+  views: readonly View[],
+  scope: View["scope"],
+): View | undefined {
   return views.find((v) =>
     scope.scope === "source"
       ? v.scope.scope === "source" && v.scope.source === scope.source
@@ -130,10 +159,17 @@ export function findView(views: readonly View[], scope: View["scope"]): View | u
 }
 
 /** Guess a display for a series from its name and latest value. Never saved automatically. */
-export function guessDisplay(name: MetricName, latest: Value | undefined, now = Date.now()): SeriesView | null {
+export function guessDisplay(
+  name: MetricName,
+  latest: Value | undefined,
+  now = Date.now(),
+): SeriesView | null {
   const x = valueToNumber(latest);
   const leaf = name.split(".").pop() ?? name;
-  if (Number.isFinite(x) && /^(time|ts|timestamp|t|wall|wall_time|.*_time|.*_at)$/.test(leaf)) {
+  if (
+    Number.isFinite(x) &&
+    /^(time|ts|timestamp|t|wall|wall_time|.*_time|.*_at)$/.test(leaf)
+  ) {
     const nowS = now / 1000;
     const units: [TsUnit, number][] = [
       ["unix_s", 1],
@@ -143,7 +179,8 @@ export function guessDisplay(name: MetricName, latest: Value | undefined, now = 
     ];
     for (const [unit, f] of units) {
       const s = x / f;
-      if (Math.abs(s - nowS) < 5 * 365 * 86400) return { display: { as: "timestamp", unit } };
+      if (Math.abs(s - nowS) < 5 * 365 * 86400)
+        return { display: { as: "timestamp", unit } };
     }
   }
   return defaultDisplay(name);
@@ -156,13 +193,17 @@ export function guessDisplay(name: MetricName, latest: Value | undefined, now = 
  * `*_per_s` → "/s".
  */
 export function defaultDisplay(name: MetricName): SeriesView | null {
-  if (/_bytes_per_s$/.test(name)) return { display: { as: "bytes" }, unit: "/s" };
+  if (/_bytes_per_s$/.test(name))
+    return { display: { as: "bytes" }, unit: "/s" };
   if (/_bytes$/.test(name)) return { display: { as: "bytes" } };
-  if (/_cores(_total)?$/.test(name)) return { display: { as: "number" }, unit: "cores" };
+  if (/_cores(_total)?$/.test(name))
+    return { display: { as: "number" }, unit: "cores" };
   if (/(^|\.)util$/.test(name)) return { display: { as: "percent" } };
   if (/_per_s$/.test(name)) return { display: { as: "number" }, unit: "/s" };
-  if (/(^|[._])(bytes|mem|memory|rss|vram)($|[._])/.test(name)) return { display: { as: "bytes" } };
-  if (/(^|[._])(lr|learning_rate)$/.test(name)) return { display: NUMBER, log_scale: true };
+  if (/(^|[._])(bytes|mem|memory|rss|vram)($|[._])/.test(name))
+    return { display: { as: "bytes" } };
+  if (/(^|[._])(lr|learning_rate)$/.test(name))
+    return { display: NUMBER, log_scale: true };
   return null;
 }
 
@@ -208,19 +249,41 @@ export function resolveView(
 }
 
 /** The view for a series: saved rules first, then guesses. */
-export function seriesViewOf(v: ResolvedView, name: MetricName): SeriesView | undefined {
+export function seriesViewOf(
+  v: ResolvedView,
+  name: MetricName,
+): SeriesView | undefined {
   return v.series[name] ?? v.guessed[name];
 }
 
-function guessPinned(names: readonly MetricName[], progress: readonly ProgressDef[]): MetricName | null {
-  const used = new Set(progress.flatMap((p) => [p.current, p.total.from === "series" ? p.total.name : ""]));
-  const pref = names.find((n) => /(^|\.)loss$/.test(n)) ?? names.find((n) => /loss/.test(n));
+function guessPinned(
+  names: readonly MetricName[],
+  progress: readonly ProgressDef[],
+): MetricName | null {
+  const used = new Set(
+    progress.flatMap((p) => [
+      p.current,
+      p.total.from === "series" ? p.total.name : "",
+    ]),
+  );
+  const pref =
+    names.find((n) => /(^|\.)loss$/.test(n)) ??
+    names.find((n) => /loss/.test(n));
   if (pref) return pref;
-  return names.find((n) => !used.has(n) && !/(^|\.)(time|ts|timestamp|lr)$/.test(n)) ?? null;
+  return (
+    names.find(
+      (n) => !used.has(n) && !/(^|\.)(time|ts|timestamp|lr)$/.test(n),
+    ) ?? null
+  );
 }
 
 /** Return a copy of `view` (or a new one for `scope`) with one series' rule changed. */
-export function withSeriesView(view: View | undefined, scope: View["scope"], name: MetricName, sv: SeriesView | null): View {
+export function withSeriesView(
+  view: View | undefined,
+  scope: View["scope"],
+  name: MetricName,
+  sv: SeriesView | null,
+): View {
   const base: View = view ?? { scope, x_axis: { x: "time" } };
   const series = { ...(base.series ?? {}) };
   if (sv) series[name] = sv;

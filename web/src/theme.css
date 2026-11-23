@@ -32,8 +32,13 @@
   /* Latte accents are mid-tones: light text on dark accents, Frappé crust (35 38 52) on light ones. */
   /* Latte subtext0 is only 4.1:1 on mantle; secondary text uses subtext1 instead. */
   --muted: var(--ctp-subtext1);
-  --on-red: var(--ctp-base); --on-mauve: var(--ctp-base); --on-blue: var(--ctp-base);
-  --on-sky: 35 38 52; --on-yellow: 35 38 52; --on-peach: 35 38 52; --on-green: 35 38 52;
+  --on-red: var(--ctp-base);
+  --on-mauve: var(--ctp-base);
+  --on-blue: var(--ctp-base);
+  --on-sky: 35 38 52;
+  --on-yellow: 35 38 52;
+  --on-peach: 35 38 52;
+  --on-green: 35 38 52;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
@@ -65,8 +70,13 @@
     --ctp-mantle: 41 44 60;
     --ctp-crust: 35 38 52;
     --muted: var(--ctp-subtext0);
-  --on-red: var(--ctp-crust); --on-mauve: var(--ctp-crust); --on-sky: var(--ctp-crust);
-    --on-yellow: var(--ctp-crust); --on-peach: var(--ctp-crust); --on-blue: var(--ctp-crust); --on-green: var(--ctp-crust);
+    --on-red: var(--ctp-crust);
+    --on-mauve: var(--ctp-crust);
+    --on-sky: var(--ctp-crust);
+    --on-yellow: var(--ctp-crust);
+    --on-peach: var(--ctp-crust);
+    --on-blue: var(--ctp-crust);
+    --on-green: var(--ctp-crust);
     color-scheme: dark;
   }
 }
@@ -98,8 +108,13 @@
   --ctp-mantle: 41 44 60;
   --ctp-crust: 35 38 52;
   --muted: var(--ctp-subtext0);
-  --on-red: var(--ctp-crust); --on-mauve: var(--ctp-crust); --on-sky: var(--ctp-crust);
-  --on-yellow: var(--ctp-crust); --on-peach: var(--ctp-crust); --on-blue: var(--ctp-crust); --on-green: var(--ctp-crust);
+  --on-red: var(--ctp-crust);
+  --on-mauve: var(--ctp-crust);
+  --on-sky: var(--ctp-crust);
+  --on-yellow: var(--ctp-crust);
+  --on-peach: var(--ctp-crust);
+  --on-blue: var(--ctp-crust);
+  --on-green: var(--ctp-crust);
   color-scheme: dark;
 }
 :root[data-theme="latte"] {
@@ -132,8 +147,13 @@
   /* Latte accents are mid-tones: light text on dark accents, Frappé crust (35 38 52) on light ones. */
   /* Latte subtext0 is only 4.1:1 on mantle; secondary text uses subtext1 instead. */
   --muted: var(--ctp-subtext1);
-  --on-red: var(--ctp-base); --on-mauve: var(--ctp-base); --on-blue: var(--ctp-base);
-  --on-sky: 35 38 52; --on-yellow: 35 38 52; --on-peach: 35 38 52; --on-green: 35 38 52;
+  --on-red: var(--ctp-base);
+  --on-mauve: var(--ctp-base);
+  --on-blue: var(--ctp-base);
+  --on-sky: 35 38 52;
+  --on-yellow: 35 38 52;
+  --on-peach: 35 38 52;
+  --on-green: 35 38 52;
   color-scheme: light;
 }
 
@@ -165,6 +185,8 @@
   --color-mantle: rgb(var(--ctp-mantle));
   --color-crust: rgb(var(--ctp-crust));
   --color-muted: rgb(var(--muted));
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono:
+    ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
 }

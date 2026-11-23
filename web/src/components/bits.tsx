@@ -13,25 +13,45 @@ export function runPath(ref: RunRef): string {
   return `/run?r=${encodeURIComponent(ref)}`;
 }
 
-export function StatusBadge({ status, className = "" }: { status: RunStatus; className?: string }) {
+export function StatusBadge({
+  status,
+  className = "",
+}: {
+  status: RunStatus;
+  className?: string;
+}) {
   const c = STATUS_COLOR[status];
   const filled = STATUS_FILLED[status];
   const style = filled
     ? { background: `rgb(var(--ctp-${c}))`, color: `rgb(var(--on-${c}))` }
-    : { background: `rgb(var(--ctp-${c}) / 0.16)`, color: "rgb(var(--ctp-text))" };
+    : {
+        background: `rgb(var(--ctp-${c}) / 0.16)`,
+        color: "rgb(var(--ctp-text))",
+      };
   return (
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-semibold whitespace-nowrap ${className}`}
       style={style}
       title={STATUS_LABEL[status]}
     >
-      {!filled && <span className="inline-block size-2 rounded-full" style={{ background: `rgb(var(--ctp-${c}))` }} />}
+      {!filled && (
+        <span
+          className="inline-block size-2 rounded-full"
+          style={{ background: `rgb(var(--ctp-${c}))` }}
+        />
+      )}
       {STATUS_LABEL[status]}
     </span>
   );
 }
 
-const LEVEL_COLOR: { [L in Level]: string } = { trace: "overlay1", debug: "sapphire", info: "blue", warn: "yellow", error: "red" };
+const LEVEL_COLOR: { [L in Level]: string } = {
+  trace: "overlay1",
+  debug: "sapphire",
+  info: "blue",
+  warn: "yellow",
+  error: "red",
+};
 
 export function LevelBadge({ level }: { level: Level }) {
   const c = LEVEL_COLOR[level];
@@ -39,7 +59,11 @@ export function LevelBadge({ level }: { level: Level }) {
   return (
     <span
       className="inline-block w-12 rounded px-1 text-center text-[11px] font-semibold uppercase"
-      style={strong ? { background: `rgb(var(--ctp-${c}))`, color: `rgb(var(--on-${c}))` } : { background: `rgb(var(--ctp-${c}) / 0.16)` }}
+      style={
+        strong
+          ? { background: `rgb(var(--ctp-${c}))`, color: `rgb(var(--on-${c}))` }
+          : { background: `rgb(var(--ctp-${c}) / 0.16)` }
+      }
     >
       {level}
     </span>
@@ -50,17 +74,33 @@ export function LevelBadge({ level }: { level: Level }) {
 export function Since({ ts, suffix = "" }: { ts: string; suffix?: string }) {
   const now = useNow(1000);
   return (
-    <span className="tabular-nums" title={new Date(parseTs(ts)).toLocaleString()}>
+    <span
+      className="tabular-nums"
+      title={new Date(parseTs(ts)).toLocaleString()}
+    >
       {formatDuration(Math.max(0, now - parseTs(ts)))}
       {suffix}
     </span>
   );
 }
 
-export function RunLink({ run, title, className = "" }: { run: RunRef; title?: string | null; className?: string }) {
+export function RunLink({
+  run,
+  title,
+  className = "",
+}: {
+  run: RunRef;
+  title?: string | null;
+  className?: string;
+}) {
   const { source, name } = splitRunRef(run);
   return (
-    <Link to={runPath(run)} className={`min-w-0 no-underline hover:underline ${className}`} style={{ color: "inherit" }} title={title ? `${title}\n${run}` : run}>
+    <Link
+      to={runPath(run)}
+      className={`min-w-0 no-underline hover:underline ${className}`}
+      style={{ color: "inherit" }}
+      title={title ? `${title}\n${run}` : run}
+    >
       {title ? (
         <span className="font-medium">{title}</span>
       ) : (
@@ -73,11 +113,31 @@ export function RunLink({ run, title, className = "" }: { run: RunRef; title?: s
   );
 }
 
-export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return <div className={`rounded-lg border border-surface0 bg-mantle p-3 ${className}`}>{children}</div>;
+export function Card({
+  children,
+  className = "",
+}: {
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <div
+      className={`rounded-lg border border-surface0 bg-mantle p-3 ${className}`}
+    >
+      {children}
+    </div>
+  );
 }
 
-export function Section({ title, right, children }: { title: ReactNode; right?: ReactNode; children: ReactNode }) {
+export function Section({
+  title,
+  right,
+  children,
+}: {
+  title: ReactNode;
+  right?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <section className="mb-6">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -90,13 +150,20 @@ export function Section({ title, right, children }: { title: ReactNode; right?: 
 }
 
 export function Empty({ children }: { children: ReactNode }) {
-  return <div className="rounded-lg border border-dashed border-surface1 p-4 text-center text-muted">{children}</div>;
+  return (
+    <div className="rounded-lg border border-dashed border-surface1 p-4 text-center text-muted">
+      {children}
+    </div>
+  );
 }
 
 export function ErrorNote({ error }: { error: Error | null | undefined }) {
   if (!error) return null;
   return (
-    <div className="my-2 rounded border border-red/40 bg-red/10 px-3 py-2 text-sm" role="alert">
+    <div
+      className="my-2 rounded border border-red/40 bg-red/10 px-3 py-2 text-sm"
+      role="alert"
+    >
       {error.message}
     </div>
   );
@@ -107,9 +174,16 @@ export function Loading() {
 }
 
 /** A "guess" marker for defaults that aren't saved. */
-export function Guess({ title = "a default guess, not saved" }: { title?: string }) {
+export function Guess({
+  title = "a default guess, not saved",
+}: {
+  title?: string;
+}) {
   return (
-    <span className="ml-1 rounded border border-dashed border-overlay0 px-1 text-[10px] uppercase text-muted" title={title}>
+    <span
+      className="ml-1 rounded border border-dashed border-overlay0 px-1 text-[10px] uppercase text-muted"
+      title={title}
+    >
       guess
     </span>
   );

@@ -9,8 +9,26 @@ import { UPlot, themedAxis } from "./UPlot";
  * Fraction over time, with a dashed projection to 100% at the ETA and a
  * band for the ± spread.
  */
-export function ProgressChart({ history, est, flavor, syncKey, height = 160 }: { history: FracPoint[]; est: Estimate | null; flavor: Flavor; syncKey: string; height?: number }) {
-  const data = useMemo((): uPlot.AlignedData => [history.map((p) => p.t / 1000), history.map((p) => p.f * 100)], [history]);
+export function ProgressChart({
+  history,
+  est,
+  flavor,
+  syncKey,
+  height = 160,
+}: {
+  history: FracPoint[];
+  est: Estimate | null;
+  flavor: Flavor;
+  syncKey: string;
+  height?: number;
+}) {
+  const data = useMemo(
+    (): uPlot.AlignedData => [
+      history.map((p) => p.t / 1000),
+      history.map((p) => p.f * 100),
+    ],
+    [history],
+  );
   const estRef = useRef(est);
   estRef.current = est;
   const lastRef = useRef(history[history.length - 1]);
@@ -29,13 +47,28 @@ export function ProgressChart({ history, est, flavor, syncKey, height = 160 }: {
           if (!e || e.remaining <= 0) return [min, max];
           const span = Math.max(60, max - min);
           const end = (e.eta + e.spread) / 1000;
-          return [min, Math.min(Math.max(max, end + span * 0.03), max + 3 * span)];
+          return [
+            min,
+            Math.min(Math.max(max, end + span * 0.03), max + 3 * span),
+          ];
         },
       },
       y: { range: [0, 100] },
     },
-    axes: [themedAxis(), themedAxis({ size: 44, values: (_u, s) => s.map((v) => `${v}%`) })],
-    series: [{}, { label: "progress", stroke: ctp("blue"), width: 2, fill: ctp("blue", 0.08), points: { show: false } }],
+    axes: [
+      themedAxis(),
+      themedAxis({ size: 44, values: (_u, s) => s.map((v) => `${v}%`) }),
+    ],
+    series: [
+      {},
+      {
+        label: "progress",
+        stroke: ctp("blue"),
+        width: 2,
+        fill: ctp("blue", 0.08),
+        points: { show: false },
+      },
+    ],
     plugins: [
       {
         hooks: {
@@ -71,7 +104,11 @@ export function ProgressChart({ history, est, flavor, syncKey, height = 160 }: {
               ctx.fillStyle = ctp("green");
               ctx.font = `${11 * devicePixelRatio}px system-ui, sans-serif`;
               ctx.textAlign = "right";
-              ctx.fillText(`≈ ${formatClock(e.eta)}`, X(e.eta) - 4 * devicePixelRatio, Y(1) + 14 * devicePixelRatio);
+              ctx.fillText(
+                `≈ ${formatClock(e.eta)}`,
+                X(e.eta) - 4 * devicePixelRatio,
+                Y(1) + 14 * devicePixelRatio,
+              );
               ctx.restore();
             },
           ],
@@ -80,6 +117,18 @@ export function ProgressChart({ history, est, flavor, syncKey, height = 160 }: {
     ],
   });
 
-  if (history.length < 2) return <div className="py-6 text-center text-xs text-muted">Not enough recent points for a chart yet.</div>;
-  return <UPlot optsKey={`progress|${flavor}|${syncKey}`} makeOpts={makeOpts} data={data} height={height} />;
+  if (history.length < 2)
+    return (
+      <div className="py-6 text-center text-xs text-muted">
+        Not enough recent points for a chart yet.
+      </div>
+    );
+  return (
+    <UPlot
+      optsKey={`progress|${flavor}|${syncKey}`}
+      makeOpts={makeOpts}
+      data={data}
+      height={height}
+    />
+  );
 }

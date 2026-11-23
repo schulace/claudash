@@ -13,7 +13,13 @@ export interface UPlotProps {
   className?: string;
 }
 
-export function UPlot({ optsKey, makeOpts, data, height, className }: UPlotProps) {
+export function UPlot({
+  optsKey,
+  makeOpts,
+  data,
+  height,
+  className,
+}: UPlotProps) {
   const box = useRef<HTMLDivElement>(null);
   const chart = useRef<uPlot | null>(null);
   const dataRef = useRef(data);
@@ -25,7 +31,11 @@ export function UPlot({ optsKey, makeOpts, data, height, className }: UPlotProps
     const el = box.current;
     if (!el) return;
     const width = Math.max(100, el.clientWidth);
-    const u = new uPlot({ ...makeRef.current(width), width, height }, dataRef.current, el);
+    const u = new uPlot(
+      { ...makeRef.current(width), width, height },
+      dataRef.current,
+      el,
+    );
     chart.current = u;
     const ro = new ResizeObserver(() => {
       const w = Math.max(100, el.clientWidth);
@@ -58,14 +68,19 @@ export function themedAxis(extra: Partial<uPlot.Axis> = {}): uPlot.Axis {
 }
 
 /** Draw a vertical dashed line at x (in scale units) with a label. */
-export function markerPlugin(getX: () => number | null, label: string, color: () => string): uPlot.Plugin {
+export function markerPlugin(
+  getX: () => number | null,
+  label: string,
+  color: () => string,
+): uPlot.Plugin {
   return {
     hooks: {
       draw: [
         (u) => {
           const x = getX();
           if (x === null) return;
-          const min = u.scales.x?.min, max = u.scales.x?.max;
+          const min = u.scales.x?.min,
+            max = u.scales.x?.max;
           if (min == null || max == null || x < min || x > max) return;
           const px = u.valToPos(x, "x", true);
           const ctx = u.ctx;
@@ -80,8 +95,15 @@ export function markerPlugin(getX: () => number | null, label: string, color: ()
           ctx.setLineDash([]);
           ctx.fillStyle = color();
           ctx.font = `${11 * devicePixelRatio}px system-ui, sans-serif`;
-          ctx.textAlign = px > u.bbox.left + u.bbox.width - 60 * devicePixelRatio ? "right" : "left";
-          ctx.fillText(label, px + (ctx.textAlign === "right" ? -4 : 4) * devicePixelRatio, u.bbox.top + 12 * devicePixelRatio);
+          ctx.textAlign =
+            px > u.bbox.left + u.bbox.width - 60 * devicePixelRatio
+              ? "right"
+              : "left";
+          ctx.fillText(
+            label,
+            px + (ctx.textAlign === "right" ? -4 : 4) * devicePixelRatio,
+            u.bbox.top + 12 * devicePixelRatio,
+          );
           ctx.restore();
         },
       ],

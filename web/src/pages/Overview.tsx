@@ -1,4 +1,12 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import type { RunSummary } from "../gen/RunSummary";
 import type { ProjectInfo } from "../gen/ProjectInfo";
@@ -23,11 +31,24 @@ import {
   type OverviewState,
   type PriorityOf,
 } from "../lib/projects";
-import { Empty, ErrorNote, Guess, Loading, RunLink, Section, Since, StatusBadge } from "../components/bits";
+import {
+  Empty,
+  ErrorNote,
+  Guess,
+  Loading,
+  RunLink,
+  Section,
+  Since,
+  StatusBadge,
+} from "../components/bits";
 import { ProgressBar } from "../components/ProgressBar";
 import { Sparkline } from "../components/Sparkline";
 import { ProjectBarMemo, ProjectSettingsForm } from "../components/ProjectBar";
-import { ArchiveRunButton, ArchivedBadge, ProjectActions } from "../components/actions";
+import {
+  ArchiveRunButton,
+  ArchivedBadge,
+  ProjectActions,
+} from "../components/actions";
 import { compactReadout } from "../lib/resources";
 import { ClaudeActions } from "../components/ClaudeLink";
 import { logsHref } from "../lib/logs";
@@ -37,20 +58,38 @@ const FINISHED_WINDOW_MS = 48 * 3_600_000;
 /** Lets rows link to "focus" without threading the setter everywhere. */
 const FocusCtx = createContext<(under: string | null) => void>(() => {});
 
-function ProjectTag({ id, projects }: { id: string | null; projects: readonly ProjectInfo[] }) {
+function ProjectTag({
+  id,
+  projects,
+}: {
+  id: string | null;
+  projects: readonly ProjectInfo[];
+}) {
   if (id === null) return null;
   const p = projects.find((x) => x.id === id);
   return (
-    <span className="max-w-[10rem] truncate rounded bg-surface0 px-1 text-[11px] text-subtext1" title={id}>
+    <span
+      className="max-w-[10rem] truncate rounded bg-surface0 px-1 text-[11px] text-subtext1"
+      title={id}
+    >
       {p?.name ?? id.split("/").pop()}
     </span>
   );
 }
 
-function NeedsYouCard({ r, projects }: { r: RunSummary; projects: readonly ProjectInfo[] }) {
+function NeedsYouCard({
+  r,
+  projects,
+}: {
+  r: RunSummary;
+  projects: readonly ProjectInfo[];
+}) {
   const c = STATUS_COLOR[r.status];
   return (
-    <div className="flex min-w-0 flex-col gap-1 rounded-lg border bg-mantle p-2.5" style={{ borderColor: `rgb(var(--ctp-${c}) / 0.7)` }}>
+    <div
+      className="flex min-w-0 flex-col gap-1 rounded-lg border bg-mantle p-2.5"
+      style={{ borderColor: `rgb(var(--ctp-${c}) / 0.7)` }}
+    >
       <div className="flex items-center justify-between gap-2">
         <span className="flex min-w-0 items-center gap-1.5">
           <StatusBadge status={r.status} />
@@ -82,7 +121,10 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
   const usage = compactReadout(r.latest);
   const pinned = view?.pinned ?? null;
   return (
-    <div className={`flex min-w-0 flex-col gap-2 border-b border-surface0 py-2 sm:flex-row sm:items-center ${r.archived ? "opacity-60" : ""}`} style={{ paddingLeft: Math.min(depth, 4) * 14 }}>
+    <div
+      className={`flex min-w-0 flex-col gap-2 border-b border-surface0 py-2 sm:flex-row sm:items-center ${r.archived ? "opacity-60" : ""}`}
+      style={{ paddingLeft: Math.min(depth, 4) * 14 }}
+    >
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           {depth > 0 && (
@@ -95,33 +137,57 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
           <span className="text-xs text-muted">
             <Since ts={r.status_since} />
           </span>
-          {n.orphanOf && <span className="truncate text-xs text-muted">· owner {n.orphanOf}</span>}
+          {n.orphanOf && (
+            <span className="truncate text-xs text-muted">
+              · owner {n.orphanOf}
+            </span>
+          )}
           {r.archived && <ArchivedBadge />}
           <ArchiveRunButton r={r} />
           <ClaudeActions run={r.run} attrs={r.attrs} compact />
           {n.children.length > 0 && (
-            <button className="cursor-pointer border-0 bg-transparent p-0 text-xs text-blue underline" onClick={() => focus(r.run)} title="show only this run and what it started">
+            <button
+              className="cursor-pointer border-0 bg-transparent p-0 text-xs text-blue underline"
+              onClick={() => focus(r.run)}
+              title="show only this run and what it started"
+            >
               focus ({countTree(n.children)})
             </button>
           )}
         </div>
         {r.title && <div className="truncate text-xs text-muted">{r.run}</div>}
-        {r.reason && !isFinal(r.status) && <div className="truncate text-xs text-subtext1">{r.reason}</div>}
+        {r.reason && !isFinal(r.status) && (
+          <div className="truncate text-xs text-subtext1">{r.reason}</div>
+        )}
         {usage && (
-          <div className="text-xs tabular-nums text-muted" title="process memory (RSS) · CPU, from the relay">
+          <div
+            className="text-xs tabular-nums text-muted"
+            title="process memory (RSS) · CPU, from the relay"
+          >
             {usage}
           </div>
         )}
         {p && (
           <div className="mt-1.5 max-w-xl">
-            <ProgressBar p={p} attrs={r.attrs} guessed={view?.from.progressGuessed} compact />
+            <ProgressBar
+              p={p}
+              attrs={r.attrs}
+              guessed={view?.from.progressGuessed}
+              compact
+            />
           </div>
         )}
       </div>
       {pinned && (
         <div className="flex items-center">
-          <Sparkline run={r.run} name={pinned} sv={view ? seriesViewOf(view, pinned) : undefined} />
-          {view?.from.pinnedGuessed && <Guess title="sparkline series guessed; pin one on the Fields page" />}
+          <Sparkline
+            run={r.run}
+            name={pinned}
+            sv={view ? seriesViewOf(view, pinned) : undefined}
+          />
+          {view?.from.pinnedGuessed && (
+            <Guess title="sparkline series guessed; pin one on the Fields page" />
+          )}
         </div>
       )}
     </div>
@@ -143,7 +209,9 @@ function Tree({ nodes, depth }: { nodes: RunNode[]; depth: number }) {
           <Tree nodes={n.children} depth={depth + 1} />
         </div>
       ))}
-      {finished.length > 0 && depth > 0 && <FinishedGroup nodes={finished} depth={depth} />}
+      {finished.length > 0 && depth > 0 && (
+        <FinishedGroup nodes={finished} depth={depth} />
+      )}
     </>
   );
 }
@@ -152,7 +220,10 @@ function FinishedGroup({ nodes, depth }: { nodes: RunNode[]; depth: number }) {
   const [open, setOpen] = useState(false);
   return (
     <div style={{ paddingLeft: Math.min(depth, 4) * 14 }}>
-      <button className="my-1 cursor-pointer border-0 bg-transparent p-1 text-xs text-muted hover:text-text" onClick={() => setOpen(!open)}>
+      <button
+        className="my-1 cursor-pointer border-0 bg-transparent p-1 text-xs text-muted hover:text-text"
+        onClick={() => setOpen(!open)}
+      >
         {open ? "▾" : "▸"} {countTree(nodes)} finished
       </button>
       {open && nodes.map((n) => <FinishedRow key={n.run.id} n={n} depth={0} />)}
@@ -164,14 +235,19 @@ function FinishedRow({ n, depth }: { n: RunNode; depth: number }) {
   const r = n.run;
   return (
     <>
-      <div className="flex min-w-0 flex-wrap items-center gap-2 py-1 text-sm" style={{ paddingLeft: depth * 14 }}>
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-2 py-1 text-sm"
+        style={{ paddingLeft: depth * 14 }}
+      >
         <StatusBadge status={r.status} />
         <RunLink run={r.run} title={r.title} className="truncate" />
         {r.archived && <ArchivedBadge />}
         <span className="text-xs text-muted">
           <Since ts={r.status_since} suffix=" ago" />
         </span>
-        {r.reason && <span className="truncate text-xs text-muted">· {r.reason}</span>}
+        {r.reason && (
+          <span className="truncate text-xs text-muted">· {r.reason}</span>
+        )}
       </div>
       {n.children.map((c) => (
         <FinishedRow key={c.run.id} n={c} depth={depth + 1} />
@@ -187,10 +263,16 @@ function RunsBlock({ runs, empty }: { runs: RunSummary[]; empty: ReactNode }) {
   const finishedRoots = tree.filter((n) => !hasActive(n));
   return (
     <>
-      {activeRoots.length === 0 ? <Empty>{empty}</Empty> : <Tree nodes={activeRoots} depth={0} />}
+      {activeRoots.length === 0 ? (
+        <Empty>{empty}</Empty>
+      ) : (
+        <Tree nodes={activeRoots} depth={0} />
+      )}
       {finishedRoots.length > 0 && (
         <details className="mt-2">
-          <summary className="cursor-pointer text-sm text-subtext1">Finished ({countTree(finishedRoots)}, active in the last 48 h)</summary>
+          <summary className="cursor-pointer text-sm text-subtext1">
+            Finished ({countTree(finishedRoots)}, active in the last 48 h)
+          </summary>
           <div className="mt-1">
             {finishedRoots.map((n) => (
               <FinishedRow key={n.run.id} n={n} depth={0} />
@@ -202,21 +284,44 @@ function RunsBlock({ runs, empty }: { runs: RunSummary[]; empty: ReactNode }) {
   );
 }
 
-function GroupHeader({ name, priority, runs, prio, onOpen, project }: { name: string; priority: ProjectInfo["priority"]; runs: RunSummary[]; prio: PriorityOf; onOpen?: () => void; project?: ProjectInfo }) {
+function GroupHeader({
+  name,
+  priority,
+  runs,
+  prio,
+  onOpen,
+  project,
+}: {
+  name: string;
+  priority: ProjectInfo["priority"];
+  runs: RunSummary[];
+  prio: PriorityOf;
+  onOpen?: () => void;
+  project?: ProjectInfo;
+}) {
   const active = runs.filter((r) => !isFinal(r.status)).length;
   const needs = needsYouSorted(runs, prio, Date.now(), true).length;
   return (
     <div className="mb-1 flex flex-wrap items-baseline gap-2 border-b border-surface1 pb-1">
-      <h3 className="m-0 min-w-0 truncate text-[15px] font-semibold" title={project?.id ?? name}>
-        {PRIORITY_MARK[priority] && <span className="mr-1">{PRIORITY_MARK[priority]}</span>}
+      <h3
+        className="m-0 min-w-0 truncate text-[15px] font-semibold"
+        title={project?.id ?? name}
+      >
+        {PRIORITY_MARK[priority] && (
+          <span className="mr-1">{PRIORITY_MARK[priority]}</span>
+        )}
         {name}
       </h3>
       {project?.archived && <ArchivedBadge />}
       <span className="text-xs text-muted">
-        {active} active · {runs.length} runs{needs ? ` · ${needs} need you` : ""}
+        {active} active · {runs.length} runs
+        {needs ? ` · ${needs} need you` : ""}
       </span>
       {onOpen && (
-        <button className="cursor-pointer border-0 bg-transparent p-0 text-xs text-blue underline" onClick={onOpen}>
+        <button
+          className="cursor-pointer border-0 bg-transparent p-0 text-xs text-blue underline"
+          onClick={onOpen}
+        >
           only this
         </button>
       )}
@@ -232,7 +337,17 @@ function GroupHeader({ name, priority, runs, prio, onOpen, project }: { name: st
   );
 }
 
-function Grouped({ runs, projects, prio, onSelect }: { runs: RunSummary[]; projects: readonly ProjectInfo[]; prio: PriorityOf; onSelect: (id: string) => void }) {
+function Grouped({
+  runs,
+  projects,
+  prio,
+  onSelect,
+}: {
+  runs: RunSummary[];
+  projects: readonly ProjectInfo[];
+  prio: PriorityOf;
+  onSelect: (id: string) => void;
+}) {
   const groups = groupByProject(runs, projects);
   const shown = groups.filter((g) => g.priority !== "hidden");
   const hidden = groups.filter((g) => g.priority === "hidden");
@@ -241,11 +356,23 @@ function Grouped({ runs, projects, prio, onSelect }: { runs: RunSummary[]; proje
       {shown.length === 0 && <Empty>No runs.</Empty>}
       {shown.map((g) => (
         <section key={g.id ?? "~none"} className="mb-5">
-          <GroupHeader name={g.name} priority={g.priority} runs={g.runs} prio={prio} onOpen={() => onSelect(g.id ?? NO_PROJECT)} project={projects.find((p) => p.id === g.id)} />
+          <GroupHeader
+            name={g.name}
+            priority={g.priority}
+            runs={g.runs}
+            prio={prio}
+            onOpen={() => onSelect(g.id ?? NO_PROJECT)}
+            project={projects.find((p) => p.id === g.id)}
+          />
           <RunsBlock runs={g.runs} empty="No active runs." />
         </section>
       ))}
-      {hidden.length > 0 && <HiddenRuns runs={hidden.flatMap((g) => g.runs)} label={`${hidden.length} hidden project${hidden.length > 1 ? "s" : ""}`} />}
+      {hidden.length > 0 && (
+        <HiddenRuns
+          runs={hidden.flatMap((g) => g.runs)}
+          label={`${hidden.length} hidden project${hidden.length > 1 ? "s" : ""}`}
+        />
+      )}
     </>
   );
 }
@@ -263,13 +390,29 @@ function HiddenRuns({ runs, label }: { runs: RunSummary[]; label: string }) {
   );
 }
 
-function FocusBar({ state, set, root, ancestors }: { state: OverviewState; set: (s: Partial<OverviewState>) => void; root: RunSummary | undefined; ancestors: string[] }) {
+function FocusBar({
+  state,
+  set,
+  root,
+  ancestors,
+}: {
+  state: OverviewState;
+  set: (s: Partial<OverviewState>) => void;
+  root: RunSummary | undefined;
+  ancestors: string[];
+}) {
   if (!state.under) return null;
   const chain = [...ancestors].reverse();
   return (
-    <nav className="mb-3 flex min-w-0 flex-wrap items-center gap-1 rounded-lg border border-blue/50 bg-blue/10 px-3 py-2 text-sm" aria-label="focus">
+    <nav
+      className="mb-3 flex min-w-0 flex-wrap items-center gap-1 rounded-lg border border-blue/50 bg-blue/10 px-3 py-2 text-sm"
+      aria-label="focus"
+    >
       <span className="text-muted">Focus:</span>
-      <button className="cursor-pointer border-0 bg-transparent p-0 text-blue underline" onClick={() => set({ under: null })}>
+      <button
+        className="cursor-pointer border-0 bg-transparent p-0 text-blue underline"
+        onClick={() => set({ under: null })}
+      >
         all runs
       </button>
       {chain.map((a) => (
@@ -277,7 +420,11 @@ function FocusBar({ state, set, root, ancestors }: { state: OverviewState; set: 
           <span aria-hidden className="text-muted">
             ›
           </span>
-          <button className="max-w-[12rem] cursor-pointer truncate border-0 bg-transparent p-0 text-blue underline" onClick={() => set({ under: a })} title={a}>
+          <button
+            className="max-w-[12rem] cursor-pointer truncate border-0 bg-transparent p-0 text-blue underline"
+            onClick={() => set({ under: a })}
+            title={a}
+          >
             {a}
           </button>
         </span>
@@ -285,10 +432,17 @@ function FocusBar({ state, set, root, ancestors }: { state: OverviewState; set: 
       <span aria-hidden className="text-muted">
         ›
       </span>
-      <span className="min-w-0 max-w-full truncate font-semibold" title={state.under}>
+      <span
+        className="min-w-0 max-w-full truncate font-semibold"
+        title={state.under}
+      >
         {root?.title ?? state.under}
       </span>
-      <button className="btn ml-auto px-2 text-xs" onClick={() => set({ under: null })} aria-label="leave focus">
+      <button
+        className="btn ml-auto px-2 text-xs"
+        onClick={() => set({ under: null })}
+        aria-label="leave focus"
+      >
         ✕ leave focus
       </button>
     </nav>
@@ -301,21 +455,30 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
     <div className="mb-4 rounded-lg border border-surface0 bg-mantle p-3">
       <div className="flex flex-wrap items-baseline gap-2">
         <h1 className="m-0 min-w-0 truncate text-lg font-semibold" title={p.id}>
-          {PRIORITY_MARK[p.priority] && <span className="mr-1">{PRIORITY_MARK[p.priority]}</span>}
+          {PRIORITY_MARK[p.priority] && (
+            <span className="mr-1">{PRIORITY_MARK[p.priority]}</span>
+          )}
           {p.name}
         </h1>
         {p.archived && <ArchivedBadge />}
         <span className="text-xs text-muted">
-          {p.priority} · {p.active} active · {p.runs} runs · {p.needs_you} need you
+          {p.priority} · {p.active} active · {p.runs} runs · {p.needs_you} need
+          you
         </span>
         <Link to={logsHref({ project: p.id })} className="text-xs">
           logs
         </Link>
-        <button className="btn ml-auto px-2 text-xs" onClick={() => setEdit(!edit)}>
+        <button
+          className="btn ml-auto px-2 text-xs"
+          onClick={() => setEdit(!edit)}
+        >
           {edit ? "close" : "priority / label"}
         </button>
       </div>
-      <div className="mt-1 truncate text-xs text-muted" title={[p.id, ...p.roots].join("\n")}>
+      <div
+        className="mt-1 truncate text-xs text-muted"
+        title={[p.id, ...p.roots].join("\n")}
+      >
         {p.id}
         {p.roots.length > 0 && <> · {p.roots.join(", ")}</>}
       </div>
@@ -334,18 +497,42 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
 export function Overview() {
   const [params, setParams] = useSearchParams();
   const state = parseOverviewState(params);
-  const set = (s: Partial<OverviewState>) => setParams(new URLSearchParams(overviewSearch({ ...state, ...s }, params)));
+  const set = (s: Partial<OverviewState>) =>
+    setParams(new URLSearchParams(overviewSearch({ ...state, ...s }, params)));
   const setRef = useRef(set);
   setRef.current = set;
-  const selectProject = useCallback((project: string | null) => setRef.current({ project, under: null }), []);
-  const [after] = useState(() => toRfc3339(Math.floor((Date.now() - FINISHED_WINDOW_MS) / 3_600_000) * 3_600_000));
-  const projectsW = useWatch(state.archived ? { q: "projects", include_archived: true } : { q: "projects" });
+  const selectProject = useCallback(
+    (project: string | null) => setRef.current({ project, under: null }),
+    [],
+  );
+  const [after] = useState(() =>
+    toRfc3339(
+      Math.floor((Date.now() - FINISHED_WINDOW_MS) / 3_600_000) * 3_600_000,
+    ),
+  );
+  const projectsW = useWatch(
+    state.archived
+      ? { q: "projects", include_archived: true }
+      : { q: "projects" },
+  );
   const projects = projectsW.data?.projects ?? [];
   const prio = priorityLookup(projects);
-  const active = useWatch({ q: "runs", ...composeFilter(state, { active: true }) });
-  const finished = useWatch({ q: "runs", ...composeFilter(state, { status: ["done", "error"], last_seen_after: after, limit: 200 }) });
+  const active = useWatch({
+    q: "runs",
+    ...composeFilter(state, { active: true }),
+  });
+  const finished = useWatch({
+    q: "runs",
+    ...composeFilter(state, {
+      status: ["done", "error"],
+      last_seen_after: after,
+      limit: 200,
+    }),
+  });
   // Unfiltered active runs, for the "All" / "No project" badges.
-  const everyActive = useWatch(state.project || state.under ? { q: "runs", active: true } : null);
+  const everyActive = useWatch(
+    state.project || state.under ? { q: "runs", active: true } : null,
+  );
   const focusW = useWatch(state.under ? { q: "run", run: state.under } : null);
   const focusRoot = focusW.data?.summary;
   const now = useNow(10_000);
@@ -357,31 +544,77 @@ export function Overview() {
     if (focusRoot) m.set(focusRoot.id, focusRoot);
     const byRef = new Map([...m.values()].map((r) => [r.run, r]));
     const under = state.under;
-    return [...m.values()].filter((r) => matchesState(state, r, under ? (x) => isDescendant(x, under, byRef) : undefined));
+    return [...m.values()].filter((r) =>
+      matchesState(
+        state,
+        r,
+        under ? (x) => isDescendant(x, under, byRef) : undefined,
+      ),
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active.data, finished.data, focusRoot, state.project, state.under]);
 
-  const selectedProject = state.project && state.project !== NO_PROJECT ? projects.find((p) => p.id === state.project) : undefined;
+  const selectedProject =
+    state.project && state.project !== NO_PROJECT
+      ? projects.find((p) => p.id === state.project)
+      : undefined;
   const showHidden = selectedProject?.priority === "hidden";
-  const needs = needsYouSorted(runs, prio, now, showHidden || state.under !== null);
-  const badgeBase = state.project || state.under ? (everyActive.data?.runs ?? []) : runs;
+  const needs = needsYouSorted(
+    runs,
+    prio,
+    now,
+    showHidden || state.under !== null,
+  );
+  const badgeBase =
+    state.project || state.under ? (everyActive.data?.runs ?? []) : runs;
   const allNeeds = needsYouSorted(badgeBase, prio, now).length;
-  const noneNeeds = needsYouSorted(badgeBase.filter((r) => r.project === null), prio, now).length;
+  const noneNeeds = needsYouSorted(
+    badgeBase.filter((r) => r.project === null),
+    prio,
+    now,
+  ).length;
   // Outside a hidden project's own view, its runs are folded at the bottom.
   const foldHidden = !showHidden && state.under === null;
-  const visibleRuns = foldHidden ? runs.filter((r) => prio(r.project) !== "hidden") : runs;
-  const hiddenRuns = foldHidden ? runs.filter((r) => prio(r.project) === "hidden") : [];
+  const visibleRuns = foldHidden
+    ? runs.filter((r) => prio(r.project) !== "hidden")
+    : runs;
+  const hiddenRuns = foldHidden
+    ? runs.filter((r) => prio(r.project) === "hidden")
+    : [];
 
   if (active.loading && !active.data) return <Loading />;
   return (
     <FocusCtx.Provider value={(under) => set({ under })}>
-      <ProjectBarMemo projects={projects} selected={state.project} onSelect={selectProject} allNeeds={allNeeds} noneNeeds={noneNeeds} />
+      <ProjectBarMemo
+        projects={projects}
+        selected={state.project}
+        onSelect={selectProject}
+        allNeeds={allNeeds}
+        noneNeeds={noneNeeds}
+      />
       {selectedProject && <ProjectHeader p={selectedProject} />}
-      <FocusBar state={state} set={set} root={focusRoot} ancestors={focusW.data?.ancestors ?? []} />
+      <FocusBar
+        state={state}
+        set={set}
+        root={focusRoot}
+        ancestors={focusW.data?.ancestors ?? []}
+      />
       <ErrorNote error={active.error ?? finished.error ?? projectsW.error} />
-      <Section title={<>Needs you {needs.length > 0 && <span className="text-muted">({needs.length})</span>}</>}>
+      <Section
+        title={
+          <>
+            Needs you{" "}
+            {needs.length > 0 && (
+              <span className="text-muted">({needs.length})</span>
+            )}
+          </>
+        }
+      >
         {needs.length === 0 ? (
-          <Empty>Nothing needs you {state.project || state.under ? "here" : "right now"}.</Empty>
+          <Empty>
+            Nothing needs you{" "}
+            {state.project || state.under ? "here" : "right now"}.
+          </Empty>
         ) : (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {needs.map((r) => (
@@ -391,32 +624,58 @@ export function Overview() {
         )}
       </Section>
       <Section
-        title={state.project ? `Runs in ${projectName(state.project, projects)}` : "Runs"}
+        title={
+          state.project
+            ? `Runs in ${projectName(state.project, projects)}`
+            : "Runs"
+        }
         right={
           <span className="flex flex-wrap items-center gap-3 text-sm">
             {!state.project && (
               <label className="flex items-center gap-1">
-                <input type="checkbox" checked={state.group} onChange={(e) => set({ group: e.target.checked })} /> group by project
+                <input
+                  type="checkbox"
+                  checked={state.group}
+                  onChange={(e) => set({ group: e.target.checked })}
+                />{" "}
+                group by project
               </label>
             )}
-            <label className="flex items-center gap-1" title="also show archived runs and projects (dimmed)">
-              <input type="checkbox" checked={state.archived} onChange={(e) => set({ archived: e.target.checked })} /> show archived
+            <label
+              className="flex items-center gap-1"
+              title="also show archived runs and projects (dimmed)"
+            >
+              <input
+                type="checkbox"
+                checked={state.archived}
+                onChange={(e) => set({ archived: e.target.checked })}
+              />{" "}
+              show archived
             </label>
           </span>
         }
       >
         {state.group && !state.project ? (
-          <Grouped runs={runs} projects={projects} prio={prio} onSelect={(project) => set({ project, under: null })} />
+          <Grouped
+            runs={runs}
+            projects={projects}
+            prio={prio}
+            onSelect={(project) => set({ project, under: null })}
+          />
         ) : (
           <>
             <RunsBlock runs={visibleRuns} empty="No active runs." />
-            {hiddenRuns.length > 0 && <HiddenRuns runs={hiddenRuns} label="Hidden projects" />}
+            {hiddenRuns.length > 0 && (
+              <HiddenRuns runs={hiddenRuns} label="Hidden projects" />
+            )}
           </>
         )}
       </Section>
       {state.project && (
         <p className="text-xs text-muted">
-          <Link to={`/?${overviewSearch({ ...state, project: null })}`}>Show all projects</Link>
+          <Link to={`/?${overviewSearch({ ...state, project: null })}`}>
+            Show all projects
+          </Link>
         </p>
       )}
     </FocusCtx.Provider>

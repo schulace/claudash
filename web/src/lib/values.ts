@@ -30,7 +30,8 @@ export function formatNumber(x: number, digits = 4): string {
   if (x === 0) return "0";
   const a = Math.abs(x);
   if (Number.isInteger(x) && a < 1e9) return x.toLocaleString("en-US");
-  if (a >= 1e9 || a < 1e-3) return x.toExponential(digits - 1).replace(/\.?0+e/, "e");
+  if (a >= 1e9 || a < 1e-3)
+    return x.toExponential(digits - 1).replace(/\.?0+e/, "e");
   const s = x.toPrecision(digits);
   return s.includes(".") ? s.replace(/\.?0+$/, "") : s;
 }

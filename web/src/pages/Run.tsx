@@ -20,12 +20,27 @@ import { useNow, useProgress, useResolvedView, useViews } from "../lib/hooks";
 import { findView, seriesViewOf, type ResolvedView } from "../lib/views";
 import { normalize, type Norm } from "../lib/align";
 import { topBars } from "../lib/progress";
-import { formatClock, formatDateTime, formatDuration, parseTs } from "../lib/time";
+import {
+  formatClock,
+  formatDateTime,
+  formatDuration,
+  parseTs,
+} from "../lib/time";
 import { jsonToString } from "../lib/values";
 import { seriesColor, useFlavor } from "../lib/theme";
 import { STATUS_COLOR, STATUS_LABEL, isFinal } from "../lib/status";
 import { splitRunRef } from "../lib/glob";
-import { Card, Empty, ErrorNote, LevelBadge, Loading, RunLink, Section, Since, StatusBadge } from "../components/bits";
+import {
+  Card,
+  Empty,
+  ErrorNote,
+  LevelBadge,
+  Loading,
+  RunLink,
+  Section,
+  Since,
+  StatusBadge,
+} from "../components/bits";
 import { ProgressBar } from "../components/ProgressBar";
 import { ProgressChart } from "../components/ProgressChart";
 import { SeriesChart, type ChartX } from "../components/SeriesChart";
@@ -58,8 +73,21 @@ function RunBody({ d }: { d: RunDetail }) {
         </Section>
       )}
       {view && <ResourcesPanel r={r} names={names} />}
-      {view && <Charts r={r} names={names.filter((n) => !isResourceSeries(n))} view={view} title="Series" />}
-      {view && names.some(isResourceSeries) && <ResourceCharts r={r} names={names.filter(isResourceSeries)} view={view} />}
+      {view && (
+        <Charts
+          r={r}
+          names={names.filter((n) => !isResourceSeries(n))}
+          view={view}
+          title="Series"
+        />
+      )}
+      {view && names.some(isResourceSeries) && (
+        <ResourceCharts
+          r={r}
+          names={names.filter(isResourceSeries)}
+          view={view}
+        />
+      )}
       <Timeline r={r} />
       <div className="grid grid-cols-1 gap-x-6 lg:grid-cols-2">
         <Children d={d} />
@@ -81,7 +109,10 @@ function Header({ d }: { d: RunDetail }) {
   return (
     <div className="mb-5">
       {chain.length > 0 && (
-        <nav className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted" aria-label="owner chain">
+        <nav
+          className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted"
+          aria-label="owner chain"
+        >
           {chain.map((a) => (
             <span key={a} className="flex items-center gap-1">
               <RunLink run={a} /> <span aria-hidden>›</span>
@@ -91,7 +122,12 @@ function Header({ d }: { d: RunDetail }) {
       )}
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge status={r.status} />
-        <h1 className="m-0 min-w-0 flex-1 truncate text-lg font-semibold" title={r.title ? `${r.title}\n${r.run}` : r.run}>{r.title ?? r.run}</h1>
+        <h1
+          className="m-0 min-w-0 flex-1 truncate text-lg font-semibold"
+          title={r.title ? `${r.title}\n${r.run}` : r.run}
+        >
+          {r.title ?? r.run}
+        </h1>
         {r.archived && <ArchivedBadge />}
         {claude && <SurfaceBadge l={claude} />}
       </div>
@@ -106,18 +142,29 @@ function Header({ d }: { d: RunDetail }) {
         </span>
         <span>n = {r.n.toLocaleString()}</span>
         <ProjectLink id={r.project} />
-        <Link to={logsHref({ run: r.run, children: d.children.length > 0 })}>logs{d.children.length > 0 ? " (with children)" : ""}</Link>
+        <Link to={logsHref({ run: r.run, children: d.children.length > 0 })}>
+          logs{d.children.length > 0 ? " (with children)" : ""}
+        </Link>
         <ArchiveRunButton r={r} className="text-xs" />
-        {d.children.length > 0 && <Link to={overviewHref({ under: r.run })}>focus on overview</Link>}
-        <Link to={`/fields/${encodeURIComponent(source)}`}>fields of {source}</Link>
+        {d.children.length > 0 && (
+          <Link to={overviewHref({ under: r.run })}>focus on overview</Link>
+        )}
+        <Link to={`/fields/${encodeURIComponent(source)}`}>
+          fields of {source}
+        </Link>
         <button
           className="cursor-pointer border-0 bg-transparent p-0 text-xs text-red underline"
           disabled={cmd.pending}
           onClick={() => {
-            if (!confirm(`Delete ${r.run} with all its series and events?
+            if (
+              !confirm(`Delete ${r.run} with all its series and events?
 
-Its children are kept (they lose their owner link). This can't be undone.`)) return;
-            void cmd.run({ cmd: "delete_run", run: r.run }).then(() => nav("/"));
+Its children are kept (they lose their owner link). This can't be undone.`)
+            )
+              return;
+            void cmd
+              .run({ cmd: "delete_run", run: r.run })
+              .then(() => nav("/"));
           }}
         >
           delete run
@@ -134,7 +181,15 @@ Its children are kept (they lose their owner link). This can't be undone.`)) ret
   );
 }
 
-function ProgressBlock({ r, view, top }: { r: RunSummary; view: ResolvedView; top: ProgressDef }) {
+function ProgressBlock({
+  r,
+  view,
+  top,
+}: {
+  r: RunSummary;
+  view: ResolvedView;
+  top: ProgressDef;
+}) {
   const p = useProgress(r, view, top);
   const flavor = useFlavor();
   if (!p) return null;
@@ -143,12 +198,18 @@ function ProgressBlock({ r, view, top }: { r: RunSummary; view: ResolvedView; to
       <ProgressBar p={p} attrs={r.attrs} guessed={view.from.progressGuessed} />
       {!isFinal(r.status) && (
         <div className="mt-2">
-          <ProgressChart history={p.history} est={p.estimate} flavor={flavor} syncKey={`progress:${r.run}`} />
+          <ProgressChart
+            history={p.history}
+            est={p.estimate}
+            flavor={flavor}
+            syncKey={`progress:${r.run}`}
+          />
         </div>
       )}
       {p.estimate && (
         <div className="mt-1 text-xs text-muted">
-          rate {(p.estimate.rate * 3_600_000 * 100).toFixed(1)}%/h from {p.estimate.used} points
+          rate {(p.estimate.rate * 3_600_000 * 100).toFixed(1)}%/h from{" "}
+          {p.estimate.used} points
         </div>
       )}
     </Card>
@@ -165,7 +226,17 @@ function parseXKey(k: string): XAxis {
   return { x: k as "time" | "n" | "step" };
 }
 
-function Charts({ r, names, view, title }: { r: RunSummary; names: string[]; view: ResolvedView; title: string }) {
+function Charts({
+  r,
+  names,
+  view,
+  title,
+}: {
+  r: RunSummary;
+  names: string[];
+  view: ResolvedView;
+  title: string;
+}) {
   const flavor = useFlavor();
   const views = useViews();
   const cmd = useCommand();
@@ -174,7 +245,9 @@ function Charts({ r, names, view, title }: { r: RunSummary; names: string[]; vie
   const [logOverride, setLogOverride] = useState<{ [k: string]: boolean }>({});
   const [showHidden, setShowHidden] = useState(false);
   const xAxis = xk ? parseXKey(xk) : view.x_axis;
-  const w = useWatch(names.length ? { q: "series", run: r.run, names, max_points: 1500 } : null);
+  const w = useWatch(
+    names.length ? { q: "series", run: r.run, names, max_points: 1500 } : null,
+  );
   const norms = useMemo(() => {
     const m = new Map<string, Norm>();
     for (const s of w.data?.series ?? []) m.set(s.name, normalize(s));
@@ -182,14 +255,26 @@ function Charts({ r, names, view, title }: { r: RunSummary; names: string[]; vie
   }, [w.data]);
   const tops = topBars(view.progress);
   const p = useProgress(r, view, tops[0]);
-  const finishAt = p?.estimate && p.estimate.remaining > 0 ? p.estimate.eta : null;
-  const x: ChartX = { axis: xAxis, norm: xAxis.x === "series" ? norms.get(xAxis.name) : undefined, view: xAxis.x === "series" ? seriesViewOf(view, xAxis.name) : undefined };
-  const visible = names.filter((n) => (showHidden || !view.series[n]?.hidden) && !(xAxis.x === "series" && xAxis.name === n));
+  const finishAt =
+    p?.estimate && p.estimate.remaining > 0 ? p.estimate.eta : null;
+  const x: ChartX = {
+    axis: xAxis,
+    norm: xAxis.x === "series" ? norms.get(xAxis.name) : undefined,
+    view: xAxis.x === "series" ? seriesViewOf(view, xAxis.name) : undefined,
+  };
+  const visible = names.filter(
+    (n) =>
+      (showHidden || !view.series[n]?.hidden) &&
+      !(xAxis.x === "series" && xAxis.name === n),
+  );
   const hiddenCount = names.filter((n) => view.series[n]?.hidden).length;
   const { source } = splitRunRef(r.run);
   const saveX = () => {
     const scope = { scope: "source" as const, source };
-    const base = findView(views, scope) ?? { scope, x_axis: { x: "time" as const } };
+    const base = findView(views, scope) ?? {
+      scope,
+      x_axis: { x: "time" as const },
+    };
     void cmd.run({ cmd: "put_view", ...base, x_axis: xAxis });
   };
   return (
@@ -199,7 +284,11 @@ function Charts({ r, names, view, title }: { r: RunSummary; names: string[]; vie
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <label className="flex items-center gap-1">
             x
-            <select className="field" value={xKey(xAxis)} onChange={(e) => setXk(e.target.value)}>
+            <select
+              className="field"
+              value={xKey(xAxis)}
+              onChange={(e) => setXk(e.target.value)}
+            >
               <option value="time">time</option>
               <option value="n">message n</option>
               <option value="step">step (or n)</option>
@@ -211,18 +300,41 @@ function Charts({ r, names, view, title }: { r: RunSummary; names: string[]; vie
             </select>
           </label>
           {xk && xKey(xAxis) !== xKey(view.x_axis) && (
-            <button className="btn text-xs" onClick={saveX} disabled={cmd.pending} title={`Save as the default x-axis in the ${source} view`}>
+            <button
+              className="btn text-xs"
+              onClick={saveX}
+              disabled={cmd.pending}
+              title={`Save as the default x-axis in the ${source} view`}
+            >
               save for {source}
             </button>
           )}
-          <label className="flex items-center gap-1" title="Exponential moving average">
+          <label
+            className="flex items-center gap-1"
+            title="Exponential moving average"
+          >
             smooth
-            <input type="range" min={0} max={0.99} step={0.01} value={smoothing} onChange={(e) => setSmoothing(Number(e.target.value))} className="w-24" />
-            <span className="w-8 tabular-nums text-xs">{smoothing.toFixed(2)}</span>
+            <input
+              type="range"
+              min={0}
+              max={0.99}
+              step={0.01}
+              value={smoothing}
+              onChange={(e) => setSmoothing(Number(e.target.value))}
+              className="w-24"
+            />
+            <span className="w-8 tabular-nums text-xs">
+              {smoothing.toFixed(2)}
+            </span>
           </label>
           {hiddenCount > 0 && (
             <label className="flex items-center gap-1 text-xs">
-              <input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} /> hidden ({hiddenCount})
+              <input
+                type="checkbox"
+                checked={showHidden}
+                onChange={(e) => setShowHidden(e.target.checked)}
+              />{" "}
+              hidden ({hiddenCount})
             </label>
           )}
         </div>
@@ -242,11 +354,25 @@ function Charts({ r, names, view, title }: { r: RunSummary; names: string[]; vie
                 <div className="mb-1 flex items-center justify-between gap-2 text-sm">
                   <span className="truncate font-medium" title={n}>
                     {sv?.label ? `${sv.label} ` : ""}
-                    <span className="text-xs text-muted">{sv?.label ? n : <span className="text-text">{n}</span>}</span>
-                    {sv?.unit && <span className="text-xs text-muted"> ({sv.unit})</span>}
+                    <span className="text-xs text-muted">
+                      {sv?.label ? n : <span className="text-text">{n}</span>}
+                    </span>
+                    {sv?.unit && (
+                      <span className="text-xs text-muted"> ({sv.unit})</span>
+                    )}
                   </span>
                   <label className="flex shrink-0 items-center gap-1 text-xs text-muted">
-                    <input type="checkbox" checked={log} onChange={(e) => setLogOverride({ ...logOverride, [n]: e.target.checked })} /> log
+                    <input
+                      type="checkbox"
+                      checked={log}
+                      onChange={(e) =>
+                        setLogOverride({
+                          ...logOverride,
+                          [n]: e.target.checked,
+                        })
+                      }
+                    />{" "}
+                    log
                   </label>
                 </div>
                 {norm ? (
@@ -264,7 +390,11 @@ function Charts({ r, names, view, title }: { r: RunSummary; names: string[]; vie
                 ) : (
                   <div className="h-[180px]" />
                 )}
-                {norm?.bucketed && <div className="text-[10px] text-muted">server-side buckets (avg)</div>}
+                {norm?.bucketed && (
+                  <div className="text-[10px] text-muted">
+                    server-side buckets (avg)
+                  </div>
+                )}
               </Card>
             );
           })}
@@ -284,21 +414,56 @@ interface Segment {
 }
 
 /** Status segments from `status` events (assumed: name "status", attrs.status). */
-export function segmentsFrom(events: { ts: string; attrs?: { [k: string]: JsonValue } }[], r: RunSummary, now: number): Segment[] {
+export function segmentsFrom(
+  events: { ts: string; attrs?: { [k: string]: JsonValue } }[],
+  r: RunSummary,
+  now: number,
+): Segment[] {
   const pts = events
-    .map((e) => ({ t: parseTs(e.ts), status: e.attrs?.status, reason: e.attrs?.reason }))
-    .filter((p): p is { t: number; status: RunStatus; reason: JsonValue | undefined } => typeof p.status === "string" && p.status in STATUS_COLOR)
+    .map((e) => ({
+      t: parseTs(e.ts),
+      status: e.attrs?.status,
+      reason: e.attrs?.reason,
+    }))
+    .filter(
+      (
+        p,
+      ): p is { t: number; status: RunStatus; reason: JsonValue | undefined } =>
+        typeof p.status === "string" && p.status in STATUS_COLOR,
+    )
     .sort((a, b) => a.t - b.t);
   const start = parseTs(r.first_seen);
   const segs: Segment[] = [];
   if (pts.length === 0 || pts[0]!.t > start + 1000) {
-    segs.push({ status: pts.length ? "running" : r.status, from: start, to: pts[0]?.t ?? now, reason: null });
+    segs.push({
+      status: pts.length ? "running" : r.status,
+      from: start,
+      to: pts[0]?.t ?? now,
+      reason: null,
+    });
   }
-  pts.forEach((p, i) => segs.push({ status: p.status, from: p.t, to: pts[i + 1]?.t ?? now, reason: typeof p.reason === "string" ? p.reason : null }));
+  pts.forEach((p, i) =>
+    segs.push({
+      status: p.status,
+      from: p.t,
+      to: pts[i + 1]?.t ?? now,
+      reason: typeof p.reason === "string" ? p.reason : null,
+    }),
+  );
   if (segs.length) {
     const last = segs[segs.length - 1]!;
-    if (last.status !== r.status) segs.push({ status: r.status, from: parseTs(r.status_since), to: now, reason: r.reason });
-    if (isFinal(r.status)) segs[segs.length - 1]!.to = Math.max(segs[segs.length - 1]!.from, parseTs(r.status_since));
+    if (last.status !== r.status)
+      segs.push({
+        status: r.status,
+        from: parseTs(r.status_since),
+        to: now,
+        reason: r.reason,
+      });
+    if (isFinal(r.status))
+      segs[segs.length - 1]!.to = Math.max(
+        segs[segs.length - 1]!.from,
+        parseTs(r.status_since),
+      );
   }
   return segs;
 }
@@ -306,17 +471,33 @@ export function segmentsFrom(events: { ts: string; attrs?: { [k: string]: JsonVa
 function Timeline({ r }: { r: RunSummary }) {
   const w = useWatch({ q: "events", run: r.run, name: "status", limit: 500 });
   const now = useNow(5000);
-  const segs = useMemo(() => segmentsFrom(w.data?.events ?? [], r, isFinal(r.status) ? parseTs(r.status_since) : now), [w.data, r, now]);
+  const segs = useMemo(
+    () =>
+      segmentsFrom(
+        w.data?.events ?? [],
+        r,
+        isFinal(r.status) ? parseTs(r.status_since) : now,
+      ),
+    [w.data, r, now],
+  );
   if (segs.length === 0) return null;
   const t0 = segs[0]!.from;
   const t1 = Math.max(segs[segs.length - 1]!.to, t0 + 1);
   return (
     <Section title="State timeline">
-      <div className="flex h-5 w-full overflow-hidden rounded bg-surface0" role="img" aria-label="state timeline">
+      <div
+        className="flex h-5 w-full overflow-hidden rounded bg-surface0"
+        role="img"
+        aria-label="state timeline"
+      >
         {segs.map((s, i) => (
           <div
             key={i}
-            style={{ width: `${((s.to - s.from) / (t1 - t0)) * 100}%`, background: `rgb(var(--ctp-${STATUS_COLOR[s.status]}))`, minWidth: s.to > s.from ? 1 : 0 }}
+            style={{
+              width: `${((s.to - s.from) / (t1 - t0)) * 100}%`,
+              background: `rgb(var(--ctp-${STATUS_COLOR[s.status]}))`,
+              minWidth: s.to > s.from ? 1 : 0,
+            }}
             title={`${STATUS_LABEL[s.status]} ${formatClock(s.from)} – ${formatClock(s.to)} (${formatDuration(s.to - s.from)})${s.reason ? `: ${s.reason}` : ""}`}
           />
         ))}
@@ -326,7 +507,9 @@ function Timeline({ r }: { r: RunSummary }) {
         <span>{formatClock(t1)}</span>
       </div>
       <details className="mt-1 text-xs">
-        <summary className="cursor-pointer text-muted">{segs.length} changes</summary>
+        <summary className="cursor-pointer text-muted">
+          {segs.length} changes
+        </summary>
         <ul className="m-0 mt-1 list-none p-0">
           {segs
             .slice()
@@ -334,10 +517,16 @@ function Timeline({ r }: { r: RunSummary }) {
             .slice(0, 50)
             .map((s, i) => (
               <li key={i} className="flex flex-wrap items-center gap-2 py-0.5">
-                <span className="w-28 tabular-nums text-muted">{formatClock(s.from, now, true)}</span>
+                <span className="w-28 tabular-nums text-muted">
+                  {formatClock(s.from, now, true)}
+                </span>
                 <StatusBadge status={s.status} />
-                <span className="tabular-nums text-muted">{formatDuration(s.to - s.from)}</span>
-                {s.reason && <span className="truncate text-subtext1">{s.reason}</span>}
+                <span className="tabular-nums text-muted">
+                  {formatDuration(s.to - s.from)}
+                </span>
+                {s.reason && (
+                  <span className="truncate text-subtext1">{s.reason}</span>
+                )}
               </li>
             ))}
         </ul>
@@ -350,12 +539,17 @@ function Timeline({ r }: { r: RunSummary }) {
 
 function Children({ d }: { d: RunDetail }) {
   if (d.children.length === 0) return null;
-  const kids = d.children.slice().sort((a, b) => parseTs(b.first_seen) - parseTs(a.first_seen));
+  const kids = d.children
+    .slice()
+    .sort((a, b) => parseTs(b.first_seen) - parseTs(a.first_seen));
   return (
     <Section title={`Children (${kids.length})`}>
       <ul className="m-0 list-none p-0">
         {kids.map((c) => (
-          <li key={c.id} className="flex min-w-0 flex-wrap items-center gap-2 border-b border-surface0 py-1">
+          <li
+            key={c.id}
+            className="flex min-w-0 flex-wrap items-center gap-2 border-b border-surface0 py-1"
+          >
             <StatusBadge status={c.status} />
             <RunLink run={c.run} title={c.title} className="truncate" />
             <span className="text-xs text-muted">
@@ -370,13 +564,18 @@ function Children({ d }: { d: RunDetail }) {
 
 function Leases({ run }: { run: string }) {
   const w = useWatch({ q: "resources" });
-  const leases = (w.data?.resources ?? []).flatMap((res) => [...res.holders, ...res.queue].filter((l) => l.holder === run));
+  const leases = (w.data?.resources ?? []).flatMap((res) =>
+    [...res.holders, ...res.queue].filter((l) => l.holder === run),
+  );
   if (leases.length === 0) return null;
   return (
     <Section title="Leases">
       <ul className="m-0 list-none p-0 text-sm">
         {leases.map((l) => (
-          <li key={l.id} className="flex flex-wrap items-center gap-2 border-b border-surface0 py-1">
+          <li
+            key={l.id}
+            className="flex flex-wrap items-center gap-2 border-b border-surface0 py-1"
+          >
             <Link to="/resources" className="font-medium">
               {l.resource}
             </Link>
@@ -392,7 +591,9 @@ function Leases({ run }: { run: string }) {
             ) : (
               <span className="text-xs text-muted">{l.state.state}</span>
             )}
-            {l.note && <span className="truncate text-xs text-muted">{l.note}</span>}
+            {l.note && (
+              <span className="truncate text-xs text-muted">{l.note}</span>
+            )}
           </li>
         ))}
       </ul>
@@ -402,7 +603,8 @@ function Leases({ run }: { run: string }) {
 
 function flatten(prefix: string, v: JsonValue, out: [string, string][]) {
   if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-    for (const [k, x] of Object.entries(v)) flatten(prefix ? `${prefix}.${k}` : k, x, out);
+    for (const [k, x] of Object.entries(v))
+      flatten(prefix ? `${prefix}.${k}` : k, x, out);
   } else out.push([prefix, jsonToString(v)]);
 }
 
@@ -437,7 +639,11 @@ function Events({ run }: { run: string }) {
       right={
         <label className="flex items-center gap-1 text-sm">
           level ≥
-          <select className="field" value={min} onChange={(e) => setMin(e.target.value as Level)}>
+          <select
+            className="field"
+            value={min}
+            onChange={(e) => setMin(e.target.value as Level)}
+          >
             {LEVELS.map((l) => (
               <option key={l} value={l}>
                 {l}
@@ -465,18 +671,27 @@ function EventRow({ e, now }: { e: EventView; now: number }) {
   const d = describeEvent(e);
   return (
     <li className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-b border-surface0 py-1">
-      <span className="w-[5.5rem] shrink-0 tabular-nums text-xs text-muted" title={e.ts}>
+      <span
+        className="w-[5.5rem] shrink-0 tabular-nums text-xs text-muted"
+        title={e.ts}
+      >
         {formatClock(parseTs(e.ts), now, true)}
       </span>
       <LevelBadge level={e.level} />
       {d.tag && <span className="font-mono text-xs text-mauve">{d.tag}</span>}
       {d.status && <StatusBadge status={d.status} />}
       <span className="min-w-0 flex-1 break-words">{d.text}</span>
-      {d.block && <pre className="m-0 mt-1 max-h-60 w-full overflow-auto whitespace-pre-wrap break-all rounded bg-crust/40 p-2 font-mono text-xs">{d.block}</pre>}
+      {d.block && (
+        <pre className="m-0 mt-1 max-h-60 w-full overflow-auto whitespace-pre-wrap break-all rounded bg-crust/40 p-2 font-mono text-xs">
+          {d.block}
+        </pre>
+      )}
       {d.rest && (
         <details className="w-full pl-[5.5rem] text-xs">
           <summary className="cursor-pointer text-muted">attrs</summary>
-          <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-all font-mono">{JSON.stringify(d.rest, null, 2)}</pre>
+          <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-all font-mono">
+            {JSON.stringify(d.rest, null, 2)}
+          </pre>
         </details>
       )}
     </li>
@@ -492,10 +707,16 @@ function ProjectLink({ id }: { id: string | null }) {
   return (
     <span>
       project{" "}
-      <Link to={overviewHref({ project: id })} title={tip} className="font-medium">
+      <Link
+        to={overviewHref({ project: id })}
+        title={tip}
+        className="font-medium"
+      >
         {p?.name ?? projectName(id, undefined)}
       </Link>
-      {p && p.priority !== "normal" && <span className="text-muted"> ({p.priority})</span>}
+      {p && p.priority !== "normal" && (
+        <span className="text-muted"> ({p.priority})</span>
+      )}
     </span>
   );
 }
@@ -503,15 +724,23 @@ function ProjectLink({ id }: { id: string | null }) {
 /** Compact process / GPU readout with sparklines, when the relay sends stats. */
 function ResourcesPanel({ r, names }: { r: RunSummary; names: string[] }) {
   const tiles = resourceReadouts(r.latest);
-  if (tiles.length === 0 || !names.some((n) => n.startsWith("proc.") || n.startsWith("gpu."))) return null;
+  if (
+    tiles.length === 0 ||
+    !names.some((n) => n.startsWith("proc.") || n.startsWith("gpu."))
+  )
+    return null;
   return (
     <Section title="Resources">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
         {tiles.map((t) => (
           <Card key={t.key} className="min-w-0 p-2">
             <div className="truncate text-xs text-muted">{t.label}</div>
-            <div className="truncate text-[15px] font-semibold tabular-nums">{t.value}</div>
-            <div className="truncate text-xs tabular-nums text-subtext1">{t.sub ?? " "}</div>
+            <div className="truncate text-[15px] font-semibold tabular-nums">
+              {t.value}
+            </div>
+            <div className="truncate text-xs tabular-nums text-subtext1">
+              {t.sub ?? " "}
+            </div>
             <MiniSpark run={r.run} name={t.series} />
           </Card>
         ))}
@@ -527,30 +756,68 @@ function MiniSpark({ run, name }: { run: string; name: string }) {
   const path = useMemo(() => {
     if (!s) return "";
     const n = normalize(s);
-    const pts = n.ts_ms.map((t, i) => [t, n.v[i]!] as const).filter(([, y]) => Number.isFinite(y));
+    const pts = n.ts_ms
+      .map((t, i) => [t, n.v[i]!] as const)
+      .filter(([, y]) => Number.isFinite(y));
     if (pts.length < 2) return "";
-    const x0 = pts[0]![0], x1 = pts[pts.length - 1]![0];
-    let lo = Infinity, hi = -Infinity;
+    const x0 = pts[0]![0],
+      x1 = pts[pts.length - 1]![0];
+    let lo = Infinity,
+      hi = -Infinity;
     for (const [, y] of pts) {
       lo = Math.min(lo, y);
       hi = Math.max(hi, y);
     }
-    return pts.map(([x, y], i) => `${i ? "L" : "M"}${(((x - x0) / Math.max(1, x1 - x0)) * 100).toFixed(1)},${(hi > lo ? 22 - ((y - lo) / (hi - lo)) * 20 : 12).toFixed(1)}`).join("");
+    return pts
+      .map(
+        ([x, y], i) =>
+          `${i ? "L" : "M"}${(((x - x0) / Math.max(1, x1 - x0)) * 100).toFixed(1)},${(hi > lo ? 22 - ((y - lo) / (hi - lo)) * 20 : 12).toFixed(1)}`,
+      )
+      .join("");
   }, [s]);
   return (
-    <svg viewBox="0 0 100 24" preserveAspectRatio="none" className="mt-1 block h-6 w-full" aria-hidden>
-      {path && <path d={path} fill="none" stroke="rgb(var(--ctp-sapphire))" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
+    <svg
+      viewBox="0 0 100 24"
+      preserveAspectRatio="none"
+      className="mt-1 block h-6 w-full"
+      aria-hidden
+    >
+      {path && (
+        <path
+          d={path}
+          fill="none"
+          stroke="rgb(var(--ctp-sapphire))"
+          strokeWidth={1.5}
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
     </svg>
   );
 }
 
 /** `proc.*` / `gpu.*` / `host.*` charts, folded by default and only fetched when opened. */
-function ResourceCharts({ r, names, view }: { r: RunSummary; names: string[]; view: ResolvedView }) {
+function ResourceCharts({
+  r,
+  names,
+  view,
+}: {
+  r: RunSummary;
+  names: string[];
+  view: ResolvedView;
+}) {
   const [open, setOpen] = useState(false);
   return (
-    <details className="mb-6" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
-      <summary className="mb-2 cursor-pointer text-[15px] font-semibold">Process and GPU charts ({names.length})</summary>
-      {open && <Charts r={r} names={names} view={view} title="Process and GPU" />}
+    <details
+      className="mb-6"
+      open={open}
+      onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}
+    >
+      <summary className="mb-2 cursor-pointer text-[15px] font-semibold">
+        Process and GPU charts ({names.length})
+      </summary>
+      {open && (
+        <Charts r={r} names={names} view={view} title="Process and GPU" />
+      )}
     </details>
   );
 }

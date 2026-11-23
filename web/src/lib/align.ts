@@ -47,7 +47,9 @@ export interface Aligned {
 
 /** Index of the last element of sorted `arr` that is ≤ `x`, or −1. */
 export function lastAtOrBefore(arr: readonly number[], x: number): number {
-  let lo = 0, hi = arr.length - 1, ans = -1;
+  let lo = 0,
+    hi = arr.length - 1,
+    ans = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
     if (arr[mid]! <= x) {
@@ -71,7 +73,12 @@ export interface AlignOpts {
  * - `series`: the x series' value from the same message, or the latest
  *   before it (as-of join on `n`), so sparse x series still work.
  */
-export function align(xAxis: XAxis, ys: readonly Norm[], xSeries?: Norm, opts: AlignOpts = {}): Aligned {
+export function align(
+  xAxis: XAxis,
+  ys: readonly Norm[],
+  xSeries?: Norm,
+  opts: AlignOpts = {},
+): Aligned {
   const rows = new Map<number, (number | null)[]>();
   const put = (x: number, col: number, y: number) => {
     if (!Number.isFinite(x)) return;
@@ -84,7 +91,9 @@ export function align(xAxis: XAxis, ys: readonly Norm[], xSeries?: Norm, opts: A
   };
   let xs: { n: number[]; v: number[] } | null = null;
   if (xAxis.x === "series" && xSeries) {
-    const idx = xSeries.n.map((_, i) => i).sort((a, b) => xSeries.n[a]! - xSeries.n[b]!);
+    const idx = xSeries.n
+      .map((_, i) => i)
+      .sort((a, b) => xSeries.n[a]! - xSeries.n[b]!);
     xs = { n: idx.map((i) => xSeries.n[i]!), v: idx.map((i) => xSeries.v[i]!) };
   }
   const tx = opts.xTransform ?? ((x: number) => x);
@@ -113,7 +122,9 @@ export function align(xAxis: XAxis, ys: readonly Norm[], xSeries?: Norm, opts: A
     }
   });
   const x = [...rows.keys()].sort((a, b) => a - b);
-  const out: (number | null)[][] = ys.map(() => new Array<number | null>(x.length).fill(null));
+  const out: (number | null)[][] = ys.map(() =>
+    new Array<number | null>(x.length).fill(null),
+  );
   x.forEach((xv, i) => {
     const row = rows.get(xv)!;
     row.forEach((y, c) => (out[c]![i] = y));
@@ -125,7 +136,10 @@ export function align(xAxis: XAxis, ys: readonly Norm[], xSeries?: Norm, opts: A
  * Debiased exponential moving average (TensorBoard-style) over non-null
  * values. `weight` in [0, 1): 0 = no smoothing.
  */
-export function ema(ys: readonly (number | null)[], weight: number): (number | null)[] {
+export function ema(
+  ys: readonly (number | null)[],
+  weight: number,
+): (number | null)[] {
   if (weight <= 0) return ys.slice();
   let last = 0;
   let k = 0;

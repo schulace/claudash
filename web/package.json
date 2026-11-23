@@ -10,7 +10,9 @@
     "test": "bun test",
     "typecheck": "bun x --bun tsc --noEmit",
     "mock": "bun run mock/server.ts",
-    "dev:mock": "bun run mock/dev.ts"
+    "dev:mock": "bun run mock/dev.ts",
+    "fmt": "bun x --bun prettier --write src mock",
+    "fmt:check": "bun x --bun prettier --check src mock"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.3",
@@ -27,6 +29,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
+    "prettier": "^3.10.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"

@@ -15,7 +15,8 @@ export interface ClaudeLink {
   rawSurface: string | null;
 }
 
-const str = (v: JsonValue | undefined): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+const str = (v: JsonValue | undefined): string | null =>
+  typeof v === "string" && v.trim() ? v.trim() : null;
 
 /** A safe link: https on claude.ai itself (no lookalike hosts, no `javascript:`). */
 export function safeClaudeUrl(v: JsonValue | undefined): string | null {
@@ -23,13 +24,18 @@ export function safeClaudeUrl(v: JsonValue | undefined): string | null {
   if (!s || !s.startsWith(CLAUDE_URL_PREFIX)) return null;
   try {
     const u = new URL(s);
-    return u.protocol === "https:" && u.hostname === "claude.ai" ? u.toString() : null;
+    return u.protocol === "https:" && u.hostname === "claude.ai"
+      ? u.toString()
+      : null;
   } catch {
     return null;
   }
 }
 
-export function surfaceLabel(raw: string | null, hasUrl: boolean): ClaudeLink["surface"] {
+export function surfaceLabel(
+  raw: string | null,
+  hasUrl: boolean,
+): ClaudeLink["surface"] {
   switch (raw) {
     case "cloud":
       return "cloud";
@@ -48,12 +54,21 @@ export function surfaceLabel(raw: string | null, hasUrl: boolean): ClaudeLink["s
 }
 
 /** The link info for a run, or null if it isn't a Claude Code session with any of it. */
-export function claudeLink(run: string, attrs: { [k: string]: JsonValue }): ClaudeLink | null {
+export function claudeLink(
+  run: string,
+  attrs: { [k: string]: JsonValue },
+): ClaudeLink | null {
   if (!run.startsWith("claude-code/")) return null;
   const url = safeClaudeUrl(attrs.claude_url);
   const resume = str(attrs.claude_resume);
   const title = str(attrs.claude_title);
   const rawSurface = str(attrs.claude_surface);
   if (!url && !resume && !title) return null;
-  return { url, resume, title, surface: surfaceLabel(rawSurface, url !== null), rawSurface };
+  return {
+    url,
+    resume,
+    title,
+    surface: surfaceLabel(rawSurface, url !== null),
+    rawSurface,
+  };
 }

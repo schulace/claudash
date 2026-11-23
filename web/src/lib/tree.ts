@@ -16,7 +16,8 @@ export interface RunNode {
  */
 export function buildTree(runs: readonly RunSummary[]): RunNode[] {
   const byRef = new Map<RunRef, RunNode>();
-  for (const r of runs) byRef.set(r.run, { run: r, children: [], orphanOf: null });
+  for (const r of runs)
+    byRef.set(r.run, { run: r, children: [], orphanOf: null });
   const roots: RunNode[] = [];
   const ancestorIs = (node: RunNode, target: RunNode): boolean => {
     let cur: RunNode | undefined = node;
@@ -30,7 +31,8 @@ export function buildTree(runs: readonly RunSummary[]): RunNode[] {
   };
   for (const node of byRef.values()) {
     const owner = node.run.owner ? byRef.get(node.run.owner) : undefined;
-    if (owner && owner !== node && !ancestorIs(owner, node)) owner.children.push(node);
+    if (owner && owner !== node && !ancestorIs(owner, node))
+      owner.children.push(node);
     else {
       node.orphanOf = node.run.owner && !owner ? node.run.owner : null;
       roots.push(node);

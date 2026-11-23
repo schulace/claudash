@@ -115,11 +115,44 @@ const DEFAULT_TTL_MS = 5 * 60_000;
 const BUCKET_WIDTHS_S = [3600, 60, 10];
 
 const RULES: AlertRule[] = [
-  { name: "agent needs me", source: "claude-code", states: ["needs_input"], forMs: 30_000, notify: ["phone", "browser"], message: (r) => `needs input: ${r.s.reason ?? ""}`.trim() },
-  { name: "agent finished its turn", source: "claude-code", states: ["idle"], forMs: 30_000, notify: ["phone", "browser"], message: () => "idle: finished its turn" },
-  { name: "run went quiet", states: ["silent", "lost"], forMs: 0, notify: ["phone"], message: (r) => `${r.s.status}` },
-  { name: "loss blew up", source: "train-*", nanMetric: "loss*", forMs: 0, notify: ["phone"], message: () => "loss is NaN" },
-  { name: "stuck waiting for a lock", waitingForMs: 20 * 60_000, forMs: 0, notify: ["browser"], message: () => "queued for a lock for over 20 min" },
+  {
+    name: "agent needs me",
+    source: "claude-code",
+    states: ["needs_input"],
+    forMs: 30_000,
+    notify: ["phone", "browser"],
+    message: (r) => `needs input: ${r.s.reason ?? ""}`.trim(),
+  },
+  {
+    name: "agent finished its turn",
+    source: "claude-code",
+    states: ["idle"],
+    forMs: 30_000,
+    notify: ["phone", "browser"],
+    message: () => "idle: finished its turn",
+  },
+  {
+    name: "run went quiet",
+    states: ["silent", "lost"],
+    forMs: 0,
+    notify: ["phone"],
+    message: (r) => `${r.s.status}`,
+  },
+  {
+    name: "loss blew up",
+    source: "train-*",
+    nanMetric: "loss*",
+    forMs: 0,
+    notify: ["phone"],
+    message: () => "loss is NaN",
+  },
+  {
+    name: "stuck waiting for a lock",
+    waitingForMs: 20 * 60_000,
+    forMs: 0,
+    notify: ["browser"],
+    message: () => "queued for a lock for over 20 min",
+  },
 ];
 
 /** The rule as the server would show it (TOML shape, as JSON). */
@@ -128,18 +161,39 @@ function ruleView(r: AlertRule): AlertRuleView {
   if (r.states) when.state = r.states;
   if (r.nanMetric) Object.assign(when, { metric: r.nanMetric, nan: true });
   if (r.waitingForMs) when.waiting_for = `${r.waitingForMs / 60_000}m`;
-  const rule: { [k: string]: JsonValue } = { name: r.name, when, notify: r.notify };
+  const rule: { [k: string]: JsonValue } = {
+    name: r.name,
+    when,
+    notify: r.notify,
+  };
   if (r.source) rule.match = { source: r.source };
   if (r.forMs) rule.for = `${r.forMs / 1000}s`;
-  return { name: r.name, notify: r.notify, browser: r.notify.includes("browser"), priority: r.name === "agent needs me" ? "high" : null, rule };
+  return {
+    name: r.name,
+    notify: r.notify,
+    browser: r.notify.includes("browser"),
+    priority: r.name === "agent needs me" ? "high" : null,
+    rule,
+  };
 }
 
-function err(code: "bad_request" | "not_found" | "conflict" | "internal", message: string): Response {
+function err(
+  code: "bad_request" | "not_found" | "conflict" | "internal",
+  message: string,
+): Response {
   return { error: { code, message } };
 }
 
-function isFiniteValue(v: Scalar): v is number | boolean | "NaN" | "Inf" | "-Inf" {
-  return typeof v === "number" || typeof v === "boolean" || v === "NaN" || v === "Inf" || v === "-Inf";
+function isFiniteValue(
+  v: Scalar,
+): v is number | boolean | "NaN" | "Inf" | "-Inf" {
+  return (
+    typeof v === "number" ||
+    typeof v === "boolean" ||
+    v === "NaN" ||
+    v === "Inf" ||
+    v === "-Inf"
+  );
 }
 
 function scalarKind(v: Scalar): string {
@@ -149,42 +203,76 @@ function scalarKind(v: Scalar): string {
   return "str";
 }
 
-function mergePatch(target: { [k: string]: JsonValue }, patch: { [k: string]: JsonValue }): { [k: string]: JsonValue } {
+function mergePatch(
+  target: { [k: string]: JsonValue },
+  patch: { [k: string]: JsonValue },
+): { [k: string]: JsonValue } {
   const out = { ...target };
   for (const [k, v] of Object.entries(patch)) {
     if (v === null) delete out[k];
-    else if (typeof v === "object" && !Array.isArray(v) && typeof out[k] === "object" && out[k] !== null && !Array.isArray(out[k]))
+    else if (
+      typeof v === "object" &&
+      !Array.isArray(v) &&
+      typeof out[k] === "object" &&
+      out[k] !== null &&
+      !Array.isArray(out[k])
+    )
       out[k] = mergePatch(out[k] as { [k: string]: JsonValue }, v);
     else out[k] = v;
   }
   return out;
 }
 
-function attrAt(attrs: { [k: string]: JsonValue }, path: string[]): JsonValue | undefined {
+function attrAt(
+  attrs: { [k: string]: JsonValue },
+  path: string[],
+): JsonValue | undefined {
   let cur: JsonValue | undefined = attrs;
   for (const p of path) {
-    if (cur === null || typeof cur !== "object" || Array.isArray(cur)) return undefined;
+    if (cur === null || typeof cur !== "object" || Array.isArray(cur))
+      return undefined;
     cur = (cur as { [k: string]: JsonValue })[p];
   }
   return cur;
 }
 
-function attrMatches(attrs: { [k: string]: JsonValue }, f: AttrFilter): boolean {
+function attrMatches(
+  attrs: { [k: string]: JsonValue },
+  f: AttrFilter,
+): boolean {
   const v = attrAt(attrs, f.path);
   if (f.op === "exists") return v !== undefined;
   if (v === undefined) return false;
   const want = f.value ?? null;
   if (f.op === "eq") return JSON.stringify(v) === JSON.stringify(want);
   if (f.op === "ne") return JSON.stringify(v) !== JSON.stringify(want);
-  if (typeof v !== typeof want || (typeof v !== "number" && typeof v !== "string")) return false;
-  const a = v as number | string, b = want as number | string;
-  return f.op === "lt" ? a < b : f.op === "le" ? a <= b : f.op === "gt" ? a > b : a >= b;
+  if (
+    typeof v !== typeof want ||
+    (typeof v !== "number" && typeof v !== "string")
+  )
+    return false;
+  const a = v as number | string,
+    b = want as number | string;
+  return f.op === "lt"
+    ? a < b
+    : f.op === "le"
+      ? a <= b
+      : f.op === "gt"
+        ? a > b
+        : a >= b;
 }
 
 function looksLikeUnixTime(x: number, now: number): FieldUse | null {
   const nowS = now / 1000;
-  const units = [["unix_s", 1], ["unix_ms", 1e3], ["unix_us", 1e6], ["unix_ns", 1e9]] as const;
-  for (const [unit, f] of units) if (Math.abs(x / f - nowS) < 2 * 365 * 86400) return { as: "timestamp", unit };
+  const units = [
+    ["unix_s", 1],
+    ["unix_ms", 1e3],
+    ["unix_us", 1e6],
+    ["unix_ns", 1e9],
+  ] as const;
+  for (const [unit, f] of units)
+    if (Math.abs(x / f - nowS) < 2 * 365 * 86400)
+      return { as: "timestamp", unit };
   return null;
 }
 
@@ -233,7 +321,8 @@ export class Store {
   // ------------------------------------------------------------ ingest
 
   ingest(batch: Batch): Extract<Reply, { reply: "ingested" }> {
-    let accepted = 0, duplicates = 0;
+    let accepted = 0,
+      duplicates = 0;
     const rejected: Rejected[] = [];
     batch.messages.forEach((m, index) => {
       if (batch.origin && m.seq != null) {
@@ -248,7 +337,10 @@ export class Store {
         this.ingestOne(m);
         accepted++;
       } catch (e) {
-        rejected.push({ index, message: e instanceof Error ? e.message : String(e) });
+        rejected.push({
+          index,
+          message: e instanceof Error ? e.message : String(e),
+        });
       }
     });
     return { reply: "ingested", accepted, duplicates, rejected };
@@ -257,7 +349,8 @@ export class Store {
   private runRec(ref: string, at: number): RunRec {
     let r = this.runs.get(ref);
     if (!r) {
-      if (!/^[A-Za-z0-9._-]+\/.+$/.test(ref)) throw new Error(`bad run ref ${JSON.stringify(ref)}`);
+      if (!/^[A-Za-z0-9._-]+\/.+$/.test(ref))
+        throw new Error(`bad run ref ${JSON.stringify(ref)}`);
       const ts = toRfc3339(at);
       r = {
         s: {
@@ -288,7 +381,13 @@ export class Store {
         isNew: true,
       };
       this.runs.set(ref, r);
-      this.addEvent(r, { ts, level: "info", name: "status", msg: "→ running", attrs: { status: "running", from: null, reason: null } });
+      this.addEvent(r, {
+        ts,
+        level: "info",
+        name: "status",
+        msg: "→ running",
+        attrs: { status: "running", from: null, reason: null },
+      });
     }
     return r;
   }
@@ -300,23 +399,47 @@ export class Store {
     this.emit({ kind: "event", event: e });
   }
 
-  private setStatus(r: RunRec, status: RunStatus, at: number, reason: string | null) {
+  private setStatus(
+    r: RunRec,
+    status: RunStatus,
+    at: number,
+    reason: string | null,
+  ) {
     if (r.s.status === status && r.s.reason === reason) return;
     const from = r.s.status;
-    r.s = { ...r.s, status, status_since: from === status ? r.s.status_since : toRfc3339(at), reason };
+    r.s = {
+      ...r.s,
+      status,
+      status_since: from === status ? r.s.status_since : toRfc3339(at),
+      reason,
+    };
     if (from !== status) {
       this.addEvent(r, {
         ts: toRfc3339(at),
-        level: status === "error" ? "error" : status === "needs_input" || status === "lost" || status === "silent" ? "warn" : "info",
+        level:
+          status === "error"
+            ? "error"
+            : status === "needs_input" ||
+                status === "lost" ||
+                status === "silent"
+              ? "warn"
+              : "info",
         name: "status",
         msg: reason ? `${from} → ${status}: ${reason}` : `${from} → ${status}`,
         attrs: { status, from, reason },
       });
-      if (status === "done" || status === "error" || status === "lost") this.releaseHeldBy(r.s.run, at);
+      if (status === "done" || status === "error" || status === "lost")
+        this.releaseHeldBy(r.s.run, at);
     }
   }
 
-  private touchField(source: string, field: string, v: Scalar, at: number, ruleUse: FieldUse | null) {
+  private touchField(
+    source: string,
+    field: string,
+    v: Scalar,
+    at: number,
+    ruleUse: FieldUse | null,
+  ) {
     let m = this.fields.get(source);
     if (!m) this.fields.set(source, (m = new Map()));
     const ts = toRfc3339(at);
@@ -327,23 +450,45 @@ export class Store {
     const samples = [...(prev?.samples ?? []), v].slice(-5);
     const rule = this.rules.get(source)?.fields[field] ?? null;
     let suggestion: FieldUse | null = null;
-    if (typeof v === "number" && /^(time|ts|timestamp|t|.*_time|.*_at)$/.test(field)) suggestion = looksLikeUnixTime(v, this.now());
-    else if (typeof v === "number" && field === "step") suggestion = { as: "step" };
-    else if (typeof v === "string" && field === "level") suggestion = { as: "level" };
-    else if (typeof v === "string" && (field === "msg" || field === "message")) suggestion = { as: "message" };
+    if (
+      typeof v === "number" &&
+      /^(time|ts|timestamp|t|.*_time|.*_at)$/.test(field)
+    )
+      suggestion = looksLikeUnixTime(v, this.now());
+    else if (typeof v === "number" && field === "step")
+      suggestion = { as: "step" };
+    else if (typeof v === "string" && field === "level")
+      suggestion = { as: "level" };
+    else if (typeof v === "string" && (field === "msg" || field === "message"))
+      suggestion = { as: "message" };
     void ruleUse;
-    const info: FieldInfo = { source, field, seen, first_seen: prev?.first_seen ?? ts, last_seen: ts, samples, rule, suggestion };
+    const info: FieldInfo = {
+      source,
+      field,
+      seen,
+      first_seen: prev?.first_seen ?? ts,
+      last_seen: ts,
+      samples,
+      rule,
+      suggestion,
+    };
     m.set(field, info);
     const key = `${source}\u0000${field}`;
     const last = this.fieldEmitted.get(key) ?? 0;
-    const newKind = !prev || Object.keys(prev.seen).length !== Object.keys(seen).length;
+    const newKind =
+      !prev || Object.keys(prev.seen).length !== Object.keys(seen).length;
     if (newKind || at - last > 5_000) {
       this.fieldEmitted.set(key, at);
       this.emit({ kind: "field", field: info });
     }
   }
 
-  private addPoints(r: RunRec, at: number, step: number | null, values: [string, Value][]) {
+  private addPoints(
+    r: RunRec,
+    at: number,
+    step: number | null,
+    values: [string, Value][],
+  ) {
     if (values.length === 0) return;
     const n = r.s.n;
     r.s = { ...r.s, n: n + 1 };
@@ -352,14 +497,30 @@ export class Store {
     for (const [name, value] of values) {
       let s = r.series.get(name);
       const isNew = !s;
-      if (!s) r.series.set(name, (s = { ts_us: [], n: [], step: [], value: [] }));
+      if (!s)
+        r.series.set(name, (s = { ts_us: [], n: [], step: [], value: [] }));
       s.ts_us.push(ts_us);
       s.n.push(n);
       s.step.push(step);
       s.value.push(value);
       latest[name] = value;
-      if (isNew) this.emit({ kind: "series_added", info: this.seriesInfo(r.s.run, name, s) });
-      this.emit({ kind: "points", data: { shape: "raw", run: r.s.run, name, ts_us: [ts_us], n: [n], step: [step], value: [value] } });
+      if (isNew)
+        this.emit({
+          kind: "series_added",
+          info: this.seriesInfo(r.s.run, name, s),
+        });
+      this.emit({
+        kind: "points",
+        data: {
+          shape: "raw",
+          run: r.s.run,
+          name,
+          ts_us: [ts_us],
+          n: [n],
+          step: [step],
+          value: [value],
+        },
+      });
       if (value === "NaN") this.nanSeen.set(`${r.s.run}|${name}`, at);
     }
     r.s = { ...r.s, latest };
@@ -387,17 +548,39 @@ export class Store {
     if (m.owner) {
       if (!r.s.owner && m.owner !== m.run) r.s = { ...r.s, owner: m.owner };
       else if (r.s.owner && r.s.owner !== m.owner)
-        this.addEvent(r, { ts: toRfc3339(at), level: "warn", name: "owner_conflict", msg: `owner ${m.owner} (kept ${r.s.owner})`, attrs: { owner: m.owner, kept: r.s.owner } });
+        this.addEvent(r, {
+          ts: toRfc3339(at),
+          level: "warn",
+          name: "owner_conflict",
+          msg: `owner ${m.owner} (kept ${r.s.owner})`,
+          attrs: { owner: m.owner, kept: r.s.owner },
+        });
     }
     r.lastAny = Math.max(r.lastAny, at);
     if (m.kind !== "heartbeat") r.lastActivity = Math.max(r.lastActivity, at);
     const final = r.s.status === "done" || r.s.status === "error";
     // Only an explicit state message reopens a finished run (and unarchives it).
-    if (final && m.kind === "state" && m.state !== "done" && m.state !== "error") {
-      this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "reopened", msg: "a state message reopened the run", attrs: { from: r.s.status } });
+    if (
+      final &&
+      m.kind === "state" &&
+      m.state !== "done" &&
+      m.state !== "error"
+    ) {
+      this.addEvent(r, {
+        ts: toRfc3339(at),
+        level: "info",
+        name: "reopened",
+        msg: "a state message reopened the run",
+        attrs: { from: r.s.status },
+      });
       if (r.archivedSelf) {
         r.archivedSelf = false;
-        this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "archived", attrs: { archived: false, by: "reopened" } });
+        this.addEvent(r, {
+          ts: toRfc3339(at),
+          level: "info",
+          name: "archived",
+          attrs: { archived: false, by: "reopened" },
+        });
       }
     }
     switch (m.kind) {
@@ -417,13 +600,21 @@ export class Store {
           switch (use.as) {
             case "default":
               if (isFiniteValue(v)) values.push([name, v]);
-              else if (/^(ts|time|timestamp)$/.test(field) && Number.isFinite(parseTs(v)) && /[zZ]|[+-]\d\d:\d\d$/.test(v)) at = parseTs(v);
+              else if (
+                /^(ts|time|timestamp)$/.test(field) &&
+                Number.isFinite(parseTs(v)) &&
+                /[zZ]|[+-]\d\d:\d\d$/.test(v)
+              )
+                at = parseTs(v);
               else attrs[name] = v;
               break;
             case "metric": {
-              const x = typeof v === "string" && !isFiniteValue(v) ? Number(v) : v;
-              if (typeof x === "number" && Number.isFinite(x)) values.push([name, x]);
-              else if (isFiniteValue(x as Scalar)) values.push([name, x as Value]);
+              const x =
+                typeof v === "string" && !isFiniteValue(v) ? Number(v) : v;
+              if (typeof x === "number" && Number.isFinite(x))
+                values.push([name, x]);
+              else if (isFiniteValue(x as Scalar))
+                values.push([name, x as Value]);
               break;
             }
             case "attr":
@@ -431,7 +622,16 @@ export class Store {
               break;
             case "timestamp": {
               const x = typeof v === "number" ? v : Number(v);
-              const ms = use.unit === "rfc3339" ? parseTs(String(v)) : use.unit === "unix_s" ? x * 1e3 : use.unit === "unix_ms" ? x : use.unit === "unix_us" ? x / 1e3 : x / 1e6;
+              const ms =
+                use.unit === "rfc3339"
+                  ? parseTs(String(v))
+                  : use.unit === "unix_s"
+                    ? x * 1e3
+                    : use.unit === "unix_ms"
+                      ? x
+                      : use.unit === "unix_us"
+                        ? x / 1e3
+                        : x / 1e6;
               if (Number.isFinite(ms)) at = ms;
               break;
             }
@@ -439,13 +639,21 @@ export class Store {
               if (typeof v === "number") step = v;
               break;
             case "level":
-              if (typeof v === "string" && (LEVELS as string[]).includes(v.toLowerCase())) level = v.toLowerCase() as Level;
+              if (
+                typeof v === "string" &&
+                (LEVELS as string[]).includes(v.toLowerCase())
+              )
+                level = v.toLowerCase() as Level;
               break;
             case "message":
               msg = String(v);
               break;
             case "state":
-              if (typeof v === "string" && ["running", "idle", "needs_input", "error", "done"].includes(v)) state = v as ReportedState;
+              if (
+                typeof v === "string" &&
+                ["running", "idle", "needs_input", "error", "done"].includes(v)
+              )
+                state = v as ReportedState;
               break;
             case "ignore":
               break;
@@ -453,7 +661,14 @@ export class Store {
         }
         if (Object.keys(attrs).length) this.patchAttrs(r, attrs, at);
         this.addPoints(r, at, step, values);
-        if (msg) this.addEvent(r, { ts: toRfc3339(at), level, name: "log", msg, ...(m.stream ? { attrs: { stream: m.stream } } : {}) });
+        if (msg)
+          this.addEvent(r, {
+            ts: toRfc3339(at),
+            level,
+            name: "log",
+            msg,
+            ...(m.stream ? { attrs: { stream: m.stream } } : {}),
+          });
         if (state) r.reported = state;
         break;
       }
@@ -465,7 +680,13 @@ export class Store {
         this.setStatus(r, m.state, at, m.reason ?? null);
         break;
       case "event":
-        this.addEvent(r, { ts: toRfc3339(at), level: m.level, name: m.name ?? null, msg: m.msg ?? null, ...(m.attrs ? { attrs: m.attrs } : {}) });
+        this.addEvent(r, {
+          ts: toRfc3339(at),
+          level: m.level,
+          name: m.name ?? null,
+          msg: m.msg ?? null,
+          ...(m.attrs ? { attrs: m.attrs } : {}),
+        });
         break;
       case "heartbeat":
         if (m.expect) r.expectMs = parseDuration(m.expect) || r.expectMs;
@@ -477,16 +698,21 @@ export class Store {
         if (m.title != null) r.s = { ...r.s, title: m.title };
         if (m.attrs) this.patchAttrs(r, m.attrs, at);
         if (m.expect) r.expectMs = parseDuration(m.expect) || r.expectMs;
-        if (m.silent_after) r.silentAfterMs = parseDuration(m.silent_after) || r.silentAfterMs;
+        if (m.silent_after)
+          r.silentAfterMs = parseDuration(m.silent_after) || r.silentAfterMs;
         break;
     }
-    r.s = { ...r.s, last_seen: toRfc3339(Math.max(parseTs(r.s.last_seen), at)) };
+    r.s = {
+      ...r.s,
+      last_seen: toRfc3339(Math.max(parseTs(r.s.last_seen), at)),
+    };
     this.derive(r, recv);
     this.refreshProject(r);
     if (r.isNew) {
       r.isNew = false;
       // A new run arriving in an archived project brings the project back.
-      if (r.s.project && this.projectArchived.has(r.s.project)) this.setProjectArchived(r.s.project, false, "new_run", at, r);
+      if (r.s.project && this.projectArchived.has(r.s.project))
+        this.setProjectArchived(r.s.project, false, "new_run", at, r);
     }
     this.syncArchived(r);
     this.emit({ kind: "run", run: r.s });
@@ -497,8 +723,16 @@ export class Store {
     const before = r.s.attrs;
     const after = mergePatch(before, patch);
     for (const k of Object.keys(patch)) {
-      if (JSON.stringify(before[k]) !== JSON.stringify(after[k]) && before[k] !== undefined)
-        this.addEvent(r, { ts: toRfc3339(at), level: "debug", name: "attr_changed", attrs: { key: k, from: before[k] ?? null, to: after[k] ?? null } });
+      if (
+        JSON.stringify(before[k]) !== JSON.stringify(after[k]) &&
+        before[k] !== undefined
+      )
+        this.addEvent(r, {
+          ts: toRfc3339(at),
+          level: "debug",
+          name: "attr_changed",
+          attrs: { key: k, from: before[k] ?? null, to: after[k] ?? null },
+        });
     }
     r.s = { ...r.s, attrs: after };
   }
@@ -515,9 +749,19 @@ export class Store {
     }
     let want: RunStatus = r.reported;
     if (now - r.lastAny > 3 * r.expectMs) want = "lost";
-    else if (r.reported === "running" && r.alive === true && now - r.lastActivity > r.silentAfterMs) want = "silent";
+    else if (
+      r.reported === "running" &&
+      r.alive === true &&
+      now - r.lastActivity > r.silentAfterMs
+    )
+      want = "silent";
     if (want !== st) {
-      this.setStatus(r, want, now, want === "lost" || want === "silent" ? null : r.s.reason);
+      this.setStatus(
+        r,
+        want,
+        now,
+        want === "lost" || want === "silent" ? null : r.s.reason,
+      );
       return true;
     }
     return false;
@@ -527,11 +771,13 @@ export class Store {
 
   tick() {
     const now = this.now();
-    for (const r of this.runs.values()) if (this.derive(r, now)) this.emit({ kind: "run", run: r.s });
+    for (const r of this.runs.values())
+      if (this.derive(r, now)) this.emit({ kind: "run", run: r.s });
     this.expireLeases(now);
     this.evalAlerts(now);
     this.emitProjects();
-    for (const m of this.mutes.filter((m) => parseTs(m.until) <= now)) this.emit({ kind: "unmuted", target: m.target });
+    for (const m of this.mutes.filter((m) => parseTs(m.until) <= now))
+      this.emit({ kind: "unmuted", target: m.target });
     this.mutes = this.mutes.filter((m) => parseTs(m.until) > now);
   }
 
@@ -555,7 +801,11 @@ export class Store {
         } else if (rule.waitingForMs) {
           for (const res of this.resources.values())
             for (const l of res.leases)
-              if (l.v.holder === r.s.run && l.v.state.state === "queued" && now - parseTs(l.v.requested) > rule.waitingForMs) {
+              if (
+                l.v.holder === r.s.run &&
+                l.v.state.state === "queued" &&
+                now - parseTs(l.v.requested) > rule.waitingForMs
+              ) {
                 cond = true;
                 since = parseTs(l.v.requested) + rule.waitingForMs;
               }
@@ -563,21 +813,43 @@ export class Store {
         const key = `${rule.name}|${r.s.run}`;
         const openId = this.openAlert.get(key);
         if (cond) {
-          const state: AlertState = now - since >= rule.forMs ? "firing" : "pending";
-          const cur = openId !== undefined ? this.alerts.get(openId) : undefined;
+          const state: AlertState =
+            now - since >= rule.forMs ? "firing" : "pending";
+          const cur =
+            openId !== undefined ? this.alerts.get(openId) : undefined;
           if (!cur) {
-            const a: AlertView = { id: this.nextAlertId++, rule: rule.name, run: r.s.run, state, since: toRfc3339(since), acked: false, message: rule.message(r), notify: rule.notify, browser: rule.notify.includes("browser") && this.priorityOf(r.s.project) !== "hidden" };
+            const a: AlertView = {
+              id: this.nextAlertId++,
+              rule: rule.name,
+              run: r.s.run,
+              state,
+              since: toRfc3339(since),
+              acked: false,
+              message: rule.message(r),
+              notify: rule.notify,
+              browser:
+                rule.notify.includes("browser") &&
+                this.priorityOf(r.s.project) !== "hidden",
+            };
             this.alerts.set(a.id, a);
             this.openAlert.set(key, a.id);
             this.emit({ kind: "alert", alert: a });
           } else if (cur.state !== state) {
-            const a = { ...cur, state, since: state === "firing" ? toRfc3339(now) : cur.since };
+            const a = {
+              ...cur,
+              state,
+              since: state === "firing" ? toRfc3339(now) : cur.since,
+            };
             this.alerts.set(a.id, a);
             this.emit({ kind: "alert", alert: a });
           }
         } else if (openId !== undefined) {
           const cur = this.alerts.get(openId)!;
-          const a: AlertView = { ...cur, state: "resolved", since: toRfc3339(now) };
+          const a: AlertView = {
+            ...cur,
+            state: "resolved",
+            since: toRfc3339(now),
+          };
           this.alerts.set(a.id, a);
           this.openAlert.delete(key);
           this.emit({ kind: "alert", alert: a });
@@ -587,36 +859,62 @@ export class Store {
     // Keep history bounded.
     if (this.alerts.size > 300) {
       const ids = [...this.alerts.keys()].sort((a, b) => a - b);
-      for (const id of ids.slice(0, this.alerts.size - 300)) if (this.alerts.get(id)!.state === "resolved") this.alerts.delete(id);
+      for (const id of ids.slice(0, this.alerts.size - 300))
+        if (this.alerts.get(id)!.state === "resolved") this.alerts.delete(id);
     }
   }
 
   // ------------------------------------------------------------ leases
 
   private resourceView(res: ResourceRec): ResourceView {
-    const holders = res.leases.filter((l) => l.v.state.state === "granted").map((l) => l.v);
-    const queue = res.leases.filter((l) => l.v.state.state === "queued").map((l) => l.v);
+    const holders = res.leases
+      .filter((l) => l.v.state.state === "granted")
+      .map((l) => l.v);
+    const queue = res.leases
+      .filter((l) => l.v.state.state === "queued")
+      .map((l) => l.v);
     return { name: res.name, capacity: res.capacity, holders, queue };
   }
 
   private regrant(res: ResourceRec, now: number) {
     const changed: LeaseRec[] = [];
-    res.leases = res.leases.filter((l) => l.v.state.state === "granted" || l.v.state.state === "queued");
+    res.leases = res.leases.filter(
+      (l) => l.v.state.state === "granted" || l.v.state.state === "queued",
+    );
     const queued = res.leases
       .filter((l) => l.v.state.state === "queued")
-      .sort((a, b) => b.v.priority - a.v.priority || parseTs(a.v.requested) - parseTs(b.v.requested));
+      .sort(
+        (a, b) =>
+          b.v.priority - a.v.priority ||
+          parseTs(a.v.requested) - parseTs(b.v.requested),
+      );
     for (const l of queued) {
       const holders = res.leases.filter((x) => x.v.state.state === "granted");
       const exclusiveHeld = holders.some((h) => h.v.mode === "exclusive");
-      const ok = l.v.mode === "exclusive" ? holders.length === 0 : !exclusiveHeld && holders.length < res.capacity;
+      const ok =
+        l.v.mode === "exclusive"
+          ? holders.length === 0
+          : !exclusiveHeld && holders.length < res.capacity;
       if (!ok) break; // the front of the queue blocks later requests (no starvation)
-      l.v = { ...l.v, state: { state: "granted", fence: ++this.fence, granted: toRfc3339(now) }, expires: toRfc3339(now + l.ttlMs) };
+      l.v = {
+        ...l.v,
+        state: {
+          state: "granted",
+          fence: ++this.fence,
+          granted: toRfc3339(now),
+        },
+        expires: toRfc3339(now + l.ttlMs),
+      };
       changed.push(l);
     }
     let pos = 1;
     for (const l of res.leases
       .filter((x) => x.v.state.state === "queued")
-      .sort((a, b) => b.v.priority - a.v.priority || parseTs(a.v.requested) - parseTs(b.v.requested))) {
+      .sort(
+        (a, b) =>
+          b.v.priority - a.v.priority ||
+          parseTs(a.v.requested) - parseTs(b.v.requested),
+      )) {
       if (l.v.state.state === "queued" && l.v.state.position !== pos) {
         l.v = { ...l.v, state: { state: "queued", position: pos } };
         changed.push(l);
@@ -627,14 +925,19 @@ export class Store {
     this.emit({ kind: "resource", resource: this.resourceView(res) });
   }
 
-  acquire(req: Extract<Command, { cmd: "acquire" }>, at = this.now()): LeaseView {
+  acquire(
+    req: Extract<Command, { cmd: "acquire" }>,
+    at = this.now(),
+  ): LeaseView {
     let res = this.resources.get(req.resource);
     if (!res) {
       res = { name: req.resource, capacity: 1, leases: [] };
       this.resources.set(req.resource, res);
     }
     const l: LeaseRec = {
-      ttlMs: req.ttl ? parseDuration(req.ttl) || DEFAULT_TTL_MS : DEFAULT_TTL_MS,
+      ttlMs: req.ttl
+        ? parseDuration(req.ttl) || DEFAULT_TTL_MS
+        : DEFAULT_TTL_MS,
       v: {
         id: this.nextLeaseId++,
         resource: req.resource,
@@ -687,7 +990,12 @@ export class Store {
       for (const l of res.leases) {
         if (l.v.state.state !== "granted" || !l.v.expires) continue;
         const holder = this.runs.get(l.v.holder);
-        const live = holder && (holder.s.status === "running" || holder.s.status === "silent" || holder.s.status === "idle" || holder.s.status === "needs_input");
+        const live =
+          holder &&
+          (holder.s.status === "running" ||
+            holder.s.status === "silent" ||
+            holder.s.status === "idle" ||
+            holder.s.status === "needs_input");
         if (live && parseTs(l.v.expires) - now < (l.ttlMs * 2) / 3) {
           l.v = { ...l.v, expires: toRfc3339(now + l.ttlMs) };
           this.emit({ kind: "lease", lease: l.v });
@@ -706,7 +1014,10 @@ export class Store {
     for (const res of this.resources.values()) {
       let changed = false;
       for (const l of res.leases) {
-        if (l.v.holder === run && (l.v.state.state === "granted" || l.v.state.state === "queued")) {
+        if (
+          l.v.holder === run &&
+          (l.v.state.state === "granted" || l.v.state.state === "queued")
+        ) {
           l.v = { ...l.v, state: { state: "expired" }, expires: null };
           this.emit({ kind: "lease", lease: l.v });
           changed = true;
@@ -722,7 +1033,9 @@ export class Store {
 
   /** `RunSummary.archived`: archived itself, or its project is. */
   private syncArchived(r: RunRec): boolean {
-    const a = r.archivedSelf || (r.s.project !== null && this.projectArchived.has(r.s.project));
+    const a =
+      r.archivedSelf ||
+      (r.s.project !== null && this.projectArchived.has(r.s.project));
     if (a === r.s.archived) return false;
     r.s = { ...r.s, archived: a };
     return true;
@@ -733,7 +1046,12 @@ export class Store {
     if (!r) return false;
     if (r.archivedSelf !== archived) {
       r.archivedSelf = archived;
-      this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "archived", attrs: { archived, by: "user" } });
+      this.addEvent(r, {
+        ts: toRfc3339(at),
+        level: "info",
+        name: "archived",
+        attrs: { archived, by: "user" },
+      });
     }
     this.syncArchived(r);
     this.emit({ kind: "run", run: r.s });
@@ -742,15 +1060,33 @@ export class Store {
   }
 
   /** Archive / unarchive a project; the event goes on `eventRun`, or on each of its runs. */
-  setProjectArchived(id: string, archived: boolean, by: "user" | "new_run", at = this.now(), eventRun?: RunRec) {
+  setProjectArchived(
+    id: string,
+    archived: boolean,
+    by: "user" | "new_run",
+    at = this.now(),
+    eventRun?: RunRec,
+  ) {
     if (archived) this.projectArchived.add(id);
     else this.projectArchived.delete(id);
     for (const r of this.runs.values()) {
       if (r.s.project !== id) continue;
-      if (!eventRun) this.addEvent(r, { ts: toRfc3339(at), level: "info", name: "archived", attrs: { archived, by, project: id } });
+      if (!eventRun)
+        this.addEvent(r, {
+          ts: toRfc3339(at),
+          level: "info",
+          name: "archived",
+          attrs: { archived, by, project: id },
+        });
       if (this.syncArchived(r)) this.emit({ kind: "run", run: r.s });
     }
-    if (eventRun) this.addEvent(eventRun, { ts: toRfc3339(at), level: "info", name: "archived", attrs: { archived, by, project: id } });
+    if (eventRun)
+      this.addEvent(eventRun, {
+        ts: toRfc3339(at),
+        level: "info",
+        name: "archived",
+        attrs: { archived, by, project: id },
+      });
     this.emitProjects();
   }
 
@@ -770,7 +1106,9 @@ export class Store {
   }
 
   deleteProject(id: string): number {
-    const refs = [...this.runs.values()].filter((r) => r.s.project === id).map((r) => r.s.run);
+    const refs = [...this.runs.values()]
+      .filter((r) => r.s.project === id)
+      .map((r) => r.s.run);
     for (const ref of refs) this.deleteRunRec(ref);
     this.projectSettings.delete(id);
     this.projectArchived.delete(id);
@@ -780,15 +1118,24 @@ export class Store {
 
   // ------------------------------------------------------------ projects
 
-  private projectSettings = new Map<string, { priority: ProjectPriority; label: string | null }>();
+  private projectSettings = new Map<
+    string,
+    { priority: ProjectPriority; label: string | null }
+  >();
   private projectEmitted = new Map<string, string>();
 
-  setProjectDirect(id: string, priority: ProjectPriority, label: string | null = null) {
+  setProjectDirect(
+    id: string,
+    priority: ProjectPriority,
+    label: string | null = null,
+  ) {
     this.projectSettings.set(id, { priority, label });
   }
 
   priorityOf(id: string | null): ProjectPriority {
-    return id === null ? "normal" : (this.projectSettings.get(id)?.priority ?? "normal");
+    return id === null
+      ? "normal"
+      : (this.projectSettings.get(id)?.priority ?? "normal");
   }
 
   /** Own `attrs.project`, else the nearest owner's. */
@@ -813,7 +1160,9 @@ export class Store {
       if (depth > 0) this.emit({ kind: "run", run: r.s });
     }
     if (depth > 20) return;
-    for (const c of this.runs.values()) if (c.s.owner === r.s.run && c.s.project !== this.projectOf(c)) this.refreshProject(c, depth + 1);
+    for (const c of this.runs.values())
+      if (c.s.owner === r.s.run && c.s.project !== this.projectOf(c))
+        this.refreshProject(c, depth + 1);
   }
 
   private projectInfos(includeArchived = true): ProjectInfo[] {
@@ -829,10 +1178,21 @@ export class Store {
     for (const [id, list] of by) {
       const set = this.projectSettings.get(id);
       const own = list.filter((r) => r.s.attrs.project === id);
-      const repo = own.map((r) => r.s.attrs.project_name).find((x): x is string => typeof x === "string");
-      const roots = [...new Set(own.map((r) => r.s.attrs.project_root).filter((x): x is string => typeof x === "string"))];
+      const repo = own
+        .map((r) => r.s.attrs.project_name)
+        .find((x): x is string => typeof x === "string");
+      const roots = [
+        ...new Set(
+          own
+            .map((r) => r.s.attrs.project_root)
+            .filter((x): x is string => typeof x === "string"),
+        ),
+      ];
       const needs = list.filter((r) => wantsYou(r.s, now));
-      const last = list.reduce((m, r) => Math.max(m, parseTs(r.s.last_seen)), 0);
+      const last = list.reduce(
+        (m, r) => Math.max(m, parseTs(r.s.last_seen)),
+        0,
+      );
       out.push({
         id,
         name: set?.label ?? repo ?? (id.split("/").pop() || id),
@@ -840,7 +1200,9 @@ export class Store {
         label: set?.label ?? null,
         roots,
         runs: list.length,
-        active: list.filter((r) => r.s.status !== "done" && r.s.status !== "error").length,
+        active: list.filter(
+          (r) => r.s.status !== "done" && r.s.status !== "error",
+        ).length,
         needs_you: needs.length,
         last_seen: last ? toRfc3339(last) : null,
         archived: this.projectArchived.has(id),
@@ -858,7 +1220,10 @@ export class Store {
       if (ids.has(id)) continue;
       this.projectEmitted.delete(id);
       const last = JSON.parse(key) as ProjectInfo;
-      this.emit({ kind: "project", project: { ...last, runs: 0, active: 0, needs_you: 0, last_seen: null } });
+      this.emit({
+        kind: "project",
+        project: { ...last, runs: 0, active: 0, needs_you: 0, last_seen: null },
+      });
     }
     for (const p of infos) {
       const key = JSON.stringify({ ...p, last_seen: null });
@@ -892,10 +1257,13 @@ export class Store {
       }
       if (!found) return false;
     }
-    if (f.status && f.status.length && !f.status.includes(r.status)) return false;
+    if (f.status && f.status.length && !f.status.includes(r.status))
+      return false;
     if (f.active && (r.status === "done" || r.status === "error")) return false;
-    if (f.started_after && parseTs(r.first_seen) < parseTs(f.started_after)) return false;
-    if (f.started_before && parseTs(r.first_seen) >= parseTs(f.started_before)) return false;
+    if (f.started_after && parseTs(r.first_seen) < parseTs(f.started_after))
+      return false;
+    if (f.started_before && parseTs(r.first_seen) >= parseTs(f.started_before))
+      return false;
     for (const a of f.attrs ?? []) if (!attrMatches(r.attrs, a)) return false;
     return true;
   }
@@ -905,21 +1273,29 @@ export class Store {
     const arch = q.archived ?? "exclude";
     // One run asked for by name: its events show even if it's archived.
     if (q.run && !q.descendants) return r.run === q.run;
-    if (q.run && r.run !== q.run && !this.runMatches({ descendants_of: q.run, archived: "include" }, r)) return false;
+    if (
+      q.run &&
+      r.run !== q.run &&
+      !this.runMatches({ descendants_of: q.run, archived: "include" }, r)
+    )
+      return false;
     if (!q.run || r.run !== q.run) {
       if (arch === "exclude" && r.archived) return false;
       if (arch === "only" && !r.archived) return false;
     }
     if (q.project && r.project !== q.project) return false;
-    if (q.source && !globMatch(q.source, splitRunRef(r.run).source)) return false;
+    if (q.source && !globMatch(q.source, splitRunRef(r.run).source))
+      return false;
     return true;
   }
 
   /** The event-level part: level, name, text. */
   eventMatches(q: EventQuery, e: EventView): boolean {
-    if (q.min_level && LEVELS.indexOf(e.level) < LEVELS.indexOf(q.min_level)) return false;
+    if (q.min_level && LEVELS.indexOf(e.level) < LEVELS.indexOf(q.min_level))
+      return false;
     if (q.name && e.name !== q.name) return false;
-    if (q.text && !(e.msg ?? "").toLowerCase().includes(q.text.toLowerCase())) return false;
+    if (q.text && !(e.msg ?? "").toLowerCase().includes(q.text.toLowerCase()))
+      return false;
     return true;
   }
 
@@ -938,12 +1314,22 @@ export class Store {
       const s = r.series.get(name);
       if (!s) continue;
       const idx: number[] = [];
-      for (let i = 0; i < s.ts_us.length; i++) if (s.ts_us[i]! >= from && s.ts_us[i]! < to) idx.push(i);
+      for (let i = 0; i < s.ts_us.length; i++)
+        if (s.ts_us[i]! >= from && s.ts_us[i]! < to) idx.push(i);
       if (idx.length <= q.max_points) {
-        out.push({ shape: "raw", run: q.run, name, ts_us: idx.map((i) => s.ts_us[i]!), n: idx.map((i) => s.n[i]!), step: idx.map((i) => s.step[i] ?? null), value: idx.map((i) => s.value[i]!) });
+        out.push({
+          shape: "raw",
+          run: q.run,
+          name,
+          ts_us: idx.map((i) => s.ts_us[i]!),
+          n: idx.map((i) => s.n[i]!),
+          step: idx.map((i) => s.step[i] ?? null),
+          value: idx.map((i) => s.value[i]!),
+        });
         continue;
       }
-      const t0 = s.ts_us[idx[0]!]!, t1 = s.ts_us[idx[idx.length - 1]!]!;
+      const t0 = s.ts_us[idx[0]!]!,
+        t1 = s.ts_us[idx[idx.length - 1]!]!;
       const span = (t1 - t0) / 1e6;
       const width = BUCKET_WIDTHS_S.find((w) => span / w >= q.max_points) ?? 10;
       const buckets = new Map<number, number[]>();
@@ -954,10 +1340,14 @@ export class Store {
         b.push(i);
       }
       const starts = [...buckets.keys()].sort((a, b) => a - b);
-      const num = (v: Value) => (typeof v === "number" ? v : typeof v === "boolean" ? (v ? 1 : 0) : NaN);
+      const num = (v: Value) =>
+        typeof v === "number" ? v : typeof v === "boolean" ? (v ? 1 : 0) : NaN;
       const agg = (f: (xs: number[]) => number) =>
         starts.map((st) => {
-          const xs = buckets.get(st)!.map((i) => num(s.value[i]!)).filter(Number.isFinite);
+          const xs = buckets
+            .get(st)!
+            .map((i) => num(s.value[i]!))
+            .filter(Number.isFinite);
           const v = xs.length ? f(xs) : NaN;
           return Number.isFinite(v) ? v : ("NaN" as const);
         });
@@ -985,13 +1375,20 @@ export class Store {
   }
 
   serverInfo(): ServerInfo {
-    return { version: "0.0.0-mock", protocol: 1, instance_id: this.instanceId, started: toRfc3339(this.started) };
+    return {
+      version: "0.0.0-mock",
+      protocol: 1,
+      instance_id: this.instanceId,
+      started: toRfc3339(this.started),
+    };
   }
 
   query(q: Query): Response {
     switch (q.q) {
       case "runs": {
-        let runs = [...this.runs.values()].map((r) => r.s).filter((r) => this.runMatches(q, r));
+        let runs = [...this.runs.values()]
+          .map((r) => r.s)
+          .filter((r) => this.runMatches(q, r));
         runs.sort((a, b) => parseTs(b.first_seen) - parseTs(a.first_seen));
         if (q.limit != null) runs = runs.slice(0, q.limit);
         return { ok: { reply: "runs", runs } };
@@ -1009,8 +1406,12 @@ export class Store {
           ok: {
             reply: "run",
             summary: r.s,
-            series: [...r.series.entries()].map(([name, s]) => this.seriesInfo(r.s.run, name, s)),
-            children: [...this.runs.values()].map((x) => x.s).filter((x) => x.owner === r.s.run),
+            series: [...r.series.entries()].map(([name, s]) =>
+              this.seriesInfo(r.s.run, name, s),
+            ),
+            children: [...this.runs.values()]
+              .map((x) => x.s)
+              .filter((x) => x.owner === r.s.run),
             ancestors,
           },
         };
@@ -1019,9 +1420,12 @@ export class Store {
         if (!this.runs.has(q.run)) return err("not_found", `no run ${q.run}`);
         return { ok: { reply: "series", series: this.series(q) } };
       case "events": {
-        if (q.run && !this.runs.has(q.run)) return err("not_found", `no run ${q.run}`);
+        if (q.run && !this.runs.has(q.run))
+          return err("not_found", `no run ${q.run}`);
         const before = q.before ? parseTs(q.before) : Infinity;
-        const runs = [...this.runs.values()].filter((r) => this.eventRunMatches(q, r.s));
+        const runs = [...this.runs.values()].filter((r) =>
+          this.eventRunMatches(q, r.s),
+        );
         const events = runs
           .flatMap((r) => r.events)
           .reverse() // ties: newest written first
@@ -1031,21 +1435,44 @@ export class Store {
         return { ok: { reply: "events", events } };
       }
       case "alerts": {
-        const alerts = [...this.alerts.values()].filter((a) => !q.open_only || a.state !== "resolved").sort((a, b) => b.id - a.id);
+        const alerts = [...this.alerts.values()]
+          .filter((a) => !q.open_only || a.state !== "resolved")
+          .sort((a, b) => b.id - a.id);
         return { ok: { reply: "alerts", alerts } };
       }
       case "resources":
-        return { ok: { reply: "resources", resources: [...this.resources.values()].map((r) => this.resourceView(r)) } };
+        return {
+          ok: {
+            reply: "resources",
+            resources: [...this.resources.values()].map((r) =>
+              this.resourceView(r),
+            ),
+          },
+        };
       case "lease": {
         const f = this.findLease(q.lease);
-        return f ? { ok: { reply: "lease", ...f.l.v } } : err("not_found", `no lease ${q.lease}`);
+        return f
+          ? { ok: { reply: "lease", ...f.l.v } }
+          : err("not_found", `no lease ${q.lease}`);
       }
       case "fields":
-        return { ok: { reply: "fields", fields: [...(this.fields.get(q.source)?.values() ?? [])] } };
+        return {
+          ok: {
+            reply: "fields",
+            fields: [...(this.fields.get(q.source)?.values() ?? [])],
+          },
+        };
       case "ingest_rules":
-        return { ok: { reply: "ingest_rules", ...(this.rules.get(q.source) ?? { source: q.source, fields: {} }) } };
+        return {
+          ok: {
+            reply: "ingest_rules",
+            ...(this.rules.get(q.source) ?? { source: q.source, fields: {} }),
+          },
+        };
       case "views": {
-        const views = [...this.views.values()].filter((v) => !q.scope || viewScopeKey(v.scope) === viewScopeKey(q.scope));
+        const views = [...this.views.values()].filter(
+          (v) => !q.scope || viewScopeKey(v.scope) === viewScopeKey(q.scope),
+        );
         return { ok: { reply: "views", views } };
       }
       case "server":
@@ -1053,11 +1480,21 @@ export class Store {
       case "alert_rules":
         return { ok: { reply: "alert_rules", rules: RULES.map(ruleView) } };
       case "mutes":
-        return { ok: { reply: "mutes", mutes: this.mutes.filter((m) => parseTs(m.until) > this.now()) } };
+        return {
+          ok: {
+            reply: "mutes",
+            mutes: this.mutes.filter((m) => parseTs(m.until) > this.now()),
+          },
+        };
       case "attr_indexes":
         return { ok: { reply: "attr_indexes", paths: this.attrIndexes } };
       case "projects":
-        return { ok: { reply: "projects", projects: this.projectInfos(q.include_archived === true) } };
+        return {
+          ok: {
+            reply: "projects",
+            projects: this.projectInfos(q.include_archived === true),
+          },
+        };
     }
   }
 
@@ -1078,15 +1515,25 @@ export class Store {
       }
       case "mute": {
         const ms = parseDuration(c.for);
-        if (!Number.isFinite(ms)) return err("bad_request", `bad duration ${c.for}`);
-        const mv: MuteView = { target: c.target, until: toRfc3339(this.now() + ms) };
-        this.mutes = [...this.mutes.filter((m) => muteTargetKey(m.target) !== muteTargetKey(c.target)), mv];
+        if (!Number.isFinite(ms))
+          return err("bad_request", `bad duration ${c.for}`);
+        const mv: MuteView = {
+          target: c.target,
+          until: toRfc3339(this.now() + ms),
+        };
+        this.mutes = [
+          ...this.mutes.filter(
+            (m) => muteTargetKey(m.target) !== muteTargetKey(c.target),
+          ),
+          mv,
+        ];
         this.emit({ kind: "mute", mute: mv });
         return ok;
       }
       case "unmute": {
         const k = muteTargetKey(c.target);
-        if (!this.mutes.some((m) => muteTargetKey(m.target) === k)) return err("not_found", "not muted");
+        if (!this.mutes.some((m) => muteTargetKey(m.target) === k))
+          return err("not_found", "not muted");
         this.mutes = this.mutes.filter((m) => muteTargetKey(m.target) !== k);
         this.emit({ kind: "unmuted", target: c.target });
         return ok;
@@ -1097,10 +1544,14 @@ export class Store {
       }
       case "renew": {
         const l = this.renew(c.lease);
-        return l ? { ok: { reply: "lease", ...l } } : err("not_found", `no lease ${c.lease}`);
+        return l
+          ? { ok: { reply: "lease", ...l } }
+          : err("not_found", `no lease ${c.lease}`);
       }
       case "release":
-        return this.release(c.lease) ? ok : err("not_found", `no lease ${c.lease}`);
+        return this.release(c.lease)
+          ? ok
+          : err("not_found", `no lease ${c.lease}`);
       case "put_ingest_rules": {
         const { cmd: _c, ...rules } = c;
         this.rules.set(rules.source, rules);
@@ -1128,22 +1579,35 @@ export class Store {
         return ok;
       }
       case "create_attr_index":
-        if (!this.attrIndexes.some((p) => JSON.stringify(p) === JSON.stringify(c.path))) this.attrIndexes.push(c.path);
+        if (
+          !this.attrIndexes.some(
+            (p) => JSON.stringify(p) === JSON.stringify(c.path),
+          )
+        )
+          this.attrIndexes.push(c.path);
         return ok;
       case "drop_attr_index":
-        this.attrIndexes = this.attrIndexes.filter((p) => JSON.stringify(p) !== JSON.stringify(c.path));
+        this.attrIndexes = this.attrIndexes.filter(
+          (p) => JSON.stringify(p) !== JSON.stringify(c.path),
+        );
         return ok;
       case "put_project": {
-        this.projectSettings.set(c.id, { priority: c.priority, label: c.label ?? null });
+        this.projectSettings.set(c.id, {
+          priority: c.priority,
+          label: c.label ?? null,
+        });
         this.emitProjects();
         return ok;
       }
       case "delete_run":
-        if (!this.deleteRunRec(c.run)) return err("not_found", `no run ${c.run}`);
+        if (!this.deleteRunRec(c.run))
+          return err("not_found", `no run ${c.run}`);
         this.emitProjects();
         return ok;
       case "archive_run":
-        return this.archiveRun(c.run, c.archived) ? ok : err("not_found", `no run ${c.run}`);
+        return this.archiveRun(c.run, c.archived)
+          ? ok
+          : err("not_found", `no run ${c.run}`);
       case "archive_project":
         this.setProjectArchived(c.id, c.archived, "user");
         return ok;
@@ -1159,5 +1623,4 @@ export class Store {
       return err("internal", e instanceof Error ? e.message : String(e));
     }
   }
-
 }

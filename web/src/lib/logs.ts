@@ -5,7 +5,13 @@ import type { Level } from "../gen/Level";
 import type { Query } from "../gen/Query";
 import { parseTs } from "./time";
 
-export const LEVELS: readonly Level[] = ["trace", "debug", "info", "warn", "error"];
+export const LEVELS: readonly Level[] = [
+  "trace",
+  "debug",
+  "info",
+  "warn",
+  "error",
+];
 /** Rows kept in the browser (live tail plus older pages). */
 export const MAX_LOG_ROWS = 20_000;
 export const PAGE = 300;
@@ -22,9 +28,25 @@ export interface LogsState {
   text: string | null;
 }
 
-export const DEFAULT_LOGS: LogsState = { level: null, project: null, source: null, run: null, children: false, name: null, text: null };
+export const DEFAULT_LOGS: LogsState = {
+  level: null,
+  project: null,
+  source: null,
+  run: null,
+  children: false,
+  name: null,
+  text: null,
+};
 
-const KEYS = ["level", "project", "source", "run", "children", "name", "q"] as const;
+const KEYS = [
+  "level",
+  "project",
+  "source",
+  "run",
+  "children",
+  "name",
+  "q",
+] as const;
 
 export function parseLogsState(p: URLSearchParams): LogsState {
   const s = (k: string) => {
@@ -62,7 +84,11 @@ export function logsHref(st: Partial<LogsState>): string {
 }
 
 /** The cross-run `EventQuery` for a state (optionally a page before `before`). */
-export function logsQuery(st: LogsState, limit = PAGE, before?: string): Extract<Query, { q: "events" }> {
+export function logsQuery(
+  st: LogsState,
+  limit = PAGE,
+  before?: string,
+): Extract<Query, { q: "events" }> {
   const text = st.text?.trim();
   return {
     q: "events",
@@ -87,7 +113,11 @@ export function eventKey(e: EventView): string {
  * Merge `incoming` into `rows` (both newest first), dropping duplicates and
  * keeping at most `max` rows. Returns `rows` itself when nothing is new.
  */
-export function mergeEvents(rows: readonly EventView[], incoming: readonly EventView[], max = MAX_LOG_ROWS): EventView[] {
+export function mergeEvents(
+  rows: readonly EventView[],
+  incoming: readonly EventView[],
+  max = MAX_LOG_ROWS,
+): EventView[] {
   const seen = new Set(rows.map(eventKey));
   const add = incoming.filter((e) => {
     const k = eventKey(e);
@@ -103,7 +133,10 @@ export function mergeEvents(rows: readonly EventView[], incoming: readonly Event
 }
 
 /** How many rows are newer than the row with `key` (new since the view froze). */
-export function newerThan(rows: readonly EventView[], key: string | null): number {
+export function newerThan(
+  rows: readonly EventView[],
+  key: string | null,
+): number {
   if (key === null) return 0;
   const i = rows.findIndex((e) => eventKey(e) === key);
   return i < 0 ? 0 : i;

@@ -13,16 +13,41 @@ export function toRfc3339(ms: number): string {
 }
 
 const UNIT_MS: { [k: string]: number } = {
-  ns: 1e-6, nsec: 1e-6,
-  us: 1e-3, usec: 1e-3, "µs": 1e-3,
-  ms: 1, msec: 1, millis: 1,
-  s: 1e3, sec: 1e3, secs: 1e3, second: 1e3, seconds: 1e3,
-  m: 6e4, min: 6e4, mins: 6e4, minute: 6e4, minutes: 6e4,
-  h: 3.6e6, hr: 3.6e6, hrs: 3.6e6, hour: 3.6e6, hours: 3.6e6,
-  d: 8.64e7, day: 8.64e7, days: 8.64e7,
-  w: 6.048e8, week: 6.048e8, weeks: 6.048e8,
-  M: 2.63e9, month: 2.63e9, months: 2.63e9,
-  y: 3.15576e10, year: 3.15576e10, years: 3.15576e10,
+  ns: 1e-6,
+  nsec: 1e-6,
+  us: 1e-3,
+  usec: 1e-3,
+  µs: 1e-3,
+  ms: 1,
+  msec: 1,
+  millis: 1,
+  s: 1e3,
+  sec: 1e3,
+  secs: 1e3,
+  second: 1e3,
+  seconds: 1e3,
+  m: 6e4,
+  min: 6e4,
+  mins: 6e4,
+  minute: 6e4,
+  minutes: 6e4,
+  h: 3.6e6,
+  hr: 3.6e6,
+  hrs: 3.6e6,
+  hour: 3.6e6,
+  hours: 3.6e6,
+  d: 8.64e7,
+  day: 8.64e7,
+  days: 8.64e7,
+  w: 6.048e8,
+  week: 6.048e8,
+  weeks: 6.048e8,
+  M: 2.63e9,
+  month: 2.63e9,
+  months: 2.63e9,
+  y: 3.15576e10,
+  year: 3.15576e10,
+  years: 3.15576e10,
 };
 
 /** humantime duration (`"1h 30m"`, `"250ms"`, `"2days 3h"`) → ms, or NaN. */
@@ -64,7 +89,8 @@ export function formatDuration(ms: number): string {
   const a = Math.abs(ms);
   let out: string;
   if (a < 1000) out = `${Math.round(a)}ms`;
-  else if (a < 60_000) out = `${a < 10_000 ? (a / 1000).toFixed(1) : Math.round(a / 1000)}s`;
+  else if (a < 60_000)
+    out = `${a < 10_000 ? (a / 1000).toFixed(1) : Math.round(a / 1000)}s`;
   else if (a < 3_600_000) {
     const m = Math.floor(a / 60_000);
     const s = Math.floor((a % 60_000) / 1000);
@@ -103,11 +129,19 @@ export function formatSpread(ms: number): string {
 }
 
 function sameDay(a: Date, b: Date) {
-  return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  return (
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  );
 }
 
 /** Wall-clock time: `14:20` today, `Tue 14:20` this week, else `Nov 24 14:20`. */
-export function formatClock(ms: number, now: number = Date.now(), seconds = false): string {
+export function formatClock(
+  ms: number,
+  now: number = Date.now(),
+  seconds = false,
+): string {
   if (!Number.isFinite(ms)) return "–";
   const d = new Date(ms);
   const n = new Date(now);
@@ -118,7 +152,8 @@ export function formatClock(ms: number, now: number = Date.now(), seconds = fals
     hour12: false,
   });
   if (sameDay(d, n)) return hm;
-  if (Math.abs(ms - now) < 6 * 86_400_000) return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${hm}`;
+  if (Math.abs(ms - now) < 6 * 86_400_000)
+    return `${d.toLocaleDateString(undefined, { weekday: "short" })} ${hm}`;
   return `${d.toLocaleDateString(undefined, { month: "short", day: "numeric" })} ${hm}`;
 }
 

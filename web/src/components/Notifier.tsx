@@ -37,9 +37,17 @@ export function Notifier() {
     for (const a of firing) {
       if (seen.current.has(a.id)) continue;
       seen.current.add(a.id);
-      if (!notifyEnabled() || typeof Notification === "undefined" || Notification.permission !== "granted") continue;
+      if (
+        !notifyEnabled() ||
+        typeof Notification === "undefined" ||
+        Notification.permission !== "granted"
+      )
+        continue;
       try {
-        const n = new Notification(a.rule, { body: `${a.run}: ${a.message}`, tag: `dash-alert-${a.id}` });
+        const n = new Notification(a.rule, {
+          body: `${a.run}: ${a.message}`,
+          tag: `dash-alert-${a.id}`,
+        });
         n.onclick = () => {
           window.focus();
           location.assign(runPath(a.run));

@@ -15,7 +15,8 @@ function block(selector: string): string {
 type RGB = [number, number, number];
 function readVars(b: string): Map<string, string> {
   const m = new Map<string, string>();
-  for (const x of b.matchAll(/--([\w-]+):\s*([^;]+);/g)) m.set(x[1]!, x[2]!.trim());
+  for (const x of b.matchAll(/--([\w-]+):\s*([^;]+);/g))
+    m.set(x[1]!, x[2]!.trim());
   return m;
 }
 function resolve(vars: Map<string, string>, name: string): RGB {
@@ -25,10 +26,12 @@ function resolve(vars: Map<string, string>, name: string): RGB {
   return v.split(/\s+/).map(Number) as RGB;
 }
 function lum([r, g, b]: RGB): number {
-  const f = (c: number) => ((c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const f = (c: number) =>
+    (c /= 255) <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
 }
-const contrast = (a: RGB, b: RGB) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
+const contrast = (a: RGB, b: RGB) =>
+  (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
 
 const FLAVORS = [
   ["frappe", ':root[data-theme="frappe"]'],
@@ -45,20 +48,35 @@ describe.each(FLAVORS)("%s", (flavor, selector) => {
   test("filled status badges have ≥ 4.5:1 text contrast", () => {
     for (const [status, color] of Object.entries(STATUS_COLOR)) {
       if (!STATUS_FILLED[status as keyof typeof STATUS_FILLED]) continue;
-      const ratio = contrast(resolve(vars, `ctp-${color}`), resolve(vars, `on-${color}`));
+      const ratio = contrast(
+        resolve(vars, `ctp-${color}`),
+        resolve(vars, `on-${color}`),
+      );
       expect({ status, ok: ratio >= 4.5 }).toEqual({ status, ok: true });
     }
   });
   test("body text and secondary text are readable on base and mantle", () => {
     // Secondary text uses --muted (Latte subtext0 is only 4.1:1 on mantle).
-    for (const [fg, min] of [["ctp-text", 4.5], ["ctp-subtext1", 4.5], ["muted", 4.5]] as const) for (const bg of ["base", "mantle"]) expect(contrast(resolve(vars, fg), resolve(vars, `ctp-${bg}`))).toBeGreaterThanOrEqual(min);
+    for (const [fg, min] of [
+      ["ctp-text", 4.5],
+      ["ctp-subtext1", 4.5],
+      ["muted", 4.5],
+    ] as const)
+      for (const bg of ["base", "mantle"])
+        expect(
+          contrast(resolve(vars, fg), resolve(vars, `ctp-${bg}`)),
+        ).toBeGreaterThanOrEqual(min);
   });
   test("primary button text", () => {
-    expect(contrast(resolve(vars, "ctp-blue"), resolve(vars, "on-blue"))).toBeGreaterThanOrEqual(4.3);
+    expect(
+      contrast(resolve(vars, "ctp-blue"), resolve(vars, "on-blue")),
+    ).toBeGreaterThanOrEqual(4.3);
   });
 });
 
 test("auto (dark media query) uses Frappé, default uses Latte", () => {
-  expect(readVars(block(":root:not([data-theme=\"latte\"])")).get("ctp-base")).toBe("48 52 70");
+  expect(
+    readVars(block(':root:not([data-theme="latte"])')).get("ctp-base"),
+  ).toBe("48 52 70");
   expect(readVars(block(":root {")).get("ctp-base")).toBe("239 241 245");
 });

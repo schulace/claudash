@@ -1,23 +1,52 @@
 import { describe, expect, test } from "bun:test";
-import { compactReadout, gpuIndexes, isResourceSeries, resourceReadouts } from "./resources";
+import {
+  compactReadout,
+  gpuIndexes,
+  isResourceSeries,
+  resourceReadouts,
+} from "./resources";
 import { defaultDisplay, formatValue, guessDisplay } from "./views";
 
 describe("default display rules (design 7b)", () => {
   test("by name", () => {
-    expect(defaultDisplay("proc.rss_bytes")).toEqual({ display: { as: "bytes" } });
-    expect(defaultDisplay("proc.read_bytes_per_s")).toEqual({ display: { as: "bytes" }, unit: "/s" });
-    expect(defaultDisplay("proc.cpu_cores")).toEqual({ display: { as: "number" }, unit: "cores" });
+    expect(defaultDisplay("proc.rss_bytes")).toEqual({
+      display: { as: "bytes" },
+    });
+    expect(defaultDisplay("proc.read_bytes_per_s")).toEqual({
+      display: { as: "bytes" },
+      unit: "/s",
+    });
+    expect(defaultDisplay("proc.cpu_cores")).toEqual({
+      display: { as: "number" },
+      unit: "cores",
+    });
     expect(defaultDisplay("host.cpu_cores_total")?.unit).toBe("cores");
-    expect(defaultDisplay("gpu.0.util")).toEqual({ display: { as: "percent" } });
-    expect(defaultDisplay("train.samples_per_s")).toEqual({ display: { as: "number" }, unit: "/s" });
+    expect(defaultDisplay("gpu.0.util")).toEqual({
+      display: { as: "percent" },
+    });
+    expect(defaultDisplay("train.samples_per_s")).toEqual({
+      display: { as: "number" },
+      unit: "/s",
+    });
     expect(defaultDisplay("loss")).toBeNull();
     expect(defaultDisplay("utility")).toBeNull();
   });
   test("formatting through the guesses", () => {
-    expect(formatValue(4.2e7, guessDisplay("proc.read_bytes_per_s", 4.2e7) ?? undefined)).toBe("40.1 MiB/s");
-    expect(formatValue(3.25, guessDisplay("proc.cpu_cores", 3.25) ?? undefined)).toBe("3.25 cores");
-    expect(formatValue(0.873, guessDisplay("gpu.0.util", 0.873) ?? undefined)).toBe("87.3%");
-    expect(formatValue(12, guessDisplay("x_per_s", 12) ?? undefined)).toBe("12/s");
+    expect(
+      formatValue(
+        4.2e7,
+        guessDisplay("proc.read_bytes_per_s", 4.2e7) ?? undefined,
+      ),
+    ).toBe("40.1 MiB/s");
+    expect(
+      formatValue(3.25, guessDisplay("proc.cpu_cores", 3.25) ?? undefined),
+    ).toBe("3.25 cores");
+    expect(
+      formatValue(0.873, guessDisplay("gpu.0.util", 0.873) ?? undefined),
+    ).toBe("87.3%");
+    expect(formatValue(12, guessDisplay("x_per_s", 12) ?? undefined)).toBe(
+      "12/s",
+    );
   });
 });
 
@@ -53,6 +82,14 @@ describe("resources panel", () => {
     expect(compactReadout({ loss: 1 })).toBeNull();
   });
   test("resource series are kept apart", () => {
-    expect(["proc.rss_bytes", "gpu.0.util", "host.mem_used_bytes", "loss", "processes"].filter(isResourceSeries)).toEqual(["proc.rss_bytes", "gpu.0.util", "host.mem_used_bytes"]);
+    expect(
+      [
+        "proc.rss_bytes",
+        "gpu.0.util",
+        "host.mem_used_bytes",
+        "loss",
+        "processes",
+      ].filter(isResourceSeries),
+    ).toEqual(["proc.rss_bytes", "gpu.0.util", "host.mem_used_bytes"]);
   });
 });

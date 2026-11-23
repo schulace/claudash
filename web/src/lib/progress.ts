@@ -20,7 +20,10 @@ export function topBars(defs: readonly ProgressDef[]): ProgressDef[] {
 }
 
 /** `top` and its nested bars, outermost first (the first inner bar at each level). */
-export function chainFrom(defs: readonly ProgressDef[], top: ProgressDef): ProgressDef[] {
+export function chainFrom(
+  defs: readonly ProgressDef[],
+  top: ProgressDef,
+): ProgressDef[] {
   const chain = [top];
   const seen = new Set([top.name]);
   for (;;) {
@@ -62,7 +65,10 @@ const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
  * `inner` is the next bar's fraction (0 for the innermost):
  * `(epoch − 1 + batch / batches) / epochs`. Returns null if a value is missing.
  */
-export function chainValues(chain: readonly ProgressDef[], get: (n: MetricName) => number): BarValue[] | null {
+export function chainValues(
+  chain: readonly ProgressDef[],
+  get: (n: MetricName) => number,
+): BarValue[] | null {
   const vals: BarValue[] = [];
   let inner = 0;
   for (let i = chain.length - 1; i >= 0; i--) {
@@ -79,7 +85,10 @@ export function chainValues(chain: readonly ProgressDef[], get: (n: MetricName) 
 }
 
 /** Bar values from a run's `latest` map. */
-export function chainFromLatest(chain: readonly ProgressDef[], latest: { [k: MetricName]: Value }): BarValue[] | null {
+export function chainFromLatest(
+  chain: readonly ProgressDef[],
+  latest: { [k: MetricName]: Value },
+): BarValue[] | null {
   return chainValues(chain, (n) => valueToNumber(latest[n]));
 }
 
@@ -102,13 +111,17 @@ export interface FracPoint {
  * (as-of: each series keeps its latest value). History restarts when an
  * outer bar's `current` goes down.
  */
-export function progressHistory(chain: readonly ProgressDef[], series: ReadonlyMap<MetricName, Cols>): FracPoint[] {
+export function progressHistory(
+  chain: readonly ProgressDef[],
+  series: ReadonlyMap<MetricName, Cols>,
+): FracPoint[] {
   type Row = { n: number; t: number; name: MetricName; v: number };
   const rows: Row[] = [];
   for (const name of chainSeries(chain)) {
     const c = series.get(name);
     if (!c) return [];
-    for (let i = 0; i < c.n.length; i++) rows.push({ n: c.n[i]!, t: c.ts_ms[i]!, name, v: c.v[i]! });
+    for (let i = 0; i < c.n.length; i++)
+      rows.push({ n: c.n[i]!, t: c.ts_ms[i]!, name, v: c.v[i]! });
   }
   rows.sort((a, b) => a.n - b.n || a.t - b.t);
   const state = new Map<MetricName, number>();
@@ -177,7 +190,10 @@ export function fitWindowStart(points: readonly FracPoint[]): number {
  * the weight halves every half window). No estimate with fewer than 3
  * points or a rate ≤ 0.
  */
-export function estimate(points: readonly FracPoint[], now: number = Date.now()): Estimate | null {
+export function estimate(
+  points: readonly FracPoint[],
+  now: number = Date.now(),
+): Estimate | null {
   const start = fitWindowStart(points);
   const win = points.slice(start);
   const k = win.length;
@@ -186,7 +202,9 @@ export function estimate(points: readonly FracPoint[], now: number = Date.now())
   const span = tLast - win[0]!.t;
   if (span <= 0) return null;
   const half = span / 2;
-  let W = 0, sx = 0, sy = 0;
+  let W = 0,
+    sx = 0,
+    sy = 0;
   const w: number[] = [];
   for (const p of win) {
     const wi = Math.pow(2, -(tLast - p.t) / half);
@@ -195,8 +213,10 @@ export function estimate(points: readonly FracPoint[], now: number = Date.now())
     sx += wi * (p.t - tLast);
     sy += wi * p.f;
   }
-  const xm = sx / W, ym = sy / W;
-  let sxx = 0, sxy = 0;
+  const xm = sx / W,
+    ym = sy / W;
+  let sxx = 0,
+    sxy = 0;
   win.forEach((p, i) => {
     const dx = p.t - tLast - xm;
     sxx += w[i]! * dx * dx;
@@ -211,17 +231,30 @@ export function estimate(points: readonly FracPoint[], now: number = Date.now())
     const r = p.f - (a + b * (p.t - tLast));
     ss += w[i]! * r * r;
   });
-  const sigma2 = ss / W * (k / Math.max(1, k - 2));
+  const sigma2 = (ss / W) * (k / Math.max(1, k - 2));
   const seB = Math.sqrt(sigma2 / sxx);
   const fraction = win[k - 1]!.f;
   const remaining = fraction >= 1 ? 0 : (1 - fraction) / b;
-  const spread = fraction >= 1 ? 0 : Math.sqrt(sigma2 / (b * b) + (remaining * seB / b) ** 2);
-  return { rate: b, fraction, eta: now + remaining, remaining, spread, t0: tLast, f0: a, used: k };
+  const spread =
+    fraction >= 1
+      ? 0
+      : Math.sqrt(sigma2 / (b * b) + ((remaining * seB) / b) ** 2);
+  return {
+    rate: b,
+    fraction,
+    eta: now + remaining,
+    remaining,
+    spread,
+    t0: tLast,
+    f0: a,
+    used: k,
+  };
 }
 
 // ------------------------------------------------------------ suggestions
 
-const INNER_NAMES = /^(batch|batches|step|steps|iter|iters|it|minibatch|sample|samples)$/;
+const INNER_NAMES =
+  /^(batch|batches|step|steps|iter|iters|it|minibatch|sample|samples)$/;
 const OUTER_NAMES = /^(epoch|epochs|round|rounds|stage|phase_n)$/;
 
 /**
@@ -234,18 +267,29 @@ export function suggestProgress(names: readonly MetricName[]): ProgressDef[] {
   const out: ProgressDef[] = [];
   for (const x of names) {
     if (x.endsWith("_total") || x.startsWith("total_")) continue;
-    const tot = set.has(`${x}_total`) ? `${x}_total` : set.has(`total_${x}`) ? `total_${x}` : null;
-    if (tot) out.push({ name: x, current: x, total: { from: "series", name: tot } });
+    const tot = set.has(`${x}_total`)
+      ? `${x}_total`
+      : set.has(`total_${x}`)
+        ? `total_${x}`
+        : null;
+    if (tot)
+      out.push({ name: x, current: x, total: { from: "series", name: tot } });
   }
   for (const x of names) {
     const m = /^(.*)\.(n|done)$/.exec(x);
     if (m && set.has(`${m[1]}.total`)) {
-      out.push({ name: m[1]!, current: x, total: { from: "series", name: `${m[1]}.total` }, zero_based: true });
+      out.push({
+        name: m[1]!,
+        current: x,
+        total: { from: "series", name: `${m[1]}.total` },
+        zero_based: true,
+      });
     }
   }
   const outer = out.find((d) => OUTER_NAMES.test(d.name));
   if (outer) {
-    for (const d of out) if (d !== outer && INNER_NAMES.test(d.name)) d.within = outer.name;
+    for (const d of out)
+      if (d !== outer && INNER_NAMES.test(d.name)) d.within = outer.name;
   }
   // Outer bars first.
   return [...out.filter((d) => !d.within), ...out.filter((d) => d.within)];

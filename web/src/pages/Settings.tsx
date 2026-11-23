@@ -12,7 +12,11 @@ export function parseAttrPath(s: string): string[] | null {
   if (t.startsWith("[")) {
     try {
       const v: unknown = JSON.parse(t);
-      return Array.isArray(v) && v.length > 0 && v.every((x) => typeof x === "string" && x) ? (v as string[]) : null;
+      return Array.isArray(v) &&
+        v.length > 0 &&
+        v.every((x) => typeof x === "string" && x)
+        ? (v as string[])
+        : null;
     } catch {
       return null;
     }
@@ -33,7 +37,13 @@ function ThemeCard() {
       <div className="mb-2 font-semibold">Theme</div>
       <div className="flex flex-wrap gap-2" role="radiogroup">
         {opts.map(([v, label]) => (
-          <button key={v} role="radio" aria-checked={t === v} className={`btn text-sm ${t === v ? "btn-primary" : ""}`} onClick={() => setTheme(v)}>
+          <button
+            key={v}
+            role="radio"
+            aria-checked={t === v}
+            className={`btn text-sm ${t === v ? "btn-primary" : ""}`}
+            onClick={() => setTheme(v)}
+          >
             {label}
           </button>
         ))}
@@ -44,17 +54,33 @@ function ThemeCard() {
 
 function NotifyCard() {
   const [on, setOn] = useState(notifyEnabled);
-  const [perm, setPerm] = useState(typeof Notification === "undefined" ? "unsupported" : Notification.permission);
+  const [perm, setPerm] = useState(
+    typeof Notification === "undefined"
+      ? "unsupported"
+      : Notification.permission,
+  );
   const toggle = async () => {
-    if (!on && typeof Notification !== "undefined" && Notification.permission === "default") setPerm(await Notification.requestPermission());
+    if (
+      !on &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "default"
+    )
+      setPerm(await Notification.requestPermission());
     setNotifyEnabled(!on);
     setOn(!on);
   };
   return (
     <Card>
       <div className="mb-1 font-semibold">Browser notifications</div>
-      <p className="mt-0 text-sm text-subtext1">Notify on newly firing alerts while a dash tab is open (permission: {perm}).</p>
-      <button className="btn text-sm" onClick={() => void toggle()} disabled={perm === "unsupported" || perm === "denied"}>
+      <p className="mt-0 text-sm text-subtext1">
+        Notify on newly firing alerts while a dash tab is open (permission:{" "}
+        {perm}).
+      </p>
+      <button
+        className="btn text-sm"
+        onClick={() => void toggle()}
+        disabled={perm === "unsupported" || perm === "denied"}
+      >
         {on ? "turn off" : "turn on"}
       </button>
     </Card>
@@ -75,9 +101,13 @@ function ServerCard() {
         <dt className="text-muted">protocol</dt>
         <dd className="m-0">{info.data?.protocol ?? "…"}</dd>
         <dt className="text-muted">instance</dt>
-        <dd className="m-0 break-all font-mono text-xs leading-5">{info.data?.instance_id ?? "…"}</dd>
+        <dd className="m-0 break-all font-mono text-xs leading-5">
+          {info.data?.instance_id ?? "…"}
+        </dd>
         <dt className="text-muted">started</dt>
-        <dd className="m-0">{info.data ? formatDateTime(parseTs(info.data.started)) : "…"}</dd>
+        <dd className="m-0">
+          {info.data ? formatDateTime(parseTs(info.data.started)) : "…"}
+        </dd>
         <dt className="text-muted">live connection</dt>
         <dd className="m-0">
           {state} · {c.watchCount} watches
@@ -93,38 +123,64 @@ function AttrIndexCard() {
   const [path, setPath] = useState("");
   const p = parseAttrPath(path);
   const paths = list.data?.paths ?? [];
-  const exists = p !== null && paths.some((x) => JSON.stringify(x) === JSON.stringify(p));
-  const show = (x: string[]) => (x.every((k) => /^[\w-]+$/.test(k)) ? x.join(".") : JSON.stringify(x));
+  const exists =
+    p !== null && paths.some((x) => JSON.stringify(x) === JSON.stringify(p));
+  const show = (x: string[]) =>
+    x.every((k) => /^[\w-]+$/.test(k)) ? x.join(".") : JSON.stringify(x);
   return (
     <Card>
       <div className="mb-1 font-semibold">Attr indexes</div>
       <p className="mt-0 text-sm text-subtext1">
-        Speed up run filters on an attr path, e.g. <code>opt.lr</code> or <code>["git","commit"]</code>.
+        Speed up run filters on an attr path, e.g. <code>opt.lr</code> or{" "}
+        <code>["git","commit"]</code>.
       </p>
       <div className="flex flex-wrap gap-2">
-        <input className="field min-w-0 flex-1" placeholder="attr path" value={path} onChange={(e) => setPath(e.target.value)} aria-label="attr path" />
+        <input
+          className="field min-w-0 flex-1"
+          placeholder="attr path"
+          value={path}
+          onChange={(e) => setPath(e.target.value)}
+          aria-label="attr path"
+        />
         <button
           className="btn btn-primary text-sm"
           disabled={!p || exists || cmd.pending}
-          onClick={() => p && void cmd.run({ cmd: "create_attr_index", path: p }).then(() => setPath(""))}
+          onClick={() =>
+            p &&
+            void cmd
+              .run({ cmd: "create_attr_index", path: p })
+              .then(() => setPath(""))
+          }
         >
           create
         </button>
       </div>
-      {path && !p && <div className="mt-1 text-xs text-red">Not a valid path.</div>}
-      {exists && <div className="mt-1 text-xs text-muted">Already indexed.</div>}
+      {path && !p && (
+        <div className="mt-1 text-xs text-red">Not a valid path.</div>
+      )}
+      {exists && (
+        <div className="mt-1 text-xs text-muted">Already indexed.</div>
+      )}
       <ErrorNote error={cmd.error ?? list.error} />
       {paths.length === 0 ? (
-        <p className="mb-0 mt-2 text-xs text-muted">{list.isLoading ? "Loading…" : "No attr indexes yet."}</p>
+        <p className="mb-0 mt-2 text-xs text-muted">
+          {list.isLoading ? "Loading…" : "No attr indexes yet."}
+        </p>
       ) : (
         <ul className="m-0 mt-2 list-none p-0 text-sm">
           {paths.map((x) => (
-            <li key={JSON.stringify(x)} className="flex items-center gap-2 border-b border-surface0 py-1">
+            <li
+              key={JSON.stringify(x)}
+              className="flex items-center gap-2 border-b border-surface0 py-1"
+            >
               <code className="min-w-0 flex-1 truncate">{show(x)}</code>
               <button
                 className="btn px-2 text-xs"
                 disabled={cmd.pending}
-                onClick={() => confirm(`Drop the index on ${show(x)}?`) && void cmd.run({ cmd: "drop_attr_index", path: x })}
+                onClick={() =>
+                  confirm(`Drop the index on ${show(x)}?`) &&
+                  void cmd.run({ cmd: "drop_attr_index", path: x })
+                }
               >
                 drop
               </button>

@@ -16,16 +16,28 @@ export function Login({ onDone }: { onDone: () => void }) {
       setToken("");
       onDone();
     } catch (x) {
-      setErr(x instanceof DashError && x.code === "unauthorized" ? "That token didn't work." : x instanceof Error ? x.message : String(x));
+      setErr(
+        x instanceof DashError && x.code === "unauthorized"
+          ? "That token didn't work."
+          : x instanceof Error
+            ? x.message
+            : String(x),
+      );
     } finally {
       setBusy(false);
     }
   };
   return (
     <div className="flex min-h-dvh items-center justify-center bg-base px-4">
-      <form onSubmit={(e) => void submit(e)} className="w-full max-w-sm rounded-lg border border-surface0 bg-mantle p-5">
+      <form
+        onSubmit={(e) => void submit(e)}
+        className="w-full max-w-sm rounded-lg border border-surface0 bg-mantle p-5"
+      >
         <h1 className="m-0 mb-1 text-lg font-semibold">dash</h1>
-        <p className="mt-0 text-sm text-subtext1">Enter the UI token from the server's config (or the one it printed on first start).</p>
+        <p className="mt-0 text-sm text-subtext1">
+          Enter the UI token from the server's config (or the one it printed on
+          first start).
+        </p>
         <label className="mb-1 block text-sm" htmlFor="token">
           UI token
         </label>
@@ -43,7 +55,10 @@ export function Login({ onDone }: { onDone: () => void }) {
             {err}
           </div>
         )}
-        <button className="btn btn-primary w-full" disabled={busy || !token.trim()}>
+        <button
+          className="btn btn-primary w-full"
+          disabled={busy || !token.trim()}
+        >
           {busy ? "Logging in…" : "Log in"}
         </button>
       </form>

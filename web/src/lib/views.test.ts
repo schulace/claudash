@@ -1,8 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import type { View } from "../gen/View";
-import { cleanFieldName, formatBytes, formatValue, guessDisplay, resolveView, seriesViewOf, tsUnitToMs, withSeriesView } from "./views";
+import {
+  cleanFieldName,
+  formatBytes,
+  formatValue,
+  guessDisplay,
+  resolveView,
+  seriesViewOf,
+  tsUnitToMs,
+  withSeriesView,
+} from "./views";
 import { formatNumber, valueToNumber } from "./values";
-import { formatDuration, parseDuration, parseTs, toDurationString } from "./time";
+import {
+  formatDuration,
+  parseDuration,
+  parseTs,
+  toDurationString,
+} from "./time";
 import { buildTree } from "./tree";
 import { needsYou } from "./status";
 import type { RunSummary } from "../gen/RunSummary";
@@ -10,25 +24,43 @@ import type { RunSummary } from "../gen/RunSummary";
 describe("display", () => {
   const now = Date.UTC(2026, 10, 23, 10, 0, 0);
   test("number with unit and scale", () => {
-    expect(formatValue(1234, { display: { as: "number" }, unit: "img/s" })).toBe("1,234 img/s");
-    expect(formatValue(2.5, { display: { as: "number" }, scale: 1000 })).toBe("2,500");
+    expect(
+      formatValue(1234, { display: { as: "number" }, unit: "img/s" }),
+    ).toBe("1,234 img/s");
+    expect(formatValue(2.5, { display: { as: "number" }, scale: 1000 })).toBe(
+      "2,500",
+    );
     expect(formatNumber(0.000123)).toBe("1.23e-4");
     expect(formatNumber(3.14159)).toBe("3.142");
   });
   test("timestamp units", () => {
     expect(tsUnitToMs(1_795_428_000, "unix_s")).toBe(1_795_428_000_000);
-    expect(tsUnitToMs(1_795_428_000_000_000, "unix_us")).toBe(1_795_428_000_000);
-    expect(tsUnitToMs(1_795_428_000_000_000_000, "unix_ns")).toBe(1_795_428_000_000);
-    const s = formatValue(now / 1000, { display: { as: "timestamp", unit: "unix_s" } }, now);
+    expect(tsUnitToMs(1_795_428_000_000_000, "unix_us")).toBe(
+      1_795_428_000_000,
+    );
+    expect(tsUnitToMs(1_795_428_000_000_000_000, "unix_ns")).toBe(
+      1_795_428_000_000,
+    );
+    const s = formatValue(
+      now / 1000,
+      { display: { as: "timestamp", unit: "unix_s" } },
+      now,
+    );
     expect(s).toMatch(/\d\d:00:00/);
   });
   test("duration, bytes, percent", () => {
-    expect(formatValue(90, { display: { as: "duration", unit: "s" } })).toBe("1m 30s");
-    expect(formatValue(250, { display: { as: "duration", unit: "ms" } })).toBe("250ms");
+    expect(formatValue(90, { display: { as: "duration", unit: "s" } })).toBe(
+      "1m 30s",
+    );
+    expect(formatValue(250, { display: { as: "duration", unit: "ms" } })).toBe(
+      "250ms",
+    );
     expect(formatValue(1536, { display: { as: "bytes" } })).toBe("1.50 KiB");
     expect(formatBytes(7.2e9)).toBe("6.71 GiB");
     expect(formatValue(0.42, { display: { as: "percent" } })).toBe("42%");
-    expect(formatValue(42, { display: { as: "percent" }, scale: 0.01 })).toBe("42%");
+    expect(formatValue(42, { display: { as: "percent" }, scale: 0.01 })).toBe(
+      "42%",
+    );
   });
   test("non-finite and bool values", () => {
     expect(formatValue("NaN", undefined)).toBe("NaN");
@@ -47,46 +79,81 @@ describe("resolveView", () => {
   const src: View = {
     scope: { scope: "source", source: "train" },
     x_axis: { x: "step" },
-    series: { loss: { display: { as: "number" }, label: "Loss" }, lr: { display: { as: "number" }, log_scale: true } },
+    series: {
+      loss: { display: { as: "number" }, label: "Loss" },
+      lr: { display: { as: "number" }, log_scale: true },
+    },
     pinned: "loss",
   };
-  const run: View = { scope: { scope: "run", run: "train/a" }, x_axis: { x: "n" }, series: { loss: { display: { as: "number" }, label: "L" } } };
+  const run: View = {
+    scope: { scope: "run", run: "train/a" },
+    x_axis: { x: "n" },
+    series: { loss: { display: { as: "number" }, label: "L" } },
+  };
   test("run overrides source per series; source fills the rest", () => {
     const v = resolveView([src, run], "train/a", ["loss", "lr"]);
     expect(v.x_axis).toEqual({ x: "n" });
     expect(v.series.loss?.label).toBe("L");
     expect(v.series.lr?.log_scale).toBe(true);
     expect(v.pinned).toBe("loss");
-    expect(v.from).toMatchObject({ source: true, run: true, pinnedGuessed: false });
+    expect(v.from).toMatchObject({
+      source: true,
+      run: true,
+      pinnedGuessed: false,
+    });
   });
   test("no views: defaults are guesses", () => {
     const now = 1_795_428_000_000;
-    const v = resolveView([], "train/b", ["epoch", "epoch_total", "loss", "time"], { time: now / 1000 }, now);
+    const v = resolveView(
+      [],
+      "train/b",
+      ["epoch", "epoch_total", "loss", "time"],
+      { time: now / 1000 },
+      now,
+    );
     expect(v.x_axis).toEqual({ x: "time" });
     expect(v.from.progressGuessed).toBe(true);
     expect(v.progress[0]?.name).toBe("epoch");
     expect(v.pinned).toBe("loss");
     expect(v.from.pinnedGuessed).toBe(true);
-    expect(seriesViewOf(v, "time")?.display).toEqual({ as: "timestamp", unit: "unix_s" });
+    expect(seriesViewOf(v, "time")?.display).toEqual({
+      as: "timestamp",
+      unit: "unix_s",
+    });
   });
   test("guessDisplay picks the unix unit by magnitude, and only for time-like names", () => {
     const now = 1_795_428_000_000;
-    expect(guessDisplay("ts", now, now)?.display).toEqual({ as: "timestamp", unit: "unix_ms" });
+    expect(guessDisplay("ts", now, now)?.display).toEqual({
+      as: "timestamp",
+      unit: "unix_ms",
+    });
     expect(guessDisplay("loss", now / 1000, now)).toBeNull();
-    expect(guessDisplay("gpu.mem_bytes", 1, now)?.display).toEqual({ as: "bytes" });
+    expect(guessDisplay("gpu.mem_bytes", 1, now)?.display).toEqual({
+      as: "bytes",
+    });
   });
   test("withSeriesView adds, replaces and removes", () => {
     const scope = { scope: "source" as const, source: "x" };
-    const v1 = withSeriesView(undefined, scope, "a", { display: { as: "bytes" } });
-    expect(v1).toEqual({ scope, x_axis: { x: "time" }, series: { a: { display: { as: "bytes" } } } });
+    const v1 = withSeriesView(undefined, scope, "a", {
+      display: { as: "bytes" },
+    });
+    expect(v1).toEqual({
+      scope,
+      x_axis: { x: "time" },
+      series: { a: { display: { as: "bytes" } } },
+    });
     expect(withSeriesView(v1, scope, "a", null).series).toEqual({});
   });
 });
 
 describe("time", () => {
   test("RFC 3339 with nanoseconds and offsets", () => {
-    expect(parseTs("2026-11-23T10:00:00.123456789Z")).toBe(Date.UTC(2026, 10, 23, 10, 0, 0, 123));
-    expect(parseTs("2026-11-23T11:00:00+01:00")).toBe(Date.UTC(2026, 10, 23, 10, 0, 0));
+    expect(parseTs("2026-11-23T10:00:00.123456789Z")).toBe(
+      Date.UTC(2026, 10, 23, 10, 0, 0, 123),
+    );
+    expect(parseTs("2026-11-23T11:00:00+01:00")).toBe(
+      Date.UTC(2026, 10, 23, 10, 0, 0),
+    );
   });
   test("humantime durations", () => {
     expect(parseDuration("1h 30m")).toBe(5_400_000);
@@ -98,7 +165,13 @@ describe("time", () => {
   });
 });
 
-const run = (id: number, ref: string, owner: string | null, status: RunSummary["status"] = "running", since = "2026-11-23T10:00:00Z"): RunSummary => ({
+const run = (
+  id: number,
+  ref: string,
+  owner: string | null,
+  status: RunSummary["status"] = "running",
+  since = "2026-11-23T10:00:00Z",
+): RunSummary => ({
   id,
   run: ref,
   title: null,
@@ -117,7 +190,12 @@ const run = (id: number, ref: string, owner: string | null, status: RunSummary["
 
 describe("tree and needs-you", () => {
   test("nests under owners; missing owners become roots that remember them", () => {
-    const t = buildTree([run(1, "cc/a", null), run(2, "s/x", "cc/a"), run(3, "s/y", "s/x"), run(4, "s/z", "cc/gone")]);
+    const t = buildTree([
+      run(1, "cc/a", null),
+      run(2, "s/x", "cc/a"),
+      run(3, "s/y", "s/x"),
+      run(4, "s/z", "cc/gone"),
+    ]);
     expect(t.map((n) => n.run.run)).toEqual(["s/z", "cc/a"]);
     expect(t[0]!.orphanOf).toBe("cc/gone");
     expect(t[1]!.children[0]!.children[0]!.run.run).toBe("s/y");

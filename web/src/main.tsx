@@ -23,7 +23,9 @@ document.addEventListener("visibilitychange", () => {
 });
 
 const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 10_000 } },
+  defaultOptions: {
+    queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 10_000 },
+  },
 });
 
 createRoot(document.getElementById("root")!).render(

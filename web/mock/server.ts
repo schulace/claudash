@@ -84,11 +84,20 @@ function authed(req: globalThis.Request): boolean {
   return !!m && sessions.has(m[1]!);
 }
 
-const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+const json = (
+  body: unknown,
+  status = 200,
+  headers: Record<string, string> = {},
+) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers },
+  });
 
 function isRequest(x: unknown): x is Request {
-  return typeof x === "object" && x !== null && ("query" in x || "command" in x);
+  return (
+    typeof x === "object" && x !== null && ("query" in x || "command" in x)
+  );
 }
 
 const server = Bun.serve<Conn, never>({
@@ -97,29 +106,59 @@ const server = Bun.serve<Conn, never>({
   async fetch(req, srv) {
     const url = new URL(req.url);
     const path = url.pathname;
-    if (path === "/api/health") return json({ app: "dash", version: "0.0.0-mock", instance_id: store.instanceId, data_dir: "(mock)" });
-    if (path === "/api/v1/session") return json({ authenticated: authed(req), auth_disabled: !TOKEN });
+    if (path === "/api/health")
+      return json({
+        app: "dash",
+        version: "0.0.0-mock",
+        instance_id: store.instanceId,
+        data_dir: "(mock)",
+      });
+    if (path === "/api/v1/session")
+      return json({ authenticated: authed(req), auth_disabled: !TOKEN });
     if (path === "/api/v1/login" && req.method === "POST") {
-      const body = (await req.json().catch(() => null)) as { token?: unknown } | null;
-      if (TOKEN && body?.token !== TOKEN) return json({ error: { code: "unauthorized", message: "wrong token" } }, 401);
+      const body = (await req.json().catch(() => null)) as {
+        token?: unknown;
+      } | null;
+      if (TOKEN && body?.token !== TOKEN)
+        return json(
+          { error: { code: "unauthorized", message: "wrong token" } },
+          401,
+        );
       const sid = crypto.randomUUID();
       sessions.add(sid);
-      return new Response(null, { status: 204, headers: { "set-cookie": `${COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/` } });
+      return new Response(null, {
+        status: 204,
+        headers: {
+          "set-cookie": `${COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/`,
+        },
+      });
     }
-    if (!authed(req)) return json({ error: { code: "unauthorized", message: "log in first" } }, 401);
+    if (!authed(req))
+      return json(
+        { error: { code: "unauthorized", message: "log in first" } },
+        401,
+      );
     if (path === "/api/v1/ws") {
-      if (srv.upgrade(req, { data: { watches: new Map(), resynced: new Set() } })) return undefined;
+      if (
+        srv.upgrade(req, { data: { watches: new Map(), resynced: new Set() } })
+      )
+        return undefined;
       return new Response("expected a WebSocket upgrade", { status: 400 });
     }
     if (path === "/api/v1/rpc" && req.method === "POST") {
       const body = await req.json().catch(() => undefined);
-      if (!isRequest(body)) return json({ error: { code: "bad_request", message: "body must be a Request" } }, 400);
+      if (!isRequest(body))
+        return json(
+          { error: { code: "bad_request", message: "body must be a Request" } },
+          400,
+        );
       return json(store.handle(body));
     }
     if (path === "/api/v1/ingest" && req.method === "POST") {
       const text = await req.text();
       const messages: Message[] = [];
-      for (const line of text.split("\n")) if (line.trim()) messages.push(JSON.parse(line) as Message);
+      for (const line of text.split("\n"))
+        if (line.trim()) messages.push(JSON.parse(line) as Message);
       return json({ ok: store.ingest({ v: 1, messages }) });
     }
     return new Response("not found", { status: 404 });
@@ -127,7 +166,12 @@ const server = Bun.serve<Conn, never>({
   websocket: {
     open(ws) {
       conns.add(ws);
-      sendFrame(ws, { type: "hello", protocol: 1, version: "0.0.0-mock", instance_id: store.instanceId });
+      sendFrame(ws, {
+        type: "hello",
+        protocol: 1,
+        version: "0.0.0-mock",
+        instance_id: store.instanceId,
+      });
     },
     close(ws) {
       conns.delete(ws);
@@ -145,14 +189,24 @@ const server = Bun.serve<Conn, never>({
           sendFrame(ws, { type: "pong" });
           return;
         case "call":
-          sendFrame(ws, { type: "reply", id: f.id, response: store.handle(f.request) });
+          sendFrame(ws, {
+            type: "reply",
+            id: f.id,
+            response: store.handle(f.request),
+          });
           return;
         case "watch": {
           // Reply and register together, so no change falls in between.
           const response = store.query(f.query);
           sendFrame(ws, { type: "reply", id: f.id, response });
-          if ("ok" in response) ws.data.watches.set(f.id, newWatch(f.query, store));
-          else sendFrame(ws, { type: "ended", id: f.id, reason: response.error.message });
+          if ("ok" in response)
+            ws.data.watches.set(f.id, newWatch(f.query, store));
+          else
+            sendFrame(ws, {
+              type: "ended",
+              id: f.id,
+              reason: response.error.message,
+            });
           return;
         }
         case "cancel":
@@ -165,4 +219,6 @@ const server = Bun.serve<Conn, never>({
   },
 });
 
-console.log(`dash mock on http://${server.hostname}:${server.port}${TOKEN ? " (token required)" : ""}${CHAOS ? " (chaos)" : ""}`);
+console.log(
+  `dash mock on http://${server.hostname}:${server.port}${TOKEN ? " (token required)" : ""}${CHAOS ? " (chaos)" : ""}`,
+);

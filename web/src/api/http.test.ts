@@ -18,23 +18,47 @@ function fakeFetch(routes: { [path: string]: () => Response }) {
   return seen;
 }
 
-const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+const json = (b: unknown, status = 200) =>
+  new Response(JSON.stringify(b), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
 
 test("session endpoint decides, with relative URLs only", async () => {
-  const seen = fakeFetch({ [SESSION_PATH]: () => json({ authenticated: false, auth_disabled: false }) });
+  const seen = fakeFetch({
+    [SESSION_PATH]: () => json({ authenticated: false, auth_disabled: false }),
+  });
   expect(await probeAuth()).toBe("unauthorized");
   expect(seen).toEqual(["/api/v1/session"]);
-  fakeFetch({ [SESSION_PATH]: () => json({ authenticated: false, auth_disabled: true }) });
+  fakeFetch({
+    [SESSION_PATH]: () => json({ authenticated: false, auth_disabled: true }),
+  });
   expect(await probeAuth()).toBe("ok");
-  fakeFetch({ [SESSION_PATH]: () => json({ authenticated: true, auth_disabled: false }) });
+  fakeFetch({
+    [SESSION_PATH]: () => json({ authenticated: true, auth_disabled: false }),
+  });
   expect(await probeAuth()).toBe("ok");
 });
 
 test("falls back to the /rpc 401 when there is no session endpoint", async () => {
-  const seen = fakeFetch({ [RPC_PATH]: () => json({ error: { code: "unauthorized", message: "x" } }, 401) });
+  const seen = fakeFetch({
+    [RPC_PATH]: () =>
+      json({ error: { code: "unauthorized", message: "x" } }, 401),
+  });
   expect(await probeAuth()).toBe("unauthorized");
   expect(seen).toEqual(["/api/v1/session", "/api/v1/rpc"]);
-  fakeFetch({ [RPC_PATH]: () => json({ ok: { reply: "server", version: "1", protocol: 1, instance_id: "i", started: "2026-11-23T10:00:00Z" } }) });
+  fakeFetch({
+    [RPC_PATH]: () =>
+      json({
+        ok: {
+          reply: "server",
+          version: "1",
+          protocol: 1,
+          instance_id: "i",
+          started: "2026-11-23T10:00:00Z",
+        },
+      }),
+  });
   expect(await probeAuth()).toBe("ok");
 });
 

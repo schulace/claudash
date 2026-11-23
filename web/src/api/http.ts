@@ -13,7 +13,10 @@ export const RPC_PATH = "/api/v1/rpc";
 export const LOGIN_PATH = "/api/v1/login";
 export const HEALTH_PATH = "/api/health";
 
-export async function rpc(request: Request, signal?: AbortSignal): Promise<Response> {
+export async function rpc(
+  request: Request,
+  signal?: AbortSignal,
+): Promise<Response> {
   let res: globalThis.Response;
   try {
     res = await fetch(RPC_PATH, {
@@ -24,14 +27,20 @@ export async function rpc(request: Request, signal?: AbortSignal): Promise<Respo
       signal,
     });
   } catch (e) {
-    throw new DashError("network", e instanceof Error ? e.message : "network error");
+    throw new DashError(
+      "network",
+      e instanceof Error ? e.message : "network error",
+    );
   }
   if (res.status === 401) throw new DashError("unauthorized", "not logged in");
   const text = await res.text();
   try {
     return JSON.parse(text) as Response;
   } catch {
-    throw new DashError("protocol", `HTTP ${res.status}: ${text.slice(0, 200)}`);
+    throw new DashError(
+      "protocol",
+      `HTTP ${res.status}: ${text.slice(0, 200)}`,
+    );
   }
 }
 
@@ -45,10 +54,15 @@ export async function login(token: string): Promise<void> {
       body: JSON.stringify({ token }),
     });
   } catch (e) {
-    throw new DashError("network", e instanceof Error ? e.message : "network error");
+    throw new DashError(
+      "network",
+      e instanceof Error ? e.message : "network error",
+    );
   }
-  if (res.status === 401 || res.status === 403) throw new DashError("unauthorized", "wrong token");
-  if (!res.ok) throw new DashError("internal", `login failed: HTTP ${res.status}`);
+  if (res.status === 401 || res.status === 403)
+    throw new DashError("unauthorized", "wrong token");
+  if (!res.ok)
+    throw new DashError("internal", `login failed: HTTP ${res.status}`);
 }
 
 /** `GET /api/v1/session` (no auth): whether this browser is logged in. */
@@ -60,7 +74,11 @@ export interface SessionInfo {
 }
 
 function isSessionInfo(x: unknown): x is SessionInfo {
-  return typeof x === "object" && x !== null && typeof (x as SessionInfo).authenticated === "boolean";
+  return (
+    typeof x === "object" &&
+    x !== null &&
+    typeof (x as SessionInfo).authenticated === "boolean"
+  );
 }
 
 /**
@@ -69,10 +87,14 @@ function isSessionInfo(x: unknown): x is SessionInfo {
  */
 export async function probeAuth(): Promise<"ok" | "unauthorized" | "down"> {
   try {
-    const res = await fetch(SESSION_PATH, { credentials: "same-origin", headers: { accept: "application/json" } });
+    const res = await fetch(SESSION_PATH, {
+      credentials: "same-origin",
+      headers: { accept: "application/json" },
+    });
     if (res.ok) {
       const body: unknown = await res.json().catch(() => null);
-      if (isSessionInfo(body)) return body.authenticated || body.auth_disabled ? "ok" : "unauthorized";
+      if (isSessionInfo(body))
+        return body.authenticated || body.auth_disabled ? "ok" : "unauthorized";
     }
   } catch {
     return "down";
@@ -82,7 +104,8 @@ export async function probeAuth(): Promise<"ok" | "unauthorized" | "down"> {
     if ("error" in r && r.error.code === "unauthorized") return "unauthorized";
     return "ok";
   } catch (e) {
-    if (e instanceof DashError && e.code === "unauthorized") return "unauthorized";
+    if (e instanceof DashError && e.code === "unauthorized")
+      return "unauthorized";
     return "down";
   }
 }

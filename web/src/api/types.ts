@@ -15,7 +15,10 @@ export type CommandKind = Command["cmd"];
 /** The reply variant a query answers with (every query's tag equals its reply's tag). */
 export type ReplyFor<Q extends Query> = Extract<Reply, { reply: Q["q"] }>;
 export type ReplyOf<K extends ReplyKind> = Extract<Reply, { reply: K }>;
-export type UpdateOf<K extends Update["update"]> = Extract<Update, { update: K }>;
+export type UpdateOf<K extends Update["update"]> = Extract<
+  Update,
+  { update: K }
+>;
 
 /** Which reply each command answers with (dash-proto api.rs doc comments). */
 export type CommandReplyKind<C extends Command> = C extends { cmd: "ingest" }
@@ -51,9 +54,16 @@ export function unwrap(resp: Response): Reply {
 }
 
 /** Unwrap and check the reply's variant. */
-export function expectReply<K extends ReplyKind>(resp: Response, kind: K): ReplyOf<K> {
+export function expectReply<K extends ReplyKind>(
+  resp: Response,
+  kind: K,
+): ReplyOf<K> {
   const r = unwrap(resp);
-  if (r.reply !== kind) throw new DashError("protocol", `expected reply "${kind}", got "${r.reply}"`);
+  if (r.reply !== kind)
+    throw new DashError(
+      "protocol",
+      `expected reply "${kind}", got "${r.reply}"`,
+    );
   return r as ReplyOf<K>;
 }
 

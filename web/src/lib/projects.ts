@@ -8,9 +8,27 @@ import type { RunRef } from "../gen/RunRef";
 import { wantsYou } from "./status";
 import { parseTs } from "./time";
 
-export const PRIORITIES: readonly ProjectPriority[] = ["pinned", "high", "normal", "low", "hidden"];
-export const PRIORITY_RANK: { [P in ProjectPriority]: number } = { pinned: 0, high: 1, normal: 2, low: 3, hidden: 4 };
-export const PRIORITY_MARK: { [P in ProjectPriority]: string } = { pinned: "📌", high: "▲", normal: "", low: "▽", hidden: "⊘" };
+export const PRIORITIES: readonly ProjectPriority[] = [
+  "pinned",
+  "high",
+  "normal",
+  "low",
+  "hidden",
+];
+export const PRIORITY_RANK: { [P in ProjectPriority]: number } = {
+  pinned: 0,
+  high: 1,
+  normal: 2,
+  low: 3,
+  hidden: 4,
+};
+export const PRIORITY_MARK: { [P in ProjectPriority]: string } = {
+  pinned: "📌",
+  high: "▲",
+  normal: "",
+  low: "▽",
+  hidden: "⊘",
+};
 
 /** URL value for "runs without a project" (project ids never start with `~`). */
 export const NO_PROJECT = "~none";
@@ -26,16 +44,29 @@ export interface OverviewState {
   archived: boolean;
 }
 
-export const DEFAULT_STATE: OverviewState = { project: null, under: null, group: false, archived: false };
+export const DEFAULT_STATE: OverviewState = {
+  project: null,
+  under: null,
+  group: false,
+  archived: false,
+};
 
 export function parseOverviewState(params: URLSearchParams): OverviewState {
   const project = params.get("project");
   const under = params.get("under");
-  return { project: project ? project : null, under: under ? under : null, group: params.get("group") === "project", archived: params.get("archived") === "1" };
+  return {
+    project: project ? project : null,
+    under: under ? under : null,
+    group: params.get("group") === "project",
+    archived: params.get("archived") === "1",
+  };
 }
 
 /** Search string (without `?`), keeping unrelated params; empty values are left out. */
-export function overviewSearch(state: OverviewState, keep?: URLSearchParams): string {
+export function overviewSearch(
+  state: OverviewState,
+  keep?: URLSearchParams,
+): string {
   const p = new URLSearchParams(keep);
   for (const k of ["project", "under", "group", "archived"]) p.delete(k);
   if (state.project) p.set("project", state.project);
@@ -51,7 +82,10 @@ export function overviewHref(state: Partial<OverviewState>): string {
 }
 
 /** Server-side part of the filter (a project id; `NO_PROJECT` can't be asked for). */
-export function composeFilter(state: OverviewState, base: RunFilter): RunFilter {
+export function composeFilter(
+  state: OverviewState,
+  base: RunFilter,
+): RunFilter {
   const f: RunFilter = { ...base };
   if (state.project && state.project !== NO_PROJECT) f.project = state.project;
   if (state.under) f.descendants_of = state.under;
@@ -60,15 +94,29 @@ export function composeFilter(state: OverviewState, base: RunFilter): RunFilter 
 }
 
 /** Client-side part: "no project", and checking replies against the state (live updates). */
-export function matchesState(state: OverviewState, r: RunSummary, isUnder?: (r: RunSummary) => boolean): boolean {
+export function matchesState(
+  state: OverviewState,
+  r: RunSummary,
+  isUnder?: (r: RunSummary) => boolean,
+): boolean {
   if (state.project === NO_PROJECT && r.project !== null) return false;
-  if (state.project && state.project !== NO_PROJECT && r.project !== state.project) return false;
-  if (state.under && r.run !== state.under && isUnder && !isUnder(r)) return false;
+  if (
+    state.project &&
+    state.project !== NO_PROJECT &&
+    r.project !== state.project
+  )
+    return false;
+  if (state.under && r.run !== state.under && isUnder && !isUnder(r))
+    return false;
   return true;
 }
 
 /** Is `r` in the subtree of `root`, following owners through `byRef`? */
-export function isDescendant(r: RunSummary, root: RunRef, byRef: ReadonlyMap<RunRef, RunSummary>): boolean {
+export function isDescendant(
+  r: RunSummary,
+  root: RunRef,
+  byRef: ReadonlyMap<RunRef, RunSummary>,
+): boolean {
   let cur = r.owner;
   const seen = new Set<RunRef>();
   while (cur && !seen.has(cur)) {
@@ -81,7 +129,9 @@ export function isDescendant(r: RunSummary, root: RunRef, byRef: ReadonlyMap<Run
 
 export type PriorityOf = (project: string | null) => ProjectPriority;
 
-export function priorityLookup(projects: readonly ProjectInfo[] | undefined): PriorityOf {
+export function priorityLookup(
+  projects: readonly ProjectInfo[] | undefined,
+): PriorityOf {
   const m = new Map((projects ?? []).map((p) => [p.id, p.priority]));
   return (id) => (id === null ? "normal" : (m.get(id) ?? "normal"));
 }
@@ -91,11 +141,20 @@ export function priorityLookup(projects: readonly ProjectInfo[] | undefined): Pr
  * project priority, then by how long each has waited (oldest first).
  * Hidden projects are left out unless `includeHidden`.
  */
-export function needsYouSorted(runs: readonly RunSummary[], prio: PriorityOf, now = Date.now(), includeHidden = false): RunSummary[] {
+export function needsYouSorted(
+  runs: readonly RunSummary[],
+  prio: PriorityOf,
+  now = Date.now(),
+  includeHidden = false,
+): RunSummary[] {
   return runs
     .filter((r) => wantsYou(r, now) && !r.archived)
     .filter((r) => includeHidden || prio(r.project) !== "hidden")
-    .sort((a, b) => PRIORITY_RANK[prio(a.project)] - PRIORITY_RANK[prio(b.project)] || parseTs(a.status_since) - parseTs(b.status_since));
+    .sort(
+      (a, b) =>
+        PRIORITY_RANK[prio(a.project)] - PRIORITY_RANK[prio(b.project)] ||
+        parseTs(a.status_since) - parseTs(b.status_since),
+    );
 }
 
 export interface ProjectGroup {
@@ -111,7 +170,10 @@ export interface ProjectGroup {
  * (priority first), with "no project" placed among the normal ones and
  * projects the list doesn't know yet after their priority peers.
  */
-export function groupByProject(runs: readonly RunSummary[], projects: readonly ProjectInfo[]): ProjectGroup[] {
+export function groupByProject(
+  runs: readonly RunSummary[],
+  projects: readonly ProjectInfo[],
+): ProjectGroup[] {
   const byId = new Map<string | null, RunSummary[]>();
   for (const r of runs) {
     const k = r.project;
@@ -124,26 +186,56 @@ export function groupByProject(runs: readonly RunSummary[], projects: readonly P
   for (const p of projects) {
     known.add(p.id);
     const list = byId.get(p.id);
-    if (list) groups.push({ id: p.id, name: p.name, priority: p.priority, runs: list });
+    if (list)
+      groups.push({ id: p.id, name: p.name, priority: p.priority, runs: list });
   }
   for (const [id, list] of byId) {
     if (id === null || known.has(id)) continue;
-    groups.push({ id, name: id.split("/").pop() || id, priority: "normal", runs: list });
+    groups.push({
+      id,
+      name: id.split("/").pop() || id,
+      priority: "normal",
+      runs: list,
+    });
   }
   const none = byId.get(null);
-  if (none) groups.push({ id: null, name: "No project", priority: "normal", runs: none });
+  if (none)
+    groups.push({
+      id: null,
+      name: "No project",
+      priority: "normal",
+      runs: none,
+    });
   // Stable sort keeps the server's order within a priority.
-  return groups.map((g, i) => ({ g, i })).sort((a, b) => PRIORITY_RANK[a.g.priority] - PRIORITY_RANK[b.g.priority] || a.i - b.i).map((x) => x.g);
+  return groups
+    .map((g, i) => ({ g, i }))
+    .sort(
+      (a, b) =>
+        PRIORITY_RANK[a.g.priority] - PRIORITY_RANK[b.g.priority] || a.i - b.i,
+    )
+    .map((x) => x.g);
 }
 
-export function projectName(id: string | null, projects: readonly ProjectInfo[] | undefined): string {
+export function projectName(
+  id: string | null,
+  projects: readonly ProjectInfo[] | undefined,
+): string {
   if (id === null) return "No project";
   if (id === NO_PROJECT) return "No project";
-  return projects?.find((p) => p.id === id)?.name ?? (id.split("/").pop() || id);
+  return (
+    projects?.find((p) => p.id === id)?.name ?? (id.split("/").pop() || id)
+  );
 }
 
 /** The server's display order: priority, then most "needs you", then most recent. */
 export function sortProjects(list: readonly ProjectInfo[]): ProjectInfo[] {
   const ts = (p: ProjectInfo) => (p.last_seen ? parseTs(p.last_seen) : 0);
-  return list.slice().sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || b.needs_you - a.needs_you || ts(b) - ts(a));
+  return list
+    .slice()
+    .sort(
+      (a, b) =>
+        PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
+        b.needs_you - a.needs_you ||
+        ts(b) - ts(a),
+    );
 }
