@@ -24,3 +24,10 @@ claudash-server = { path = "crates/claudash-server" }
 claudash-relay = { path = "crates/claudash-relay" }
 claudash-mcp = { path = "crates/claudash-mcp" }
 ts-rs = { version = "12", features = ["serde-json-impl", "jiff-impl", "no-serde-warnings"] }
+
+# No debug info in dev and test builds: nothing here uses a debugger, and it
+# was most of target/ (5.3 → 2.0 GB from clean) and half the build time
+# (82 → 41 s; 9 → 4 s to rebuild after an edit). Panic messages still say
+# file:line. Measured with scripts/measure-target.sh.
+[profile.dev]
+debug = false
