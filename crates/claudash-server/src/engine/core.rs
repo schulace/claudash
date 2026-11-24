@@ -603,6 +603,7 @@ impl Core {
         let touch = match &msg.body {
             Body::Heartbeat(_) => Touch::Heartbeat,
             Body::Run(_) => Touch::Meta,
+            Body::State(s) if is_final(s.state.into()) => Touch::Ended,
             Body::State(_) => Touch::State,
             _ => Touch::Activity,
         };

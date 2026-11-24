@@ -267,8 +267,9 @@ pub enum Command {
     /// Set a project's priority and label. → [`Reply::Ok`].
     PutProject(ProjectSettings),
     /// Archive or unarchive a run: hidden from the overview and default
-    /// queries, data kept. An explicit `state` message that reopens it also
-    /// unarchives it. → [`Reply::Ok`].
+    /// queries, data kept. A `running`, `idle` or `needs_input` state that
+    /// reopens it also unarchives it; a repeated `done` or `error` doesn't.
+    /// → [`Reply::Ok`].
     ArchiveRun { run: RunRef, archived: bool },
     /// Give a run your own title (the UI's rename), or `null` to go back to the
     /// producer's. Yours wins over later `relay describe` or prompt titles.

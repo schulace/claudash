@@ -562,8 +562,9 @@ browser) is sent and `AlertView.browser` is false.
 runs of a project, from the overview, "Needs you", project chips and default
 queries (`RunFilter.archived` / `EventQuery.archived` default to `exclude`).
 The data is kept and it can be undone. Archived items come back by
-themselves when something you'd want to see happens: an explicit `state`
-message that reopens a run unarchives it, and a new run arriving in an
+themselves when something you'd want to see happens: a `running`, `idle`
+or `needs_input` state that reopens a finished run unarchives it (a
+repeated `done` or `error` doesn't), and a new run arriving in an
 archived project unarchives the project. Both record an `archived` event.
 
 **Chart choice:** right-click a run's chart on the overview (or "chart…"
@@ -697,8 +698,12 @@ the server:
   `idle` or `needs_input` has no heartbeats and must not go `lost`. Runs
   known only as an owner or lease holder get no derived states.
 
-`done` and `error` are final, but **an explicit `state` message** reopens
-the run and records a `reopened` event, because people resume sessions.
+`done` and `error` are final, but **an explicit `running`, `idle` or
+`needs_input` state** reopens the run and records a `reopened` event,
+because people resume sessions. A `done` or `error` arriving for a run that
+has already ended (a job reporting its end twice, or failing afterwards)
+updates its status but doesn't reopen it, and an archived run stays
+archived.
 Records, metrics, events, heartbeats and run metadata that arrive after the
 end are stored on the run but don't reopen it (a note added afterwards
 mustn't revive a failed run). A timer wheel

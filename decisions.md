@@ -277,3 +277,8 @@ After the first build (2026-11-23):
   instead of being changed: a repeated final `state` "reopens" and
   unarchives a run (still open), and an awaited child that is `queued`
   didn't make its agent `waiting` (fixed the same day, above).
+- **2026-11-24: A repeated `done` doesn't reopen a run.** Any `state`
+  message reopened a finished run, so a job reporting `done` twice (or
+  `error` after `done`) got a `reopened` event and lost the user's archive.
+  Now only `running`, `idle` or `needs_input` reopens. A late `done` or
+  `error` updates the status and leaves the run finished and archived.

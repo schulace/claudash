@@ -1061,6 +1061,36 @@ async fn an_agent_keeps_waiting_while_its_job_is_queued_for_the_gpu() {
 }
 
 #[tokio::test]
+async fn a_repeated_done_keeps_a_run_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = start(dir.path()).await;
+    let c = Client::new(&s);
+    let state = |st: &str| line(json!({"kind": "state", "run": "train/a", "level": "info", "state": st}));
+    let run = || async { c.runs(json!({"archived": "include"})).await.into_iter().find(|r| r.run.to_string() == "train/a").unwrap() };
+    let reopened = || async {
+        let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "train/a", "name": "reopened"}})).await else { panic!() };
+        events.len()
+    };
+    c.ingest(&state("running")).await;
+    c.ingest(&state("done")).await;
+    c.rpc(json!({"command": {"cmd": "archive_run", "run": "train/a", "archived": true}})).await;
+    // The job reports its end again (or fails afterwards): still finished and archived.
+    c.ingest(&state("done")).await;
+    let r = run().await;
+    assert_eq!((r.status, r.archived), (RunStatus::Done, true));
+    c.ingest(&state("error")).await;
+    let r = run().await;
+    assert_eq!((r.status, r.archived), (RunStatus::Error, true));
+    assert_eq!(reopened().await, 0, "an end isn't a reopening");
+    // It starts again: that reopens it and brings it back from the archive.
+    c.ingest(&state("running")).await;
+    let r = run().await;
+    assert_eq!((r.status, r.archived), (RunStatus::Running, false));
+    assert_eq!(reopened().await, 1);
+    s.stop().await;
+}
+
+#[tokio::test]
 async fn a_job_with_a_busy_step_is_not_silent() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));

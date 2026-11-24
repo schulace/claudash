@@ -39,8 +39,13 @@ impl Default for Defaults {
 pub enum Touch {
     /// record, metric, event: counts against `silent`.
     Activity,
-    /// A reported state: activity, and the only thing that reopens a run.
+    /// A reported `running`, `idle` or `needs_input`: activity, and the
+    /// only thing that reopens a finished run.
     State,
+    /// A reported `done` or `error`: activity, but never a reopening. A job
+    /// that reports its end twice (or `error` after `done`) stays finished,
+    /// and keeps the user's archive.
+    Ended,
     /// run metadata.
     Meta,
     Heartbeat,
@@ -71,6 +76,7 @@ impl Touch {
         match self {
             Touch::Activity => e(true, true, true, false),
             Touch::State => e(true, true, true, true),
+            Touch::Ended => e(true, true, true, false),
             Touch::Meta => e(true, false, false, false),
             Touch::Heartbeat => e(true, true, false, false),
             Touch::Lease => e(false, false, false, false),
@@ -142,10 +148,6 @@ fn touched(doc: &mut RunDoc, t: Touch, now: Timestamp) -> Applied {
         doc.last_activity = now;
         out.active = true;
     }
-    // NOTE: this reopens on any `state` message, also one that reports the
-    // same final state again (a repeated `done`): the run records a
-    // `reopened` event and loses the user's archive, though its status ends
-    // up unchanged. Kept as it was.
     if e.reopens && is_final(doc.status) {
         out.reopened_from = Some(doc.status);
         doc.reported = ReportedState::Running;
@@ -565,6 +567,7 @@ mod tests {
         };
         assert_eq!(row(Touch::Activity), (true, true, true, false));
         assert_eq!(row(Touch::State), (true, true, true, true));
+        assert_eq!(row(Touch::Ended), (true, true, true, false));
         assert_eq!(row(Touch::Meta), (true, false, false, false));
         assert_eq!(row(Touch::Heartbeat), (true, true, false, false));
         assert_eq!(row(Touch::Lease), (false, false, false, false));
@@ -601,6 +604,12 @@ mod tests {
         assert_eq!(a.reopened_from, Some(RunStatus::Error));
         assert!(a.unarchived && !r.archived_self);
         assert_eq!((r.reported, r.reason.as_deref()), (ReportedState::Running, None));
+        // A repeated end doesn't reopen, nor undo the archive.
+        let mut done = doc(ReportedState::Done, t0);
+        done.archived_self = true;
+        let a = apply(&mut done, RunEvent::Touched(Touch::Ended), later);
+        assert_eq!((a.reopened_from, a.unarchived), (None, false));
+        assert!(done.archived_self && done.last_activity == later);
         // Open runs aren't reopened.
         r.status = RunStatus::Running;
         assert_eq!(apply(&mut r, RunEvent::Touched(Touch::State), later).reopened_from, None);
