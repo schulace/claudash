@@ -659,6 +659,15 @@ example, a benchmark gets the GPU to itself.
 
 Reported: `running`, `idle`, `needs_input`, `error`, `done`. Worked out by
 the server:
+- `queued`: waiting in a lock's queue (one of its leases is queued). It
+  replaces `running`, `silent` and `idle`: a job stuck behind the GPU is
+  neither quiet nor finished, so it doesn't alert as either and isn't in
+  "Needs you" (only `lost` still wins). `RunSummary.lock` gives the lock it
+  waits for, with its place in line, or else the one it holds; the overview
+  shows it next to the status ("🔒 waiting for gpu0 · next in line",
+  "🔒 holds gpu0"). Getting the lock counts as activity, so `silent` counts
+  from the grant, not from before the wait. The separate "stuck waiting for
+  a lock" rule (20 min) still fires.
 - `waiting`: an idle agent with an awaited child (`attrs.awaited = true`)
   that is still `running`. It isn't in "Needs you" and doesn't alert. It
   shows "waiting on <child>" (`RunSummary.waiting_on`), and is back to

@@ -423,7 +423,7 @@ pub enum Reply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "update", rename_all = "snake_case")]
 pub enum Update {
-    Run(RunSummary),
+    Run(Box<RunSummary>),
     RunRemoved { id: RunId },
     SeriesAdded(SeriesInfo),
     Points(SeriesData),
@@ -469,6 +469,23 @@ pub enum RunStatus {
     /// Derived: an idle agent whose job it is waiting on (an awaited child run)
     /// is still running. Doesn't need you; back to idle when the job ends.
     Waiting,
+    /// Derived: waiting in a lock's queue (`RunSummary.lock` says which).
+    /// Not stalled and not needing you: it goes on when the lock is free.
+    Queued,
+}
+
+/// The lock a run waits for, else the one it holds. Waiting wins: that is
+/// what holds the run up.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunLock {
+    pub resource: ResourceName,
+    /// It holds the lock; `false`: it's waiting in the queue.
+    pub holding: bool,
+    /// When it got the lock, or asked for it.
+    pub since: Timestamp,
+    /// While waiting: its place in the queue (1 = next).
+    pub position: Option<u32>,
 }
 
 impl From<ReportedState> for RunStatus {
@@ -505,6 +522,8 @@ pub struct RunSummary {
     pub waiting_on: Option<RunRef>,
     /// The user dismissed it from "needs you"; cleared when its status changes.
     pub dismissed: bool,
+    /// The lock it waits for (status `queued`) or holds.
+    pub lock: Option<RunLock>,
     pub status: RunStatus,
     pub status_since: Timestamp,
     pub reason: Option<String>,

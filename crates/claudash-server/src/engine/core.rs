@@ -16,7 +16,7 @@ use crate::docs::ProjectDoc;
 use crate::project_map::{Claim, ProjectMap};
 use crate::projects;
 use claudash_proto::api::{
-    Command, ErrorCode, EventView, MuteView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, attrs, events,
+    Command, ErrorCode, EventView, LeaseId, MuteView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, attrs, events,
 };
 use claudash_proto::ingest::{Batch, Body, Event, Level, Message, ReportedState, Value};
 use claudash_proto::rules::IngestRules;
@@ -333,6 +333,7 @@ impl Core {
             archived_at: None,
             user_title: None,
             dismissed: false,
+            lock: None,
             waiting_on: None,
         };
         self.by_ref.insert(run.clone(), id);
@@ -975,6 +976,7 @@ impl Core {
         self.rederive_projects(tx);
         self.settle_archived(tx, now);
         self.settle_waiting(tx, now);
+        self.settle_locks(tx, now);
         self.evaluate_alerts(tx, now);
 
         let alerts = std::mem::take(&mut tx.alerts);
@@ -1222,6 +1224,39 @@ impl Core {
             if want != owner.doc.waiting_on {
                 self.run_mut(tx, o).doc.waiting_on = want;
                 self.settle(tx, o, now);
+            }
+        }
+    }
+
+    /// `RunDoc.lock` for every run whose leases changed: the lock it waits
+    /// for (status `queued`) or holds. Re-settles those whose answer moved.
+    fn settle_locks(&mut self, tx: &mut Tx, now: Timestamp) {
+        // Settling can end a run, which releases its leases: go again for
+        // the leases that changed meanwhile.
+        let mut done: BTreeSet<LeaseId> = BTreeSet::new();
+        loop {
+            let fresh: Vec<LeaseId> = tx.locks.leases.difference(&done).copied().collect();
+            if fresh.is_empty() {
+                return;
+            }
+            done.extend(&fresh);
+            let holders: BTreeSet<RunRef> =
+                fresh.iter().filter_map(|id| self.locks.lease(*id)).map(|l| l.holder.clone()).collect();
+            for h in holders {
+                let Some(id) = self.by_ref.get(&h).copied() else { continue };
+                let want = self.locks.run_lock(&h);
+                if want != self.runs[&id].doc.lock {
+                    let was_waiting = self.runs[&id].doc.lock.as_ref().is_some_and(|l| !l.holding);
+                    let granted = was_waiting && want.as_ref().is_some_and(|l| l.holding);
+                    let r = self.run_mut(tx, id);
+                    r.doc.lock = want;
+                    // Getting the lock is a start: `silent` counts from here, not
+                    // from before the wait.
+                    if granted {
+                        r.doc.last_activity = now;
+                    }
+                    self.settle(tx, id, now);
+                }
             }
         }
     }

@@ -32,6 +32,7 @@ const run = (
   archived_at: null,
   waiting_on: null,
   dismissed: false,
+  lock: null,
   status: "running",
   status_since: "2026-11-23T10:00:00Z",
   reason: null,

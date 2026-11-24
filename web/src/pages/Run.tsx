@@ -36,6 +36,7 @@ import {
 import { jsonToString } from "../lib/values";
 import { seriesColor, useFlavor } from "../lib/theme";
 import { STATUS_COLOR, STATUS_LABEL, isFinal } from "../lib/status";
+import { LockNote } from "../components/LockNote";
 import { splitRunRef } from "../lib/glob";
 import { assertNever } from "../lib/exhaustive";
 import {
@@ -144,6 +145,7 @@ function Header({ d }: { d: RunDetail }) {
         <span>
           {STATUS_LABEL[r.status]} for <Since ts={r.status_since} />
         </span>
+        <LockNote lock={r.lock} />
         <span>started {formatDateTime(parseTs(r.first_seen))}</span>
         <span>
           last message <Since ts={r.last_seen} suffix=" ago" />

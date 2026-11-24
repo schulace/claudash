@@ -4,4 +4,4 @@
  * A run's state as the server sees it: what producers report, plus what
  * the server works out from timing.
  */
-export type RunStatus = "running" | "idle" | "needs_input" | "error" | "done" | "silent" | "lost" | "waiting";
+export type RunStatus = "running" | "idle" | "needs_input" | "error" | "done" | "silent" | "lost" | "waiting" | "queued";

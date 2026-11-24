@@ -879,10 +879,71 @@ async fn waiting_in_the_queue_keeps_the_holder_alive() {
     }
     let runs = c.runs(json!({})).await;
     let b = runs.iter().find(|r| r.run.to_string() == "brandmask/b").unwrap();
-    assert_eq!(b.status, RunStatus::Running, "waiting on its connection: alive");
+    assert_eq!(b.status, RunStatus::Queued, "waiting on its connection: alive, and queued");
     c.rpc(json!({"command": {"cmd": "release", "lease": a.id}})).await;
     let Reply::Lease(got) = waiter.await.unwrap() else { panic!() };
     assert!(matches!(got.state, LeaseState::Granted { .. }), "{got:?}");
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_waiting_for_a_lock_is_queued_not_quiet_or_idle() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let acquire = |holder: &str| {
+        json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": holder, "ttl": "5m", "wait": "0s"}})
+    };
+    let run = |name: &'static str| {
+        let c = &c;
+        async move { c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == name).unwrap() }
+    };
+    let open_alerts = || async {
+        let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+        alerts.into_iter().map(|a| format!("{} {}", a.rule, a.run)).collect::<Vec<_>>()
+    };
+    let Reply::Lease(a) = c.rpc(acquire("train/a")).await else { panic!() };
+    // A job that's alive (heartbeats) but can't start: it waits for the GPU.
+    let beat = line(json!({"kind": "heartbeat", "run": "job/b", "level": "trace", "alive": true}));
+    c.ingest(&line(json!({"kind": "state", "run": "job/b", "level": "info", "state": "running"}))).await;
+    c.ingest(&beat).await;
+    let Reply::Lease(b) = c.rpc(acquire("job/b")).await else { panic!() };
+    // An agent whose turn ended while its own lock request waits.
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s", "level": "info", "attrs": {"claude_turn_ended": true}}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "claude-code/s", "level": "info", "state": "idle"}))).await;
+    let Reply::Lease(sl) = c.rpc(acquire("claude-code/s")).await else { panic!() };
+    // Ten minutes: past `silent_after`, and the idle alert's 30 s.
+    for _ in 0..20 {
+        clock.advance(Duration::from_secs(30));
+        c.ingest(&beat).await;
+        for l in [a.id, b.id, sl.id] {
+            c.rpc(json!({"command": {"cmd": "renew", "lease": l}})).await;
+        }
+        s.engine.tick().await;
+    }
+    let jb = run("job/b").await;
+    assert_eq!(jb.status, RunStatus::Queued, "not silent: it's waiting for gpu0");
+    let lock = jb.lock.clone().unwrap();
+    assert_eq!((lock.resource.as_str(), lock.holding, lock.position), ("gpu0", false, Some(1)));
+    assert_eq!(run("claude-code/s").await.status, RunStatus::Queued, "not idle: it waits for gpu0");
+    assert_eq!(run("train/a").await.lock.map(|l| (l.resource.to_string(), l.holding)), Some(("gpu0".into(), true)));
+    assert_eq!(open_alerts().await, Vec::<String>::new(), "no quiet or idle alerts while waiting for a lock");
+
+    // The GPU frees up: b gets it and runs again, holding it.
+    c.rpc(json!({"command": {"cmd": "release", "lease": a.id}})).await;
+    let jb = run("job/b").await;
+    assert_eq!(jb.status, RunStatus::Running);
+    assert_eq!(jb.lock.map(|l| (l.holding, l.position)), Some((true, None)));
+    assert_eq!(run("claude-code/s").await.lock.and_then(|l| l.position), Some(1), "next in line now");
+    assert!(run("train/a").await.lock.is_none());
+    // b releases: nothing left; the agent is granted and back to idle (it needs you again).
+    c.rpc(json!({"command": {"cmd": "release", "lease": b.id}})).await;
+    assert!(run("job/b").await.lock.is_none());
+    assert_eq!(run("claude-code/s").await.status, RunStatus::Idle);
     s.stop().await;
 }
 

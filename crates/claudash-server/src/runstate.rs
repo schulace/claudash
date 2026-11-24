@@ -52,17 +52,23 @@ impl Touch {
 ///
 /// - Final reported states (`done`, `error`) stay.
 /// - Implicit runs (only known as owners or lease holders) keep their
-///   reported state.
+///   reported state, or are `queued` while they wait for a lock.
 /// - `lost`: nothing for 3× `expect`. Applies to runs that have sent a
 ///   heartbeat, and to runs that set `expect` or reported `running`
 ///   unless they are waiting on a person (`idle`, `needs_input`): an agent
 ///   session with no heartbeats isn't lost just for waiting for you.
+/// - `queued`: waiting in a lock's queue (`lock`), instead of `silent` or
+///   `idle`: it can't go on until the lock is free.
 /// - `silent`: reported `running`, the relay says the process is alive,
 ///   and no activity for `silent_after`.
 pub fn derive(doc: &RunDoc, last_any_us: i64, now_us: i64, d: &Defaults) -> RunStatus {
     let reported = RunStatus::from(doc.reported);
-    if is_final(reported) || doc.implicit {
+    let queued = doc.lock.as_ref().is_some_and(|l| !l.holding);
+    if is_final(reported) {
         return reported;
+    }
+    if doc.implicit {
+        return if queued { RunStatus::Queued } else { reported };
     }
     // An idle agent with a job it waits on still running: not waiting for you.
     if doc.reported == ReportedState::Idle && doc.waiting_on.is_some() {
@@ -76,6 +82,10 @@ pub fn derive(doc: &RunDoc, last_any_us: i64, now_us: i64, d: &Defaults) -> RunS
         doc.heartbeat_seen || (!waiting_on_person && (doc.expect.is_some() || doc.reported == ReportedState::Running));
     if watches_liveness && now_us - last_any_us >= expect.saturating_mul(3) {
         return RunStatus::Lost;
+    }
+    // Waiting for a lock: quiet, or idle, because it can't start yet.
+    if queued {
+        return RunStatus::Queued;
     }
     let silent_after = dur_us(doc.silent_after.unwrap_or(d.silent_after));
     if doc.reported == ReportedState::Running && doc.alive == Some(true) && now_us - us(doc.last_activity) >= silent_after {
@@ -122,6 +132,7 @@ mod tests {
             archived_at: None,
             user_title: None,
             dismissed: false,
+            lock: None,
             waiting_on: None,
             other_owners: vec![],
             project: None,

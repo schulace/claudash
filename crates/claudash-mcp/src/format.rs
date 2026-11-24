@@ -246,6 +246,7 @@ pub fn status_label(s: RunStatus) -> &'static str {
         RunStatus::Silent => "silent",
         RunStatus::Lost => "lost",
         RunStatus::Waiting => "waiting",
+        RunStatus::Queued => "queued for a lock",
     }
 }
 

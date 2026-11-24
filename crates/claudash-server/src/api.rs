@@ -303,7 +303,7 @@ impl Watch {
                 (Query::Runs(f), Change::Run { summary, ancestors }) => {
                     if run_matches(f, summary, ancestors) {
                         self.known.insert(summary.id);
-                        out.push(Update::Run(summary.clone()));
+                        out.push(Update::Run(Box::new(summary.clone())));
                     } else if self.known.remove(&summary.id) {
                         out.push(Update::RunRemoved { id: summary.id });
                     }
@@ -313,7 +313,7 @@ impl Watch {
                         out.push(Update::RunRemoved { id: *id });
                     }
                 }
-                (Query::Run { run }, Change::Run { summary, .. }) if &summary.run == run => out.push(Update::Run(summary.clone())),
+                (Query::Run { run }, Change::Run { summary, .. }) if &summary.run == run => out.push(Update::Run(Box::new(summary.clone()))),
                 (Query::Run { run: want }, Change::RunRemoved { id, run }) if run == want => out.push(Update::RunRemoved { id: *id }),
                 (Query::Run { run }, Change::SeriesAdded(s)) if &s.run == run => out.push(Update::SeriesAdded(s.clone())),
                 (Query::Series(q), Change::Points(d @ SeriesData::Raw { run, name, .. })) if run == &q.run && q.names.contains(name) => {
@@ -517,6 +517,7 @@ mod tests {
             archived_at: None,
             title_by_user: false,
             dismissed: false,
+            lock: None,
             waiting_on: None,
         }
     }

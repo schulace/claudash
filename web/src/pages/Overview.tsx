@@ -49,6 +49,7 @@ import { ProgressBar } from "../components/ProgressBar";
 import { RunMenu, type Undoable } from "../components/RunMenu";
 import { Sparkline } from "../components/Sparkline";
 import { ChartPicker } from "../components/ChartPicker";
+import { LockNote } from "../components/LockNote";
 import { ProjectBarMemo, ProjectSettingsForm } from "../components/ProjectBar";
 import {
   ArchiveRunButton,
@@ -112,6 +113,7 @@ function NeedsYouCard({
             </span>
           </div>
           <RunLink run={r.run} title={r.title} className="truncate" />
+          <LockNote lock={r.lock} />
           <Goal attrs={r.attrs} />
           <div className="truncate text-xs text-muted">
             {r.title ? r.run : ""}
@@ -202,6 +204,7 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
           <span className="text-xs text-muted">
             <Since ts={r.status_since} />
           </span>
+          <LockNote lock={r.lock} />
           {n.orphanOf && (
             <span className="truncate text-xs text-muted">
               · owner {n.orphanOf}

@@ -25,6 +25,7 @@ import type { Request } from "../src/gen/Request";
 import type { RunFilter } from "../src/gen/RunFilter";
 import type { RunStatus } from "../src/gen/RunStatus";
 import type { RunSummary } from "../src/gen/RunSummary";
+import type { RunLock } from "../src/gen/RunLock";
 import type { Scalar } from "../src/gen/Scalar";
 import type { SeriesData } from "../src/gen/SeriesData";
 import type { SeriesInfo } from "../src/gen/SeriesInfo";
@@ -397,6 +398,7 @@ export class Store {
           archived_at: null,
           waiting_on: null,
           dismissed: false,
+          lock: null,
           status: "running",
           status_since: ts,
           reason: null,
@@ -440,10 +442,16 @@ export class Store {
 
   private setStatus(
     r: RunRec,
-    status: RunStatus,
+    given: RunStatus,
     at: number,
     reason: string | null,
   ) {
+    // As the server derives it: waiting for a lock beats quiet or idle.
+    const waitsForLock = r.s.lock !== null && !r.s.lock.holding;
+    const status =
+      waitsForLock && ["running", "idle", "silent"].includes(given)
+        ? "queued"
+        : given;
     if (r.s.status === status && r.s.reason === reason) return;
     const from = r.s.status;
     r.s = {
@@ -961,6 +969,46 @@ export class Store {
     }
     for (const l of changed) this.emit({ kind: "lease", lease: l.v });
     this.emit({ kind: "resource", resource: this.resourceView(res) });
+    this.syncRunLocks();
+  }
+
+  /** As the server does: each run's `lock`, and `queued` while it waits for one. */
+  private syncRunLocks() {
+    const leases = [...this.resources.values()].flatMap((res) => res.leases);
+    this.runs.forEach((r) => {
+      const mine = leases.filter((l) => l.v.holder === r.s.run);
+      const waiting = mine.find((l) => l.v.state.state === "queued");
+      const held = mine.find((l) => l.v.state.state === "granted");
+      const lock: RunLock | null = waiting
+        ? {
+            resource: waiting.v.resource,
+            holding: false,
+            since: waiting.v.requested,
+            position:
+              waiting.v.state.state === "queued"
+                ? waiting.v.state.position
+                : null,
+          }
+        : held && held.v.state.state === "granted"
+          ? {
+              resource: held.v.resource,
+              holding: true,
+              since: held.v.state.granted,
+              position: null,
+            }
+          : null;
+      if (JSON.stringify(lock) === JSON.stringify(r.s.lock)) return;
+      const final = r.s.status === "done" || r.s.status === "error";
+      const status = final
+        ? r.s.status
+        : lock && !lock.holding
+          ? "queued"
+          : r.s.status === "queued"
+            ? "running"
+            : r.s.status;
+      r.s = { ...r.s, lock, status };
+      this.emit({ kind: "run", run: r.s });
+    });
   }
 
   acquire(

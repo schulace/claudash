@@ -283,8 +283,8 @@ pub fn wants_you(r: &RunSummary, now: Timestamp) -> bool {
                 && r.attrs.get(claudash_proto::api::attrs::CLAUDE_TURN_ENDED) == Some(&serde_json::Value::Bool(true))
         }
         RunStatus::Error | RunStatus::Lost => fmt::ms_between(r.status_since, now) < NEEDS_YOU_MAX_AGE_MS,
-        // Waiting on its own job: nothing for you until the job ends.
-        RunStatus::Running | RunStatus::Done | RunStatus::Waiting => false,
+        // Waiting on its own job, or for a lock: nothing for you until that ends.
+        RunStatus::Running | RunStatus::Done | RunStatus::Waiting | RunStatus::Queued => false,
     }
 }
 

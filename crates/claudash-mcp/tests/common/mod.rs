@@ -71,6 +71,7 @@ fn run(s: RunSpec) -> RunSummary {
         title: s.title.map(str::to_owned),
         title_by_user: false,
         dismissed: false,
+        lock: None,
         owner: s.owner.map(rr),
         project: Some(s.project.to_owned()),
         archived: false,

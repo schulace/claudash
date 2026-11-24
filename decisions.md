@@ -250,3 +250,9 @@ After the first build (2026-11-23):
   Also, a step whose run name equals its job's (`CLAUDASH_RUN`) now reports
   as `<job>/step`: the same script had named its GPU step after the minute,
   as the job was, so the step's exit marked the job done.
+- **2026-11-24: A run waiting for a lock is `queued`.** Jobs stalled
+  behind the GPU looked silent (and alerted as quiet), and an idle agent
+  whose lock request waited looked like it needed the user. Waiting in a
+  lock's queue is now its own derived status, which replaces `running`,
+  `silent` and `idle`. Each run's summary carries the lock it waits for or
+  holds, and the overview shows it.

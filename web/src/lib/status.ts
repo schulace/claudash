@@ -7,6 +7,7 @@ export const ALL_STATUSES: readonly RunStatus[] = [
   "needs_input",
   "idle",
   "waiting",
+  "queued",
   "error",
   "silent",
   "lost",
@@ -22,6 +23,7 @@ export const STATUS_LABEL: { [S in RunStatus]: string } = {
   silent: "silent",
   lost: "lost",
   waiting: "waiting on its job",
+  queued: "queued",
 };
 
 /**
@@ -37,6 +39,7 @@ export const STATUS_COLOR: { [S in RunStatus]: string } = {
   silent: "yellow",
   lost: "peach",
   waiting: "teal",
+  queued: "pink",
 };
 
 /** Filled badges for states that want a person; tinted for the rest. */
@@ -50,6 +53,8 @@ export const STATUS_FILLED: { [S in RunStatus]: boolean } = {
   lost: true,
   // An agent waiting on its own job: nothing for you yet.
   waiting: false,
+  // Waiting for a lock (the GPU): it goes on by itself.
+  queued: false,
 };
 
 export const isFinal = (s: RunStatus) => s === "done" || s === "error";

@@ -1,7 +1,7 @@
 //! Documents stored in the `doc` columns (§11.2). Their contents change only
 //! in Rust; the database stores, extracts and indexes them.
 
-use claudash_proto::api::{AlertState, LeaseId, LockMode, RunId, RunStatus, RunSummary};
+use claudash_proto::api::{AlertState, LeaseId, LockMode, RunId, RunLock, RunStatus, RunSummary};
 use claudash_proto::ingest::{ReportedState, Scalar, Value};
 use claudash_proto::{Attrs, Duration, MetricName, ResourceName, RunRef};
 use jiff::Timestamp;
@@ -73,6 +73,9 @@ pub struct RunDoc {
     /// alerts and not counted until the status changes, which clears it.
     #[serde(default)]
     pub dismissed: bool,
+    /// The lock it waits for or holds (worked out by the engine from its leases).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock: Option<RunLock>,
 }
 
 impl RunDoc {
@@ -96,6 +99,7 @@ impl RunDoc {
             archived_at: self.archived_at,
             waiting_on: self.waiting_on.clone(),
             dismissed: self.dismissed,
+            lock: self.lock.clone(),
         }
     }
 }
@@ -251,6 +255,7 @@ pub fn status_str(s: RunStatus) -> &'static str {
         RunStatus::Silent => "silent",
         RunStatus::Lost => "lost",
         RunStatus::Waiting => "waiting",
+        RunStatus::Queued => "queued",
     }
 }
 

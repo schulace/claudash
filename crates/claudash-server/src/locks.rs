@@ -7,7 +7,7 @@
 
 use crate::clock::{dur_us, from_us, us};
 use crate::docs::{LeaseDoc, LeasePhase, ResourceDoc};
-use claudash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LeaseId, LeaseState, LeaseView, LockMode, ResourceView};
+use claudash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LeaseId, LeaseState, LeaseView, LockMode, ResourceView, RunLock};
 use claudash_proto::{ResourceName, RunRef};
 use jiff::Timestamp;
 use std::collections::{BTreeMap, BTreeSet};
@@ -130,6 +130,28 @@ impl LockManager {
     /// Queued leases: (lease, holder, requested), for `waiting_for` alerts.
     pub fn queued(&self) -> impl Iterator<Item = &LeaseDoc> {
         self.leases.values().filter(|l| l.phase == LeasePhase::Queued)
+    }
+
+    /// The lock `holder` waits for (its earliest queued request), else the
+    /// one it has held longest.
+    pub fn run_lock(&self, holder: &RunRef) -> Option<RunLock> {
+        let open: Vec<&LeaseDoc> = self.leases.values().filter(|l| l.phase.is_open() && &l.holder == holder).collect();
+        let waiting = open.iter().filter(|l| l.phase == LeasePhase::Queued).min_by_key(|l| us(l.requested)).map(|l| RunLock {
+            resource: l.resource.clone(),
+            holding: false,
+            since: l.requested,
+            position: Some(l.position),
+        });
+        let held = || {
+            let granted = |l: &LeaseDoc| l.granted.unwrap_or(l.requested);
+            open.iter().filter(|l| l.phase == LeasePhase::Granted).min_by_key(|l| us(granted(l))).map(|l| RunLock {
+                resource: l.resource.clone(),
+                holding: true,
+                since: granted(l),
+                position: None,
+            })
+        };
+        waiting.or_else(held)
     }
 
     /// Queue a request and grant whatever can be granted.
