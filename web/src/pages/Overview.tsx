@@ -48,6 +48,7 @@ import {
 import { ProgressBar } from "../components/ProgressBar";
 import { RunMenu, type Undoable } from "../components/RunMenu";
 import { Sparkline } from "../components/Sparkline";
+import { ChartPicker } from "../components/ChartPicker";
 import { ProjectBarMemo, ProjectSettingsForm } from "../components/ProjectBar";
 import {
   ArchiveRunButton,
@@ -244,18 +245,20 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
           </div>
         )}
       </div>
-      {pinned && (
-        <div className="flex items-center">
-          <Sparkline
-            run={r.run}
-            name={pinned}
-            sv={view ? seriesViewOf(view, pinned) : undefined}
-          />
-          {view?.from.pinnedGuessed && (
-            <Guess title="sparkline series guessed; pin one on the Fields page" />
-          )}
-        </div>
-      )}
+      <ChartPicker r={r} view={view}>
+        {pinned && (
+          <>
+            <Sparkline
+              run={r.run}
+              name={pinned}
+              sv={view ? seriesViewOf(view, pinned) : undefined}
+            />
+            {view?.from.pinnedGuessed && (
+              <Guess title="chart series guessed; right-click it to choose one" />
+            )}
+          </>
+        )}
+      </ChartPicker>
     </div>
   );
 }

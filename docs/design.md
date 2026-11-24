@@ -566,6 +566,13 @@ themselves when something you'd want to see happens: an explicit `state`
 message that reopens a run unarchives it, and a new run arriving in an
 archived project unarchives the project. Both record an `archived` event.
 
+**Chart choice:** right-click a run's chart on the overview (or "chart…"
+where it has none) to pick the series it shows, from its numeric series.
+Past 8 series the list gets a search box. The choice is the view's `pinned`
+series, saved for "this run" or for "all <source>", so it's shared across
+devices. The run's own choice wins over its source's, which wins over the
+guess, and clearing a choice falls back one step.
+
 **Dismiss** (`Command::DismissRun`, the overview card's right-click menu,
 long-press or ⋯): takes one run out of "Needs you" without hiding it. Its
 alerts resolve and the project chip and nav stop counting it, so the counts

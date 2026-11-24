@@ -1,13 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import type { View } from "../gen/View";
 import {
+  chartChoices,
   cleanFieldName,
+  filterChoices,
   formatBytes,
   formatValue,
   guessDisplay,
   resolveView,
   seriesViewOf,
   tsUnitToMs,
+  withPinned,
   withSeriesView,
 } from "./views";
 import { formatNumber, valueToNumber } from "./values";
@@ -227,5 +230,37 @@ describe("tree and needs-you", () => {
       now,
     );
     expect(list.map((r) => r.id)).toEqual([2, 1, 5]);
+  });
+});
+
+describe("chart picker", () => {
+  test("choices are the numeric series, plus the current one", () => {
+    const latest = { loss: 0.2, "gpu.util": 87, done: true, step: 3 };
+    expect(chartChoices(latest, null)).toEqual(["gpu.util", "loss", "step"]);
+    expect(chartChoices(latest, "old.metric")).toContain("old.metric");
+  });
+  test("search matches every word, any case", () => {
+    const names = ["proc.rss_bytes", "proc.cpu", "train.loss", "val.loss"];
+    expect(filterChoices(names, "LOSS")).toEqual(["train.loss", "val.loss"]);
+    expect(filterChoices(names, "val loss")).toEqual(["val.loss"]);
+    expect(filterChoices(names, "  ")).toEqual(names);
+  });
+  test("setting and clearing keeps the rest of the view", () => {
+    const scope = { scope: "run" as const, run: "train/a" };
+    const v: View = {
+      scope,
+      x_axis: { x: "n" },
+      series: { loss: { display: { as: "number" }, label: "L" } },
+      pinned: "loss",
+    };
+    expect(withPinned(v, scope, "lr")).toEqual({ ...v, pinned: "lr" });
+    const cleared = withPinned(v, scope, null);
+    expect(cleared.pinned).toBeUndefined();
+    expect(cleared.series).toEqual(v.series);
+    expect(withPinned(undefined, scope, "lr")).toEqual({
+      scope,
+      x_axis: { x: "time" },
+      pinned: "lr",
+    });
   });
 });

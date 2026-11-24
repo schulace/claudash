@@ -1,17 +1,15 @@
 // A run's right-click menu (long-press on touch, or its ⋯ button).
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Command } from "../gen/Command";
 import type { RunSummary } from "../gen/RunSummary";
 import { useCommand } from "../api/hooks";
 import { ErrorNote, runPath } from "./bits";
+import { Floating, useContextMenu, type Pos } from "./Floating";
 
-/** How long a touch must be held to open the menu. */
-const LONG_PRESS_MS = 550;
-/** The menu's width, to keep it on screen near the right edge. */
+/** The menu's width. */
 const MENU_W = 240;
 
-type Pos = { x: number; y: number };
 type Item = {
   label: string;
   hint: string;
@@ -42,11 +40,6 @@ const ITEMS: readonly Item[] = [
   },
 ];
 
-/** Where the menu opens: at the pointer, kept inside the window. */
-export function menuPos(x: number, y: number, vw: number): Pos {
-  return { x: Math.max(8, Math.min(x, vw - MENU_W - 8)), y };
-}
-
 /**
  * Wraps a run's card: right-click or long-press opens its menu, and
  * `menuButton` (rendered by the card) opens it from a button.
@@ -61,14 +54,7 @@ export function RunMenu({
   onDone?: (u: Undoable) => void;
   children: (menuButton: ReactNode) => ReactNode;
 }) {
-  const [pos, setPos] = useState<Pos | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const open = (x: number, y: number) =>
-    setPos(menuPos(x, y, window.innerWidth));
-  const cancelPress = () => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = null;
-  };
+  const menu = useContextMenu(MENU_W);
   const button = (
     <button
       className="cursor-pointer border-0 bg-transparent px-1 text-muted hover:text-text"
@@ -76,35 +62,17 @@ export function RunMenu({
       title="dismiss, archive… (or right-click the card)"
       onClick={(e) => {
         const b = e.currentTarget.getBoundingClientRect();
-        open(b.left, b.bottom + 4);
+        menu.openAt(b.left, b.bottom + 4);
       }}
     >
       ⋯
     </button>
   );
   return (
-    <div
-      onContextMenu={(e) => {
-        e.preventDefault();
-        open(e.clientX, e.clientY);
-      }}
-      onPointerDown={(e) => {
-        if (e.pointerType !== "touch") return;
-        const { clientX, clientY } = e;
-        timer.current = setTimeout(() => open(clientX, clientY), LONG_PRESS_MS);
-      }}
-      onPointerUp={cancelPress}
-      onPointerMove={cancelPress}
-      onPointerCancel={cancelPress}
-    >
+    <div {...menu.handlers}>
       {children(button)}
-      {pos && (
-        <MenuPanel
-          r={r}
-          pos={pos}
-          onClose={() => setPos(null)}
-          onDone={onDone}
-        />
+      {menu.pos && (
+        <MenuPanel r={r} pos={menu.pos} onClose={menu.close} onDone={onDone} />
       )}
     </div>
   );
@@ -122,21 +90,6 @@ function MenuPanel({
   onDone?: (u: Undoable) => void;
 }) {
   const cmd = useCommand();
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const onDown = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
-    window.addEventListener("scroll", onClose, { passive: true });
-    return () => {
-      document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
-      window.removeEventListener("scroll", onClose);
-    };
-  }, [onClose]);
   const pick = (item: Item) => {
     void cmd.run(item.cmd(r)).then(() => {
       onDone?.({ r, done: item.done, undo: item.undo(r) });
@@ -144,12 +97,7 @@ function MenuPanel({
     });
   };
   return (
-    <div
-      ref={ref}
-      role="menu"
-      className="fixed z-40 flex flex-col rounded-lg border border-surface1 bg-mantle py-1 text-sm shadow-lg"
-      style={{ left: pos.x, top: pos.y, width: MENU_W }}
-    >
+    <Floating pos={pos} width={MENU_W} onClose={onClose} label="run actions">
       {ITEMS.map((item) => (
         <button
           key={item.label}
@@ -173,6 +121,6 @@ function MenuPanel({
       <div className="px-3 empty:hidden">
         <ErrorNote error={cmd.error} />
       </div>
-    </div>
+    </Floating>
   );
 }

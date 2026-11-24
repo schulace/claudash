@@ -296,3 +296,39 @@ export function withSeriesView(
   else delete series[name];
   return { ...base, series };
 }
+
+// ------------------------------------------------------------ chart picker
+
+/** The series a run's overview chart can show: those with a numeric latest value, by name. */
+export function chartChoices(
+  latest: { [k: MetricName]: Value },
+  pinned: MetricName | null,
+): MetricName[] {
+  const names = Object.keys(latest).filter((k) =>
+    Number.isFinite(valueToNumber(latest[k])),
+  );
+  if (pinned && !names.includes(pinned)) names.push(pinned);
+  return names.sort((a, b) => a.localeCompare(b));
+}
+
+/** Names containing every space-separated word of `q` (any case). */
+export function filterChoices(
+  names: readonly MetricName[],
+  q: string,
+): MetricName[] {
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  return names.filter((n) => {
+    const l = n.toLowerCase();
+    return words.every((w) => l.includes(w));
+  });
+}
+
+/** `view` (or a new one for `scope`) with its chart series set, or cleared with `null`. */
+export function withPinned(
+  view: View | undefined,
+  scope: View["scope"],
+  name: MetricName | null,
+): View {
+  const { pinned: _, ...base } = view ?? { scope, x_axis: { x: "time" } };
+  return name ? { ...base, pinned: name } : base;
+}
