@@ -339,6 +339,55 @@ fn exit_code(status: &ExitStatus) -> (i32, Option<String>) {
     (1, Some("terminated".into()))
 }
 
+/// How a wrapped command ended, by precedence: stopped by the relay (a
+/// lost lease), else killed by a signal, else its exit code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// The relay stopped it; `code` is what it then exited with.
+    Stopped { code: i32, reason: String },
+    /// Killed by a signal, or terminated without a code.
+    Killed { code: i32, signal: String },
+    Exited(i32),
+}
+
+/// What the relay reports for an [`Ending`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub state: ReportedState,
+    pub level: Level,
+    pub reason: String,
+    /// The code `relay run` exits with.
+    pub code: i32,
+}
+
+impl Ending {
+    pub fn of(code: i32, signal: Option<String>, stop_reason: Option<String>) -> Ending {
+        match (stop_reason, signal) {
+            (Some(reason), _) => Ending::Stopped { code, reason },
+            (None, Some(signal)) => Ending::Killed { code, signal },
+            (None, None) => Ending::Exited(code),
+        }
+    }
+
+    /// The outcome table: only a clean exit is `done`. A stopped command
+    /// that exited 0 still fails, with code 1.
+    pub fn outcome(self) -> Outcome {
+        let ok = |code: i32| if code == 0 { (ReportedState::Done, Level::Info) } else { (ReportedState::Error, Level::Error) };
+        let (state, level, reason, code) = match self {
+            Ending::Stopped { code, reason } => (ReportedState::Error, Level::Error, reason, if code == 0 { 1 } else { code }),
+            Ending::Killed { code, signal } => {
+                let (state, level) = ok(code);
+                (state, level, signal, code)
+            }
+            Ending::Exited(code) => {
+                let (state, level) = ok(code);
+                (state, level, format!("exit code {code}"), code)
+            }
+        };
+        Outcome { state, level, reason, code }
+    }
+}
+
 /// How a wrapped command is run.
 pub struct ExecOpts {
     pub cmd: Vec<String>,
@@ -497,17 +546,15 @@ fn finish_report(
     stop_reason: Option<String>,
 ) -> i32 {
     let (code, signal) = exit_code(status);
-    let ok = code == 0 && stop_reason.is_none();
-    let reason = stop_reason.or(signal).unwrap_or_else(|| format!("exit code {code}"));
+    let o = Ending::of(code, signal, stop_reason).outcome();
     let mut attrs = Attrs::new();
+    // The process's own code (not the one `relay run` exits with).
     attrs.insert("code".into(), code.into());
     attrs.insert("stderr_tail".into(), tail.into());
-    let level = if ok { Level::Info } else { Level::Error };
-    session.push(level, Body::Event(Event { name: Some(events::EXIT.into()), msg: Some(reason.clone()), attrs }));
+    session.push(o.level, Body::Event(Event { name: Some(events::EXIT.into()), msg: Some(o.reason.clone()), attrs }));
     session.push(Level::Trace, Body::Heartbeat(Heartbeat { expect: Some(expect), alive: Some(false), stats: Default::default() }));
-    let state = if ok { ReportedState::Done } else { ReportedState::Error };
-    session.push(level, Body::State(StateChange { state, reason: Some(reason) }));
-    if code == 0 && !ok { 1 } else { code }
+    session.push(o.level, Body::State(StateChange { state: o.state, reason: Some(o.reason) }));
+    o.code
 }
 
 #[cfg(test)]
@@ -516,6 +563,21 @@ mod tests {
 
     fn v(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn ending_precedence_and_outcomes() {
+        let row = |code, signal: Option<&str>, stop: Option<&str>| {
+            let o = Ending::of(code, signal.map(str::to_owned), stop.map(str::to_owned)).outcome();
+            (o.state, o.level, o.reason, o.code)
+        };
+        let (done, error) = (ReportedState::Done, ReportedState::Error);
+        assert_eq!(row(0, None, None), (done, Level::Info, "exit code 0".into(), 0));
+        assert_eq!(row(3, None, None), (error, Level::Error, "exit code 3".into(), 3));
+        assert_eq!(row(137, Some("killed by signal 9"), None), (error, Level::Error, "killed by signal 9".into(), 137));
+        // Stopped wins over a signal and a clean exit, and never exits 0.
+        assert_eq!(row(0, None, Some("lease lost")), (error, Level::Error, "lease lost".into(), 1));
+        assert_eq!(row(143, Some("killed by signal 15"), Some("lease lost")), (error, Level::Error, "lease lost".into(), 143));
     }
 
     /// Pieces as (text, nested) for readable asserts.

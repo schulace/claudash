@@ -57,7 +57,20 @@ export const STATUS_FILLED: { [S in RunStatus]: boolean } = {
   queued: false,
 };
 
-export const isFinal = (s: RunStatus) => s === "done" || s === "error";
+/** `done` and `error` are final (as on the server; a `state` message reopens). */
+export const FINAL: { [S in RunStatus]: boolean } = {
+  running: false,
+  needs_input: false,
+  idle: false,
+  error: true,
+  done: true,
+  silent: false,
+  lost: false,
+  waiting: false,
+  queued: false,
+};
+
+export const isFinal = (s: RunStatus) => FINAL[s];
 
 /** States that belong in the "Needs you" strip (idle only for agents, see `wantsYou`). */
 export const NEEDS_YOU: readonly RunStatus[] = [
@@ -81,19 +94,36 @@ export function isSystemRun(r: Pick<RunSummary, "run">): boolean {
   return SYSTEM_SOURCES.includes(r.run.slice(0, r.run.indexOf("/")));
 }
 
-/** Does this run want a person? Same rule as the server's `needs_you` count. */
-export function wantsYou(r: RunSummary, now = Date.now()): boolean {
-  if (!NEEDS_YOU.includes(r.status)) return false;
+const always = () => true;
+const never = () => false;
+const recent = (r: RunSummary, now: number) =>
+  now - parseTs(r.status_since) < NEEDS_YOU_MAX_AGE_MS;
+
+/**
+ * Per status: does a run in it want a person? The states in `NEEDS_YOU`
+ * can; the rest never do.
+ */
+export const WANTS_YOU: {
+  [S in RunStatus]: (r: RunSummary, now: number) => boolean;
+} = {
+  needs_input: always,
+  silent: always,
   // An agent only once a turn ended: a session just opened or resumed and
   // not yet given anything waits quietly (`claude_turn_ended`).
-  if (r.status === "idle")
-    return (
-      AGENT_SOURCES.includes(r.run.slice(0, r.run.indexOf("/"))) &&
-      r.attrs.claude_turn_ended === true
-    );
-  if (r.status === "error" || r.status === "lost")
-    return now - parseTs(r.status_since) < NEEDS_YOU_MAX_AGE_MS;
-  return true;
+  idle: (r) =>
+    AGENT_SOURCES.includes(r.run.slice(0, r.run.indexOf("/"))) &&
+    r.attrs.claude_turn_ended === true,
+  error: recent,
+  lost: recent,
+  running: never,
+  done: never,
+  waiting: never,
+  queued: never,
+};
+
+/** Does this run want a person? Same rule as the server's `needs_you` count. */
+export function wantsYou(r: RunSummary, now = Date.now()): boolean {
+  return WANTS_YOU[r.status](r, now);
 }
 
 /** Runs that need a person, oldest first. */

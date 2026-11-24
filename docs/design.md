@@ -705,6 +705,24 @@ mustn't revive a failed run). A timer wheel
 re-checks open runs about every second. Every status change is stored as an
 event, which gives the UI its state timeline.
 
+**Precedence.** When several apply, the first wins: final (`done`,
+`error`) → implicit (reported state, or `queued`) → `waiting` → `lost` →
+`queued` → `silent` → the reported state. In code this is
+`runstate::PRECEDENCE`, a table of rules over facts worked out once
+(`runstate::Facts`). Everything that changes those inputs (a message
+arriving, a reported state, heartbeat and metadata timing, a lease asked
+for or the last one released, the lock held or waited for, the awaited
+child, dismiss and archive) is a `runstate::RunEvent` applied in one
+transition function (`runstate::apply`), and entering a status (which ends
+a dismissal and, for `done`, `error` and `lost`, the run's leases) is
+`runstate::enter`. The engine only keeps its books around them.
+
+Other lifecycles are tables in the same way: leases (`locks::lease_step`,
+§8), alerts (`alerts::engine::alert_step`, §10), the hook event → reported
+state map (`hook::state_report`, §6.4), how a wrapped command's ending is
+reported (`wrap::Ending`), and the web client's connection state
+(`nextConnState` in `web/src/api/ws.ts`).
+
 ---
 
 ## 10. Alerting

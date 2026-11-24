@@ -12,6 +12,7 @@ import type { Query } from "../gen/Query";
 import type { Reply } from "../gen/Reply";
 import type { Request } from "../gen/Request";
 import type { Response } from "../gen/Response";
+import { assertNever } from "../lib/exhaustive";
 import { applyUpdate } from "./reducers";
 import { ClaudashError, queryKey } from "./types";
 
@@ -23,6 +24,37 @@ export const CALL_TIMEOUT_MS = 30_000;
 export const WATCH_LINGER_MS = 3_000;
 
 export type ConnState = "connecting" | "open" | "reconnecting" | "unauthorized";
+
+/** What moves the connection state. */
+export type ConnEvent =
+  /** A socket is being opened; `fresh`: the first try ever (no hello yet, no failed attempt). */
+  | { type: "dial"; fresh: boolean }
+  /** The server said hello: live. */
+  | { type: "hello" }
+  /** The socket closed (or was dropped as dead). */
+  | { type: "lost" }
+  /** The session check or the auth probe said the login is missing. */
+  | { type: "unauthorized" };
+
+/**
+ * The connection state machine. Every event leads to the same state
+ * whatever the current one is, so `state` is unused today; it's taken so a
+ * state-dependent transition is a change here, not at a call site.
+ */
+export function nextConnState(_state: ConnState, e: ConnEvent): ConnState {
+  switch (e.type) {
+    case "dial":
+      return e.fresh ? "connecting" : "reconnecting";
+    case "hello":
+      return "open";
+    case "lost":
+      return "reconnecting";
+    case "unauthorized":
+      return "unauthorized";
+    default:
+      return assertNever(e);
+  }
+}
 
 export interface WatchSnapshot {
   reply: Reply | undefined;
@@ -112,6 +144,11 @@ export class WsClient {
     return () => this.stateListeners.delete(fn);
   }
 
+  /** The only way the connection state changes. */
+  private transition(e: ConnEvent) {
+    this.setState(nextConnState(this._state, e));
+  }
+
   private setState(s: ConnState) {
     if (this._state === s) return;
     this._state = s;
@@ -135,7 +172,7 @@ export class WsClient {
 
   /** Show the login page without trying to connect (the session check said so). */
   markUnauthorized(): void {
-    this.setState("unauthorized");
+    this.transition({ type: "unauthorized" });
   }
 
   /** Reconnect now (after login, or when the tab comes back online). */
@@ -150,9 +187,10 @@ export class WsClient {
 
   private connect() {
     this.gotHello = false;
-    this.setState(
-      this.attempt === 0 && !this.hello ? "connecting" : "reconnecting",
-    );
+    this.transition({
+      type: "dial",
+      fresh: this.attempt === 0 && !this.hello,
+    });
     let sock: SocketLike;
     try {
       sock = this.opts.makeSocket
@@ -202,10 +240,14 @@ export class WsClient {
     this.calls.clear();
     if (this.stopped) return;
     const hadHello = this.gotHello;
-    this.setState("reconnecting");
+    this.transition({ type: "lost" });
     if (!hadHello && this.opts.probeAuth) {
+      // NOTE: the probe's answer is applied whenever it comes, even if a
+      // `reconnectNow` (after logging in) has dialed again meanwhile; a late
+      // "unauthorized" then shows the login page over a socket that may still
+      // get its hello. Kept as it was.
       void this.opts.probeAuth().then((r) => {
-        if (r === "unauthorized") this.setState("unauthorized");
+        if (r === "unauthorized") this.transition({ type: "unauthorized" });
         else this.scheduleReconnect();
       });
     } else this.scheduleReconnect();
@@ -237,7 +279,7 @@ export class WsClient {
         this.gotHello = true;
         this.attempt = 0;
         this.opts.onHello?.(f);
-        this.setState("open");
+        this.transition({ type: "hello" });
         if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => this.ping(), PING_EVERY_MS);
         [...this.watches.values()]

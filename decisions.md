@@ -265,3 +265,15 @@ After the first build (2026-11-23):
   awaited job counted only while `running`, so a job queued behind the GPU
   left the agent idle and needing the user. Locks are now settled before
   `waiting` in each pass, so a job a lock change ends is seen at once.
+- **2026-11-24: State machines are explicit tables.** The run status, the
+  leases, alerts, the hook → state mapping and the web client's connection
+  had grown one transition at a time, as flags and `if` chains spread over
+  several functions. Each now has its states and events as enums (closed
+  unions in TS) and one transition function with an exhaustive match, or a
+  precedence table for the run status, with a unit test per table. A new
+  state or event doesn't compile until it's handled. Behaviour and the
+  stored and wire shapes are unchanged; the flags stay as they're stored
+  and the machines read them. Suspect transitions were marked `NOTE:`
+  instead of being changed: a repeated final `state` "reopens" and
+  unarchives a run (still open), and an awaited child that is `queued`
+  didn't make its agent `waiting` (fixed the same day, above).
