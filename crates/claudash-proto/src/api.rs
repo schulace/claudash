@@ -274,6 +274,9 @@ pub enum Command {
     /// producer's. Yours wins over later `relay describe` or prompt titles.
     /// → [`Reply::Ok`].
     SetRunTitle { run: RunRef, title: Option<String> },
+    /// Take a run out of "needs you" (and resolve its alerts) until its status
+    /// changes, or bring it back with `dismissed: false`. → [`Reply::Ok`].
+    DismissRun { run: RunRef, dismissed: bool },
     /// Archive or unarchive a project: all its runs are treated as
     /// archived. A new run arriving in it unarchives the project.
     /// → [`Reply::Ok`].
@@ -500,6 +503,8 @@ pub struct RunSummary {
     pub archived_at: Option<Timestamp>,
     /// With status `waiting`: the child run it waits on.
     pub waiting_on: Option<RunRef>,
+    /// The user dismissed it from "needs you"; cleared when its status changes.
+    pub dismissed: bool,
     pub status: RunStatus,
     pub status_since: Timestamp,
     pub reason: Option<String>,

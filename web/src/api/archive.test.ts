@@ -15,6 +15,7 @@ const run = (id: number, archived = false): RunSummary => ({
   archived,
   archived_at: null,
   waiting_on: null,
+  dismissed: false,
   status: "running",
   status_since: "2026-11-23T10:00:00Z",
   reason: null,

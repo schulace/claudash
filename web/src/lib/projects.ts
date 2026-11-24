@@ -169,7 +169,10 @@ export function needsYouSorted(
   alerted: ReadonlySet<string> = new Set(),
 ): RunSummary[] {
   return runs
-    .filter((r) => (wantsYou(r, now) || alerted.has(r.run)) && !r.archived)
+    .filter(
+      (r) =>
+        (wantsYou(r, now) || alerted.has(r.run)) && !r.archived && !r.dismissed,
+    )
     .filter((r) => includeHidden || prio(r.project) !== "hidden")
     .sort(
       (a, b) =>

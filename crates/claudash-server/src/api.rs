@@ -67,7 +67,10 @@ pub fn audit_of(cmd: &Command) -> Option<(String, AuditTarget, serde_json::Map<S
         // Ingest is data; Renew is routine (every ttl/3 per lease).
         Command::Ingest(_) | Command::Renew { .. } => return None,
         // About one run: recorded on it.
-        Command::ArchiveRun { run, .. } | Command::DeleteRun { run } | Command::SetRunTitle { run, .. } => {
+        Command::ArchiveRun { run, .. }
+        | Command::DeleteRun { run }
+        | Command::SetRunTitle { run, .. }
+        | Command::DismissRun { run, .. } => {
             AuditTarget::Run(run.clone())
         }
         Command::Acquire(a) => AuditTarget::Run(a.holder.clone()),
@@ -513,6 +516,7 @@ mod tests {
             archived: false,
             archived_at: None,
             title_by_user: false,
+            dismissed: false,
             waiting_on: None,
         }
     }

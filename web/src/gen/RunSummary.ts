@@ -34,7 +34,11 @@ archived_at: string | null,
 /**
  * With status `waiting`: the child run it waits on.
  */
-waiting_on: RunRef | null, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 
+waiting_on: RunRef | null, 
+/**
+ * The user dismissed it from "needs you"; cleared when its status changes.
+ */
+dismissed: boolean, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 
 /**
  * The run's message counter so far.
  */

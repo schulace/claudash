@@ -121,6 +121,7 @@ mod tests {
             lease_only: false,
             archived_at: None,
             user_title: None,
+            dismissed: false,
             waiting_on: None,
             other_owners: vec![],
             project: None,

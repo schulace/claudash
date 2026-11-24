@@ -561,6 +561,13 @@ themselves when something you'd want to see happens: an explicit `state`
 message that reopens a run unarchives it, and a new run arriving in an
 archived project unarchives the project. Both record an `archived` event.
 
+**Dismiss** (`Command::DismissRun`, the overview card's right-click menu,
+long-press or ⋯): takes one run out of "Needs you" without hiding it. Its
+alerts resolve and the project chip and nav stop counting it, so the counts
+still agree. It lasts until the run's status changes (`RunDoc.dismissed` is
+cleared whenever the status does), so the next time it waits on you it shows
+again. `dismissed: false` undoes it; the overview offers that right after.
+
 **Delete**: `DeleteRun` (one run) and `DeleteProject` (all its runs, with
 own or inherited project, plus series, events and settings; it returns
 `Reply::Deleted { runs }`). Deletes run in small batches so they're gentle

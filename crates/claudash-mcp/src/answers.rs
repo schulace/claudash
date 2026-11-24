@@ -768,7 +768,7 @@ pub async fn needs_attention(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&
         .runs(filter)
         .await?
         .into_iter()
-        .filter(|r| wants_you(r, ctx.now) && !r.archived)
+        .filter(|r| wants_you(r, ctx.now) && !r.archived && !r.dismissed)
         .filter(|r| scoped || priority_of(&projects, r.project.as_deref()) != ProjectPriority::Hidden)
         .collect();
     runs.sort_by(|a, b| {

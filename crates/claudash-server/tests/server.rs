@@ -802,6 +802,54 @@ async fn archiving_resolves_alerts_records_when_and_titles_are_editable() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_dismissed_run_stops_needing_you_until_its_status_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let open = || async {
+        let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+        alerts.into_iter().filter(|a| a.run.to_string() == "claude-code/s1").count()
+    };
+    let needs = || async {
+        let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
+        projects.iter().find(|p| p.id == "p").map_or(0, |p| p.needs_you)
+    };
+    let dismissed = || async { c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == "claude-code/s1").unwrap().dismissed };
+    let state = |st: &str| line(json!({"kind": "state", "run": "claude-code/s1", "level": "info", "state": st}));
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "attrs": {"project": "p"}}))).await;
+    c.ingest(&state("needs_input")).await;
+    clock.advance(Duration::from_secs(40));
+    s.engine.tick().await;
+    assert_eq!((open().await, needs().await), (1, 1));
+
+    // Dismiss: the alert resolves, the project stops counting it, and it stays so.
+    c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": true}})).await;
+    assert_eq!((open().await, needs().await, dismissed().await), (0, 0, true));
+    clock.advance(Duration::from_secs(60));
+    s.engine.tick().await;
+    assert_eq!((open().await, needs().await), (0, 0));
+
+    // A new status ends the dismissal: the next wait for you counts again.
+    c.ingest(&state("running")).await;
+    assert!(!dismissed().await);
+    c.ingest(&state("needs_input")).await;
+    clock.advance(Duration::from_secs(40));
+    s.engine.tick().await;
+    assert_eq!((open().await, needs().await), (1, 1));
+
+    // Undo brings it straight back.
+    c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": true}})).await;
+    c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": false}})).await;
+    clock.advance(Duration::from_secs(40));
+    s.engine.tick().await;
+    assert_eq!((open().await, needs().await, dismissed().await), (1, 1, false));
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn waiting_in_the_queue_keeps_the_holder_alive() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));

@@ -70,6 +70,7 @@ fn run(s: RunSpec) -> RunSummary {
         run: rr(s.run),
         title: s.title.map(str::to_owned),
         title_by_user: false,
+        dismissed: false,
         owner: s.owner.map(rr),
         project: Some(s.project.to_owned()),
         archived: false,

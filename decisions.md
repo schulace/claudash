@@ -224,3 +224,8 @@ After the first build (2026-11-23):
   timed out after the server took the batch, and the queued copy was sent
   again. Hooks can't use `seq` ordering, so each message gets a random id
   that survives the queue, and the server remembers ids for 10 min.
+- **2026-11-23: Dismiss takes a run out of "Needs you" until its status
+  changes.** It's not archive, which hides the run everywhere. It's not a
+  per-alert ack either, because "needs you" isn't only alerts. It's stored on
+  the server, so other devices see it too. A dismissal ends when the status
+  changes, so a new wait is never missed.

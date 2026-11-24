@@ -10,7 +10,7 @@ import {
 import { Link, useSearchParams } from "react-router-dom";
 import type { RunSummary } from "../gen/RunSummary";
 import type { ProjectInfo } from "../gen/ProjectInfo";
-import { useWatch } from "../api/hooks";
+import { useCommand, useWatch } from "../api/hooks";
 import { alertedRuns, useNeedsYou } from "../api/needs";
 import { touches, useViewPrefs } from "../lib/viewprefs";
 import { isFinal, isSystemRun, STATUS_COLOR } from "../lib/status";
@@ -46,6 +46,7 @@ import {
   StatusBadge,
 } from "../components/bits";
 import { ProgressBar } from "../components/ProgressBar";
+import { RunMenu, type Undoable } from "../components/RunMenu";
 import { Sparkline } from "../components/Sparkline";
 import { ProjectBarMemo, ProjectSettingsForm } from "../components/ProjectBar";
 import {
@@ -85,36 +86,72 @@ function ProjectTag({
 function NeedsYouCard({
   r,
   projects,
+  onDone,
 }: {
   r: RunSummary;
   projects: readonly ProjectInfo[];
+  onDone: (u: Undoable) => void;
 }) {
   const c = STATUS_COLOR[r.status];
   return (
-    <div
-      className="flex min-w-0 flex-col gap-1 rounded-lg border bg-mantle p-2.5"
-      style={{ borderColor: `rgb(var(--ctp-${c}) / 0.7)` }}
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-1.5">
-          <StatusBadge status={r.status} />
-          <ProjectTag id={r.project} projects={projects} />
-        </span>
-        <span className="shrink-0 text-xs text-muted">
-          for <Since ts={r.status_since} />
-        </span>
-      </div>
-      <RunLink run={r.run} title={r.title} className="truncate" />
-      <Goal attrs={r.attrs} />
-      <div className="truncate text-xs text-muted">{r.title ? r.run : ""}</div>
-      {r.reason && (
-        <div className="truncate text-xs text-subtext1" title={r.reason}>
-          {r.reason}
+    <RunMenu r={r} onDone={onDone}>
+      {(menuButton) => (
+        <div
+          className="flex h-full min-w-0 flex-col gap-1 rounded-lg border bg-mantle p-2.5"
+          style={{ borderColor: `rgb(var(--ctp-${c}) / 0.7)` }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <StatusBadge status={r.status} />
+              <ProjectTag id={r.project} projects={projects} />
+            </span>
+            <span className="flex shrink-0 items-center text-xs text-muted">
+              for <Since ts={r.status_since} />
+              {menuButton}
+            </span>
+          </div>
+          <RunLink run={r.run} title={r.title} className="truncate" />
+          <Goal attrs={r.attrs} />
+          <div className="truncate text-xs text-muted">
+            {r.title ? r.run : ""}
+          </div>
+          {r.reason && (
+            <div className="truncate text-xs text-subtext1" title={r.reason}>
+              {r.reason}
+            </div>
+          )}
+          <div className="mt-0.5 flex flex-wrap gap-2 empty:hidden">
+            <ClaudeActions run={r.run} attrs={r.attrs} compact />
+          </div>
         </div>
       )}
-      <div className="mt-0.5 flex flex-wrap gap-2 empty:hidden">
-        <ClaudeActions run={r.run} attrs={r.attrs} compact />
-      </div>
+    </RunMenu>
+  );
+}
+
+/** "Dismissed <run> · undo" after a pick from a card's menu. */
+function UndoLine({ u, onClear }: { u: Undoable; onClear: () => void }) {
+  const cmd = useCommand();
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2 text-sm text-subtext1">
+      <span className="min-w-0 truncate">
+        {u.done} {u.r.title ?? u.r.run}
+      </span>
+      <button
+        className="btn px-2 text-xs"
+        disabled={cmd.pending}
+        onClick={() => void cmd.run(u.undo).then(onClear)}
+      >
+        undo
+      </button>
+      <button
+        className="cursor-pointer border-0 bg-transparent text-xs text-muted"
+        aria-label="close"
+        onClick={onClear}
+      >
+        ✕
+      </button>
+      <ErrorNote error={cmd.error} />
     </div>
   );
 }
@@ -572,6 +609,7 @@ export function Overview() {
   const focusW = useWatch(state.under ? { q: "run", run: state.under } : null);
   const focusRoot = focusW.data?.summary;
   const now = useNow(10_000);
+  const [undo, setUndo] = useState<Undoable | null>(null);
 
   const runs = useMemo(() => {
     const m = new Map<number, RunSummary>();
@@ -648,6 +686,7 @@ export function Overview() {
           </>
         }
       >
+        {undo && <UndoLine u={undo} onClear={() => setUndo(null)} />}
         {needs.length === 0 ? (
           <Empty>
             Nothing needs you{" "}
@@ -656,7 +695,12 @@ export function Overview() {
         ) : (
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {needs.map((r) => (
-              <NeedsYouCard key={r.id} r={r} projects={projects} />
+              <NeedsYouCard
+                key={r.id}
+                r={r}
+                projects={projects}
+                onDone={setUndo}
+              />
             ))}
           </div>
         )}

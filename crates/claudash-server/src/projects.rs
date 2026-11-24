@@ -42,6 +42,8 @@ pub struct RunRow {
     pub name: Option<String>,
     /// Archived itself or by its project: not active, doesn't need you.
     pub archived: bool,
+    /// Dismissed from "needs you" until its status changes.
+    pub dismissed: bool,
     /// An agent finished a turn (`attrs.claude_turn_ended`).
     pub turn_ended: bool,
 }
@@ -62,7 +64,7 @@ pub fn info<'a>(id: &str, settings: Option<&ProjectDoc>, runs: impl IntoIterator
         if !r.archived && !crate::docs::is_final(r.status) {
             active += 1;
         }
-        if !r.archived && needs_you(&r.source, r.status, r.turn_ended) {
+        if !r.archived && !r.dismissed && needs_you(&r.source, r.status, r.turn_ended) {
             needs += 1;
         }
         last = Some(last.map_or(r.last_seen_us, |l| l.max(r.last_seen_us)));
@@ -129,6 +131,7 @@ mod tests {
             root: root.map(str::to_owned),
             name: name.map(str::to_owned),
             archived: false,
+            dismissed: false,
             turn_ended: false,
         }
     }

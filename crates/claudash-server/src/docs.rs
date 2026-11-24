@@ -69,6 +69,10 @@ pub struct RunDoc {
     /// an idle agent with one is `waiting`, not idle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_on: Option<RunRef>,
+    /// Dismissed from "needs you" by the user (`Command::DismissRun`): no
+    /// alerts and not counted until the status changes, which clears it.
+    #[serde(default)]
+    pub dismissed: bool,
 }
 
 impl RunDoc {
@@ -91,6 +95,7 @@ impl RunDoc {
             archived: self.archived,
             archived_at: self.archived_at,
             waiting_on: self.waiting_on.clone(),
+            dismissed: self.dismissed,
         }
     }
 }

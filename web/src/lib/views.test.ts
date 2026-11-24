@@ -181,6 +181,7 @@ const run = (
   archived: false,
   archived_at: null,
   waiting_on: null,
+  dismissed: false,
   status,
   status_since: since,
   reason: null,

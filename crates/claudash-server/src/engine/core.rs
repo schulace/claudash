@@ -332,6 +332,7 @@ impl Core {
             archived: false,
             archived_at: None,
             user_title: None,
+            dismissed: false,
             waiting_on: None,
         };
         self.by_ref.insert(run.clone(), id);
@@ -499,6 +500,8 @@ impl Core {
         let rm = self.run_mut(tx, id);
         rm.doc.status = new;
         rm.doc.status_since = now;
+        // A dismissal lasts until the status changes.
+        rm.doc.dismissed = false;
         let mut msg = match from {
             Some(from) => format!("{} → {}", status_str(from), status_str(new)),
             None => status_str(new).to_owned(),
@@ -819,6 +822,14 @@ impl Core {
                 }
                 Ok(Reply::Ok)
             }
+            Command::DismissRun { run, dismissed } => {
+                let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
+                if self.runs[&id].doc.dismissed != dismissed {
+                    self.run_mut(tx, id).doc.dismissed = dismissed;
+                    tx.alert_runs.insert(id);
+                }
+                Ok(Reply::Ok)
+            }
             Command::ArchiveProject { id, archived } => {
                 if id.trim().is_empty() {
                     return Err(err(ErrorCode::BadRequest, "project id is empty"));
@@ -947,7 +958,8 @@ impl Core {
                 metrics: Some(&r.metrics),
                 waiting: w.map(|(res, since)| (res.as_str(), *since)),
                 quiet: r.doc.archived || projects::is_hidden(&self.projects, r.doc.project.as_deref()),
-                archived: r.doc.archived,
+                // Dismissed from "needs you": its alerts resolve like an archived run's.
+                archived: r.doc.archived || r.doc.dismissed,
             };
             let out = self.alerts.evaluate(&ctx, now);
             tx.alerts.merge(out);
@@ -1249,6 +1261,7 @@ impl Core {
                 root: projects::attr_str(&r.doc.attrs, attrs::PROJECT_ROOT),
                 name: projects::attr_str(&r.doc.attrs, attrs::PROJECT_NAME),
                 archived: r.doc.archived,
+                dismissed: r.doc.dismissed,
                 turn_ended: projects::turn_ended(&r.doc.attrs),
             })
             .collect();

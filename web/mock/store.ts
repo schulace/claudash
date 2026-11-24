@@ -396,6 +396,7 @@ export class Store {
           archived: false,
           archived_at: null,
           waiting_on: null,
+          dismissed: false,
           status: "running",
           status_since: ts,
           reason: null,
@@ -449,6 +450,8 @@ export class Store {
       ...r.s,
       status,
       status_since: from === status ? r.s.status_since : toRfc3339(at),
+      // A dismissal lasts until the status changes (as on the server).
+      dismissed: from === status && r.s.dismissed,
       reason,
     };
     if (from !== status) {
@@ -1653,6 +1656,13 @@ export class Store {
           title: t ?? r.producerTitle,
           title_by_user: t !== null,
         };
+        this.emit({ kind: "run", run: r.s });
+        return ok;
+      }
+      case "dismiss_run": {
+        const r = this.runs.get(c.run);
+        if (!r) return err("not_found", `no run ${c.run}`);
+        r.s = { ...r.s, dismissed: c.dismissed };
         this.emit({ kind: "run", run: r.s });
         return ok;
       }

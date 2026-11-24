@@ -56,6 +56,12 @@ fn to_json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).expect("documents serialize")
 }
 
+/// Column `i` is `->>` of a JSON `true`: 1 in SQLite, "true" in Postgres.
+fn json_true(r: &SqliteRow, i: usize) -> bool {
+    r.try_get::<Option<i64>, _>(i).ok().flatten() == Some(1)
+        || r.try_get::<Option<String>, _>(i).ok().flatten().as_deref() == Some("true")
+}
+
 fn level_int(l: Level) -> i64 {
     match l {
         Level::Trace => 0,
@@ -854,7 +860,7 @@ impl Store for SqliteStore {
         let mut tx = c.begin().await?;
         let v = read_version(&mut tx).await?;
         let sql = format!(
-            "SELECT project, source, status, last_seen_us, {}, {}, archived, {} FROM runs WHERE project IS NOT NULL",
+            "SELECT project, source, status, last_seen_us, {}, {}, archived, {}, doc ->> 'dismissed' FROM runs WHERE project IS NOT NULL",
             self.dialect.attr_text(&[claudash_proto::api::attrs::PROJECT_ROOT.to_owned()]),
             self.dialect.attr_text(&[claudash_proto::api::attrs::PROJECT_NAME.to_owned()]),
             self.dialect.attr_text(&[claudash_proto::api::attrs::CLAUDE_TURN_ENDED.to_owned()]),
@@ -874,9 +880,8 @@ impl Store for SqliteStore {
                     root: text(4),
                     name: text(5),
                     archived: r.try_get::<i64, _>(6)? != 0,
-                    // ->> of a JSON true: 1 in SQLite, "true" in Postgres.
-                    turn_ended: r.try_get::<Option<i64>, _>(7).ok().flatten() == Some(1)
-                        || r.try_get::<Option<String>, _>(7).ok().flatten().as_deref() == Some("true"),
+                    turn_ended: json_true(&r, 7),
+                    dismissed: json_true(&r, 8),
                 },
             ));
         }
@@ -1038,6 +1043,7 @@ mod tests {
             lease_only: false,
             archived_at: None,
             user_title: None,
+            dismissed: false,
             waiting_on: None,
             other_owners: vec![],
             project: None,
