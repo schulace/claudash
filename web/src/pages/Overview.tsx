@@ -615,10 +615,14 @@ export function Overview() {
   const [undo, setUndo] = useState<Undoable | null>(null);
 
   const runs = useMemo(() => {
-    const m = new Map<number, RunSummary>();
-    for (const r of finished.data?.runs ?? []) m.set(r.id, r);
-    for (const r of active.data?.runs ?? []) m.set(r.id, r);
-    if (focusRoot) m.set(focusRoot.id, focusRoot);
+    // By id; later lists win (active over finished, the focused run last).
+    const m = new Map(
+      [
+        ...(finished.data?.runs ?? []),
+        ...(active.data?.runs ?? []),
+        ...(focusRoot ? [focusRoot] : []),
+      ].map((r) => [r.id, r]),
+    );
     const byRef = new Map([...m.values()].map((r) => [r.run, r]));
     const under = state.under;
     return [...m.values()].filter(

@@ -30,7 +30,7 @@ export function setTheme(t: ThemeChoice): void {
   }
   if (t === "auto") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = t;
-  for (const fn of listeners) fn();
+  listeners.forEach((fn) => fn());
 }
 
 export function useThemeChoice(): ThemeChoice {

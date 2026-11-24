@@ -34,15 +34,15 @@ export function Notifier() {
       seen.current = new Set(firing.map((a) => a.id)); // don't notify for what was already firing
       return;
     }
-    for (const a of firing) {
-      if (seen.current.has(a.id)) continue;
-      seen.current.add(a.id);
-      if (
-        !notifyEnabled() ||
-        typeof Notification === "undefined" ||
-        Notification.permission !== "granted"
-      )
-        continue;
+    const known = seen.current;
+    const fresh = firing.filter((a) => !known.has(a.id));
+    fresh.forEach((a) => known.add(a.id));
+    const allowed =
+      notifyEnabled() &&
+      typeof Notification !== "undefined" &&
+      Notification.permission === "granted";
+    if (!allowed) return;
+    fresh.forEach((a) => {
       try {
         const n = new Notification(a.rule, {
           body: `${a.run}: ${a.message}`,
@@ -55,7 +55,7 @@ export function Notifier() {
       } catch {
         /* some mobile browsers only allow notifications from a service worker */
       }
-    }
+    });
   }, [w.data]);
   return null;
 }

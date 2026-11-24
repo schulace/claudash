@@ -70,10 +70,12 @@ export function knownHosts(
   hosts: readonly (string | null)[],
   serverHost: string | null,
 ): string[] {
-  const seen = new Map<string, string>();
-  for (const h of [serverHost, ...hosts])
-    if (h && !seen.has(h.toLowerCase())) seen.set(h.toLowerCase(), h);
-  return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  // One per name, ignoring case; the first spelling seen is kept.
+  const named = [serverHost, ...hosts].filter((h): h is string => !!h);
+  const unique = named.filter(
+    (h, i) => named.findIndex((x) => x.toLowerCase() === h.toLowerCase()) === i,
+  );
+  return unique.sort((a, b) => a.localeCompare(b));
 }
 
 function DeviceCard() {

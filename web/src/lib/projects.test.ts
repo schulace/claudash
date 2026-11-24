@@ -160,13 +160,13 @@ describe("URL state", () => {
         archived: false,
       },
     ];
-    for (const s of states) {
+    states.forEach((s) => {
       const q = overviewSearch(s, new URLSearchParams("other=1"));
       const back = parseOverviewState(new URLSearchParams(q), overviewPrefs(s));
       expect(back).toEqual(s);
       expect(q).not.toMatch(/group|archived/);
       expect(new URLSearchParams(q).get("other")).toBe("1");
-    }
+    });
   });
   test("defaults give a clean URL", () => {
     // view options never go in the URL; old links that have them: ignored

@@ -39,12 +39,11 @@ export const fmtPct = (x: number) => `${Math.round(x * 100)}%`;
 
 /** GPU indexes present as `gpu.<i>.…`, sorted. */
 export function gpuIndexes(latest: Latest): number[] {
-  const out = new Set<number>();
-  for (const k of Object.keys(latest)) {
-    const m = /^gpu\.(\d+)\./.exec(k);
-    if (m) out.add(Number(m[1]));
-  }
-  return [...out].sort((a, b) => a - b);
+  const indexes = Object.keys(latest)
+    .map((k) => /^gpu\.(\d+)\./.exec(k))
+    .filter((m) => m !== null)
+    .map((m) => Number(m[1]));
+  return [...new Set(indexes)].sort((a, b) => a - b);
 }
 
 /** The panel's tiles, only for values that exist. */
@@ -97,31 +96,37 @@ export function resourceReadouts(latest: Latest): Readout[] {
       sub: null,
       series: "gpu.proc_mem_bytes",
     });
-  for (const i of gpuIndexes(latest)) {
-    const util = num(latest, `gpu.${i}.util`);
-    const used = num(latest, `gpu.${i}.mem_used_bytes`);
-    const total = num(latest, `gpu.${i}.mem_total_bytes`);
-    if (util !== null)
-      out.push({
-        key: `gpu${i}`,
-        label: `GPU ${i}`,
-        value: fmtPct(util),
-        sub:
-          used !== null
-            ? `${fmtBytes(used)}${total !== null ? ` / ${fmtBytes(total)}` : ""}`
-            : null,
-        series: `gpu.${i}.util`,
-      });
-    else if (used !== null)
-      out.push({
-        key: `gpu${i}`,
-        label: `GPU ${i} memory`,
-        value: fmtBytes(used),
-        sub: total !== null ? `of ${fmtBytes(total)}` : null,
-        series: `gpu.${i}.mem_used_bytes`,
-      });
-  }
-  return out;
+  const gpus = gpuIndexes(latest)
+    .map((i) => gpuReadout(latest, i))
+    .filter((r) => r !== null);
+  return [...out, ...gpus];
+}
+
+/** GPU `i`'s tile: its utilisation, else its memory, else none. */
+function gpuReadout(latest: Latest, i: number): Readout | null {
+  const util = num(latest, `gpu.${i}.util`);
+  const used = num(latest, `gpu.${i}.mem_used_bytes`);
+  const total = num(latest, `gpu.${i}.mem_total_bytes`);
+  if (util !== null)
+    return {
+      key: `gpu${i}`,
+      label: `GPU ${i}`,
+      value: fmtPct(util),
+      sub:
+        used !== null
+          ? `${fmtBytes(used)}${total !== null ? ` / ${fmtBytes(total)}` : ""}`
+          : null,
+      series: `gpu.${i}.util`,
+    };
+  if (used !== null)
+    return {
+      key: `gpu${i}`,
+      label: `GPU ${i} memory`,
+      value: fmtBytes(used),
+      sub: total !== null ? `of ${fmtBytes(total)}` : null,
+      series: `gpu.${i}.mem_used_bytes`,
+    };
+  return null;
 }
 
 /** Overview row readout: `3.2 GiB · 2.5 cores`, or null without stats. */

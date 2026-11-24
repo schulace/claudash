@@ -14,7 +14,7 @@ test("only https://claude.ai/ URLs become links", () => {
   expect(safeClaudeUrl("https://claude.ai/code/session_01ABC")).toBe(
     "https://claude.ai/code/session_01ABC",
   );
-  for (const bad of [
+  [
     "javascript:alert(1)",
     "http://claude.ai/code/x",
     "https://claude.ai.evil.com/x",
@@ -24,8 +24,7 @@ test("only https://claude.ai/ URLs become links", () => {
     null,
     undefined,
     "",
-  ])
-    expect(safeClaudeUrl(bad as never)).toBeNull();
+  ].forEach((bad) => expect(safeClaudeUrl(bad as never)).toBeNull());
 });
 
 test("surfaces", () => {
@@ -74,7 +73,7 @@ test("claudeLink: only for claude-code runs with something to offer", () => {
 test("only claude://code/ URLs become app links", () => {
   expect(safeClaudeAppUrl(APP)).toBe(APP);
   expect(safeClaudeAppUrl(`  ${APP}  `)).toBe(APP);
-  for (const bad of [
+  [
     "claude://settings",
     "claude://code",
     "CLAUDE://code/continue",
@@ -87,8 +86,7 @@ test("only claude://code/ URLs become app links", () => {
     null,
     undefined,
     "",
-  ])
-    expect(safeClaudeAppUrl(bad as never)).toBeNull();
+  ].forEach((bad) => expect(safeClaudeAppUrl(bad as never)).toBeNull());
 });
 
 test("openLinks: claude.ai first, then the app; both when both exist", () => {

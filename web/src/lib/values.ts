@@ -35,3 +35,8 @@ export function formatNumber(x: number, digits = 4): string {
   const s = x.toPrecision(digits);
   return s.includes(".") ? s.replace(/\.?0+$/, "") : s;
 }
+
+/** The sum of `xs` (0 for none). */
+export function sum(xs: readonly number[]): number {
+  return xs.reduce((a, b) => a + b, 0);
+}

@@ -90,12 +90,10 @@ export function appendPoints(base: SeriesData, add: SeriesData): SeriesData {
       ? base.ts_us[base.ts_us.length - 1]!
       : -Infinity;
     const lastN = base.n.length ? base.n[base.n.length - 1]! : -Infinity;
-    const idx: number[] = [];
-    for (let i = 0; i < add.ts_us.length; i++) {
-      const ts = add.ts_us[i]!;
-      const n = add.n[i]!;
-      if (ts > lastTs || (ts === lastTs && n > lastN)) idx.push(i);
-    }
+    const idx = add.ts_us
+      .map((ts, i) => ({ ts, n: add.n[i]!, i }))
+      .filter(({ ts, n }) => ts > lastTs || (ts === lastTs && n > lastN))
+      .map(({ i }) => i);
     const k = keepFrom(base.ts_us.length + idx.length);
     return {
       ...base,
@@ -109,8 +107,10 @@ export function appendPoints(base: SeriesData, add: SeriesData): SeriesData {
   const lastN = base.last_n.length
     ? base.last_n[base.last_n.length - 1]!
     : -Infinity;
-  const idx: number[] = [];
-  for (let i = 0; i < add.n.length; i++) if (add.n[i]! > lastN) idx.push(i);
+  const idx = add.n
+    .map((n, i) => ({ n, i }))
+    .filter(({ n }) => n > lastN)
+    .map(({ i }) => i);
   const pick = <T>(a: T[]) => idx.map((i) => a[i]!);
   const vals = pick(add.value);
   const k = keepFrom(base.ts_us.length + idx.length);

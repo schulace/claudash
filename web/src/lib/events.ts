@@ -75,9 +75,8 @@ function without(
   keys: string[],
 ): { [k: string]: JsonValue } | null {
   if (!attrs) return null;
-  const out: { [k: string]: JsonValue } = {};
-  for (const [k, v] of Object.entries(attrs)) if (!keys.includes(k)) out[k] = v;
-  return Object.keys(out).length ? out : null;
+  const kept = Object.entries(attrs).filter(([k]) => !keys.includes(k));
+  return kept.length ? Object.fromEntries(kept) : null;
 }
 
 function isStatus(v: JsonValue | undefined): v is RunStatus {

@@ -1,3 +1,5 @@
+import { sum } from "./values";
+
 // Time helpers. Wire timestamps are RFC 3339 strings with an offset (possibly
 // with up to nanosecond fractions); chart times are integer microseconds.
 
@@ -53,17 +55,13 @@ const UNIT_MS: { [k: string]: number } = {
 /** humantime duration (`"1h 30m"`, `"250ms"`, `"2days 3h"`) → ms, or NaN. */
 export function parseDuration(s: string): number {
   const re = /(\d+(?:\.\d+)?)\s*([a-zA-Zµ]+)/g;
-  let total = 0;
-  let matched = false;
-  let rest = s;
-  for (const m of s.matchAll(re)) {
-    const unit = UNIT_MS[m[2]!];
-    if (unit === undefined) return NaN;
-    total += Number(m[1]) * unit;
-    matched = true;
-    rest = rest.replace(m[0], "");
-  }
-  return matched && rest.trim() === "" ? total : NaN;
+  const parts = [...s.matchAll(re)].map((m) => ({
+    text: m[0],
+    ms: Number(m[1]) * (UNIT_MS[m[2]!] ?? NaN),
+  }));
+  // Every part a known unit (else NaN), and nothing else in the string.
+  const rest = parts.reduce((r, p) => r.replace(p.text, ""), s);
+  return parts.length && rest.trim() === "" ? sum(parts.map((p) => p.ms)) : NaN;
 }
 
 /** ms → humantime string the server accepts (`"1h 30m"`). */

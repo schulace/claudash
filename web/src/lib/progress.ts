@@ -4,7 +4,7 @@
 import type { ProgressDef } from "../gen/ProgressDef";
 import type { MetricName } from "../gen/MetricName";
 import type { Value } from "../gen/Value";
-import { valueToNumber } from "./values";
+import { sum, valueToNumber } from "./values";
 
 /** Fit window: the last 10 minutes or the last 20 points, whichever covers more. */
 export const FIT_WINDOW_MS = 10 * 60_000;
@@ -24,25 +24,23 @@ export function chainFrom(
   defs: readonly ProgressDef[],
   top: ProgressDef,
 ): ProgressDef[] {
-  const chain = [top];
-  const seen = new Set([top.name]);
-  for (;;) {
+  const extend = (chain: ProgressDef[]): ProgressDef[] => {
     const last = chain[chain.length - 1]!;
-    const inner = defs.find((d) => d.within === last.name && !seen.has(d.name));
-    if (!inner) return chain;
-    chain.push(inner);
-    seen.add(inner.name);
-  }
+    const inner = defs.find(
+      (d) => d.within === last.name && !chain.some((c) => c.name === d.name),
+    );
+    return inner ? extend([...chain, inner]) : chain;
+  };
+  return extend([top]);
 }
+
+/** The series a bar reads: its current, and its total if that's a series. */
+const barSeries = (d: ProgressDef): MetricName[] =>
+  d.total.from === "series" ? [d.current, d.total.name] : [d.current];
 
 /** Series names a chain needs (current and series totals). */
 export function chainSeries(chain: readonly ProgressDef[]): MetricName[] {
-  const out = new Set<MetricName>();
-  for (const d of chain) {
-    out.add(d.current);
-    if (d.total.from === "series") out.add(d.total.name);
-  }
-  return [...out];
+  return [...new Set(chain.flatMap(barSeries))];
 }
 
 export interface BarValue {
@@ -69,19 +67,17 @@ export function chainValues(
   chain: readonly ProgressDef[],
   get: (n: MetricName) => number,
 ): BarValue[] | null {
-  const vals: BarValue[] = [];
-  let inner = 0;
-  for (let i = chain.length - 1; i >= 0; i--) {
-    const d = chain[i]!;
+  // Innermost first: each level needs the fraction of the one inside it.
+  return chain.reduceRight<BarValue[] | null>((inside, d) => {
+    if (!inside) return null;
     const cur = get(d.current);
     const tot = totalOf(d, get);
     if (!Number.isFinite(cur) || !Number.isFinite(tot) || tot <= 0) return null;
     const completed = d.zero_based ? cur : cur - 1;
-    const f = clamp01((completed + inner) / tot);
-    vals.unshift({ def: d, current: cur, total: tot, fraction: f });
-    inner = f;
-  }
-  return vals;
+    const inner = inside[0]?.fraction ?? 0;
+    const fraction = clamp01((completed + inner) / tot);
+    return [{ def: d, current: cur, total: tot, fraction }, ...inside];
+  }, []);
 }
 
 /** Bar values from a run's `latest` map. */
@@ -116,43 +112,60 @@ export function progressHistory(
   series: ReadonlyMap<MetricName, Cols>,
 ): FracPoint[] {
   type Row = { n: number; t: number; name: MetricName; v: number };
-  const rows: Row[] = [];
-  for (const name of chainSeries(chain)) {
-    const c = series.get(name);
-    if (!c) return [];
-    for (let i = 0; i < c.n.length; i++)
-      rows.push({ n: c.n[i]!, t: c.ts_ms[i]!, name, v: c.v[i]! });
-  }
-  rows.sort((a, b) => a.n - b.n || a.t - b.t);
-  const state = new Map<MetricName, number>();
+  const cols = chainSeries(chain).map((name) => ({
+    name,
+    c: series.get(name),
+  }));
+  if (cols.some(({ c }) => !c)) return [];
+  const rows = cols
+    .flatMap(({ name, c }) =>
+      c!.n.map((n, i): Row => ({ n, t: c!.ts_ms[i]!, name, v: c!.v[i]! })),
+    )
+    .sort((a, b) => a.n - b.n || a.t - b.t);
+  // One message (`n`) is one step: its rows update the values together.
+  // (The accumulators grow in place: copying them per row would be quadratic
+  // over the hundreds of points a chart holds.)
+  const steps = rows.reduce<Row[][]>((groups, r) => {
+    const last = groups[groups.length - 1];
+    if (last && last[0]!.n === r.n) last.push(r);
+    else groups.push([r]);
+    return groups;
+  }, []);
   // Bars whose decrease restarts history: all but the innermost, or the only one.
   const outer = chain.length === 1 ? chain : chain.slice(0, -1);
-  const prevCur = new Map<string, number>();
-  let out: FracPoint[] = [];
-  let i = 0;
-  while (i < rows.length) {
-    const n = rows[i]!.n;
-    let t = rows[i]!.t;
-    while (i < rows.length && rows[i]!.n === n) {
-      const r = rows[i]!;
-      if (Number.isFinite(r.v)) state.set(r.name, r.v);
-      t = Math.max(t, r.t);
-      i++;
-    }
+  type Acc = {
+    state: Map<MetricName, number>;
+    prevCur: Map<string, number>;
+    out: FracPoint[];
+  };
+  const start: Acc = { state: new Map(), prevCur: new Map(), out: [] };
+  return steps.reduce<Acc>((acc, step) => {
+    const state = new Map([
+      ...acc.state,
+      ...step
+        .filter((r) => Number.isFinite(r.v))
+        .map((r) => [r.name, r.v] as const),
+    ]);
+    const t = Math.max(...step.map((r) => r.t));
     const vals = chainValues(chain, (m) => state.get(m) ?? NaN);
-    if (!vals) continue;
-    for (const d of outer) {
-      const cur = state.get(d.current)!;
-      const prev = prevCur.get(d.name);
-      if (prev !== undefined && cur < prev) out = [];
-      prevCur.set(d.name, cur);
-    }
+    if (!vals) return { ...acc, state };
+    const cur = (d: ProgressDef) => state.get(d.current)!;
+    const restarted = outer.some((d) => {
+      const prev = acc.prevCur.get(d.name);
+      return prev !== undefined && cur(d) < prev;
+    });
+    const prevCur = new Map([
+      ...acc.prevCur,
+      ...outer.map((d) => [d.name, cur(d)] as const),
+    ]);
+    const out = restarted ? [] : acc.out;
     const f = vals[0]!.fraction;
     const last = out[out.length - 1];
+    // Points at the same time: the later message's value wins.
     if (last && last.t === t) last.f = f;
     else out.push({ t, f });
-  }
-  return out;
+    return { state, prevCur, out };
+  }, start).out;
 }
 
 // ------------------------------------------------------------ rate and ETA
@@ -179,8 +192,8 @@ export interface Estimate {
 export function fitWindowStart(points: readonly FracPoint[]): number {
   if (points.length === 0) return 0;
   const tLast = points[points.length - 1]!.t;
-  let byTime = points.length;
-  while (byTime > 0 && points[byTime - 1]!.t >= tLast - FIT_WINDOW_MS) byTime--;
+  // Just after the last point older than the window.
+  const byTime = points.findLastIndex((p) => p.t < tLast - FIT_WINDOW_MS) + 1;
   const byCount = Math.max(0, points.length - FIT_MIN_WINDOW_POINTS);
   return Math.min(byTime, byCount);
 }
@@ -202,35 +215,22 @@ export function estimate(
   const span = tLast - win[0]!.t;
   if (span <= 0) return null;
   const half = span / 2;
-  let W = 0,
-    sx = 0,
-    sy = 0;
-  const w: number[] = [];
-  for (const p of win) {
-    const wi = Math.pow(2, -(tLast - p.t) / half);
-    w.push(wi);
-    W += wi;
-    sx += wi * (p.t - tLast);
-    sy += wi * p.f;
-  }
-  const xm = sx / W,
-    ym = sy / W;
-  let sxx = 0,
-    sxy = 0;
-  win.forEach((p, i) => {
-    const dx = p.t - tLast - xm;
-    sxx += w[i]! * dx * dx;
-    sxy += w[i]! * dx * (p.f - ym);
-  });
+  // Weighted points, x relative to the last one.
+  const pts = win.map((p) => ({
+    w: Math.pow(2, -(tLast - p.t) / half),
+    x: p.t - tLast,
+    y: p.f,
+  }));
+  const W = sum(pts.map((p) => p.w));
+  const xm = sum(pts.map((p) => p.w * p.x)) / W;
+  const ym = sum(pts.map((p) => p.w * p.y)) / W;
+  const sxx = sum(pts.map((p) => p.w * (p.x - xm) ** 2));
+  const sxy = sum(pts.map((p) => p.w * (p.x - xm) * (p.y - ym)));
   if (sxx <= 0) return null;
   const b = sxy / sxx;
   if (!(b > 0)) return null;
   const a = ym - b * xm; // fitted fraction at tLast
-  let ss = 0;
-  win.forEach((p, i) => {
-    const r = p.f - (a + b * (p.t - tLast));
-    ss += w[i]! * r * r;
-  });
+  const ss = sum(pts.map((p) => p.w * (p.y - (a + b * p.x)) ** 2));
   const sigma2 = (ss / W) * (k / Math.max(1, k - 2));
   const seB = Math.sqrt(sigma2 / sxx);
   const fraction = win[k - 1]!.f;
@@ -264,29 +264,39 @@ const OUTER_NAMES = /^(epoch|epochs|round|rounds|stage|phase_n)$/;
  */
 export function suggestProgress(names: readonly MetricName[]): ProgressDef[] {
   const set = new Set(names);
-  const out: ProgressDef[] = [];
-  for (const x of names) {
-    if (x.endsWith("_total") || x.startsWith("total_")) continue;
-    const tot = [`${x}_total`, `total_${x}`].find((t) => set.has(t));
-    if (tot)
-      out.push({ name: x, current: x, total: { from: "series", name: tot } });
-  }
-  for (const x of names) {
-    const m = /^(.*)\.(n|done)$/.exec(x);
-    if (m && set.has(`${m[1]}.total`)) {
-      out.push({
-        name: m[1]!,
-        current: x,
-        total: { from: "series", name: `${m[1]}.total` },
-        zero_based: true,
-      });
-    }
-  }
-  const outer = out.find((d) => OUTER_NAMES.test(d.name));
-  if (outer) {
-    for (const d of out)
-      if (d !== outer && INNER_NAMES.test(d.name)) d.within = outer.name;
-  }
+  // `X` with `X_total` or `total_X`.
+  const totals: ProgressDef[] = names
+    .filter((x) => !x.endsWith("_total") && !x.startsWith("total_"))
+    .map((x) => ({
+      x,
+      tot: [`${x}_total`, `total_${x}`].find((t) => set.has(t)),
+    }))
+    .filter(({ tot }) => tot !== undefined)
+    .map(({ x, tot }) => ({
+      name: x,
+      current: x,
+      total: { from: "series", name: tot! },
+    }));
+  // `X.n` or `X.done` with `X.total`.
+  const counters: ProgressDef[] = names
+    .map((x) => ({ x, m: /^(.*)\.(n|done)$/.exec(x) }))
+    .filter(({ m }) => m && set.has(`${m[1]}.total`))
+    .map(({ x, m }) => ({
+      name: m![1]!,
+      current: x,
+      total: { from: "series", name: `${m![1]}.total` },
+      zero_based: true,
+    }));
+  const found = [...totals, ...counters];
+  const outer = found.find((d) => OUTER_NAMES.test(d.name));
+  const nested = found.map((d) =>
+    outer && d !== outer && INNER_NAMES.test(d.name)
+      ? { ...d, within: outer.name }
+      : d,
+  );
   // Outer bars first.
-  return [...out.filter((d) => !d.within), ...out.filter((d) => d.within)];
+  return [
+    ...nested.filter((d) => !d.within),
+    ...nested.filter((d) => d.within),
+  ];
 }

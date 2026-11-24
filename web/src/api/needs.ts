@@ -21,8 +21,10 @@ export function mergeRuns(
   ...lists: (readonly RunSummary[] | undefined)[]
 ): RunSummary[] {
   const m = new Map<number, RunSummary>();
-  for (const l of lists) for (const r of l ?? []) m.set(r.id, r);
-  return [...m.values()];
+  // Later lists win for a run in several.
+  return [
+    ...new Map(lists.flatMap((l) => l ?? []).map((r) => [r.id, r])).values(),
+  ];
 }
 
 export interface NeedsYou {

@@ -6,8 +6,9 @@ describe("thisDevice", () => {
     expect(thisDevice("my-mac", "localhost", "DESKTOP-1")).toBe("my-mac");
   });
   test("over loopback, the browser is on the server's machine", () => {
-    for (const h of ["localhost", "127.0.0.1", "[::1]"])
-      expect(thisDevice(null, h, "DESKTOP-1")).toBe("DESKTOP-1");
+    ["localhost", "127.0.0.1", "[::1]"].forEach((h) =>
+      expect(thisDevice(null, h, "DESKTOP-1")).toBe("DESKTOP-1"),
+    );
   });
   test("over the LAN it's unknown", () => {
     expect(thisDevice(null, "192.168.1.16", "DESKTOP-1")).toBeNull();

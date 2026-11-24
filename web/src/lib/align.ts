@@ -97,30 +97,19 @@ export function align(
     xs = { n: idx.map((i) => xSeries.n[i]!), v: idx.map((i) => xSeries.v[i]!) };
   }
   const tx = opts.xTransform ?? ((x: number) => x);
-  ys.forEach((s, col) => {
-    for (let i = 0; i < s.v.length; i++) {
-      let x: number;
-      switch (xAxis.x) {
-        case "time":
-          x = s.ts_ms[i]! / 1000;
-          break;
-        case "n":
-          x = s.n[i]!;
-          break;
-        case "step":
-          x = s.step[i] ?? s.n[i]!;
-          break;
-        case "series": {
-          if (!xs) return;
-          const j = lastAtOrBefore(xs.n, s.n[i]!);
-          if (j < 0) continue;
-          x = tx(xs.v[j]!);
-          break;
-        }
-      }
-      put(x, col, s.v[i]!);
-    }
-  });
+  // The x of point `i` of `s` on each kind of axis (NaN: not plotted).
+  const xOf: Record<XAxis["x"], (s: Norm, i: number) => number> = {
+    time: (s, i) => s.ts_ms[i]! / 1000,
+    n: (s, i) => s.n[i]!,
+    step: (s, i) => s.step[i] ?? s.n[i]!,
+    series: (s, i) => {
+      const j = xs ? lastAtOrBefore(xs.n, s.n[i]!) : -1;
+      return j < 0 ? NaN : tx(xs!.v[j]!);
+    },
+  };
+  ys.forEach((s, col) =>
+    s.v.forEach((v, i) => put(xOf[xAxis.x](s, i), col, v)),
+  );
   const x = [...rows.keys()].sort((a, b) => a - b);
   const out: (number | null)[][] = ys.map(() =>
     new Array<number | null>(x.length).fill(null),

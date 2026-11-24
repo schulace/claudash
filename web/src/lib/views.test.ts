@@ -236,7 +236,13 @@ describe("tree and needs-you", () => {
 describe("chart picker", () => {
   test("choices are the numeric series, plus the current one", () => {
     const latest = { loss: 0.2, "gpu.util": 87, done: true, step: 3 };
-    expect(chartChoices(latest, null)).toEqual(["gpu.util", "loss", "step"]);
+    // true / false chart as 1 / 0.
+    expect(chartChoices(latest, null)).toEqual([
+      "done",
+      "gpu.util",
+      "loss",
+      "step",
+    ]);
     expect(chartChoices(latest, "old.metric")).toContain("old.metric");
   });
   test("search matches every word, any case", () => {

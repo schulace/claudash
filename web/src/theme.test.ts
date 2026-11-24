@@ -14,10 +14,12 @@ function block(selector: string): string {
 
 type RGB = [number, number, number];
 function readVars(b: string): Map<string, string> {
-  const m = new Map<string, string>();
-  for (const x of b.matchAll(/--([\w-]+):\s*([^;]+);/g))
-    m.set(x[1]!, x[2]!.trim());
-  return m;
+  return new Map(
+    [...b.matchAll(/--([\w-]+):\s*([^;]+);/g)].map((x) => [
+      x[1]!,
+      x[2]!.trim(),
+    ]),
+  );
 }
 function resolve(vars: Map<string, string>, name: string): RGB {
   let v = vars.get(name)!;
@@ -41,31 +43,35 @@ const FLAVORS = [
 describe.each(FLAVORS)("%s", (flavor, selector) => {
   const vars = readVars(block(selector));
   test("palette values match @catppuccin/palette", () => {
-    for (const [name, c] of Object.entries(flavors[flavor].colors)) {
-      expect(vars.get(`ctp-${name}`)).toBe(`${c.rgb.r} ${c.rgb.g} ${c.rgb.b}`);
-    }
+    Object.entries(flavors[flavor].colors).forEach(([name, c]) =>
+      expect(vars.get(`ctp-${name}`)).toBe(`${c.rgb.r} ${c.rgb.g} ${c.rgb.b}`),
+    );
   });
   test("filled status badges have ≥ 4.5:1 text contrast", () => {
-    for (const [status, color] of Object.entries(STATUS_COLOR)) {
-      if (!STATUS_FILLED[status as keyof typeof STATUS_FILLED]) continue;
-      const ratio = contrast(
-        resolve(vars, `ctp-${color}`),
-        resolve(vars, `on-${color}`),
-      );
-      expect({ status, ok: ratio >= 4.5 }).toEqual({ status, ok: true });
-    }
+    Object.entries(STATUS_COLOR)
+      .filter(([status]) => STATUS_FILLED[status as keyof typeof STATUS_FILLED])
+      .forEach(([status, color]) => {
+        const ratio = contrast(
+          resolve(vars, `ctp-${color}`),
+          resolve(vars, `on-${color}`),
+        );
+        expect({ status, ok: ratio >= 4.5 }).toEqual({ status, ok: true });
+      });
   });
   test("body text and secondary text are readable on base and mantle", () => {
     // Secondary text uses --muted (Latte subtext0 is only 4.1:1 on mantle).
-    for (const [fg, min] of [
-      ["ctp-text", 4.5],
-      ["ctp-subtext1", 4.5],
-      ["muted", 4.5],
-    ] as const)
-      for (const bg of ["base", "mantle"])
-        expect(
-          contrast(resolve(vars, fg), resolve(vars, `ctp-${bg}`)),
-        ).toBeGreaterThanOrEqual(min);
+    const pairs = (
+      [
+        ["ctp-text", 4.5],
+        ["ctp-subtext1", 4.5],
+        ["muted", 4.5],
+      ] as const
+    ).flatMap(([fg, min]) => ["base", "mantle"].map((bg) => ({ fg, bg, min })));
+    pairs.forEach(({ fg, bg, min }) =>
+      expect(
+        contrast(resolve(vars, fg), resolve(vars, `ctp-${bg}`)),
+      ).toBeGreaterThanOrEqual(min),
+    );
   });
   test("primary button text", () => {
     expect(

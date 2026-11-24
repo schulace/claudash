@@ -15,35 +15,46 @@ export interface RunNode {
  * (shouldn't happen) are broken by treating the run as a root.
  */
 export function buildTree(runs: readonly RunSummary[]): RunNode[] {
-  const byRef = new Map<RunRef, RunNode>();
-  for (const r of runs)
-    byRef.set(r.run, { run: r, children: [], orphanOf: null });
-  const roots: RunNode[] = [];
-  const ancestorIs = (node: RunNode, target: RunNode): boolean => {
-    let cur: RunNode | undefined = node;
-    const seen = new Set<RunRef>();
-    while (cur && cur.run.owner && !seen.has(cur.run.run)) {
-      seen.add(cur.run.run);
-      if (cur.run.owner === target.run.run) return true;
-      cur = byRef.get(cur.run.owner);
-    }
-    return false;
+  const byRef = new Map(
+    runs.map((r): [RunRef, RunNode] => [
+      r.run,
+      { run: r, children: [], orphanOf: null },
+    ]),
+  );
+  // Is `target` above `node` (its owner, its owner's owner…)? `seen` stops at a cycle.
+  const ancestorIs = (
+    node: RunNode,
+    target: RunNode,
+    seen: ReadonlySet<RunRef> = new Set(),
+  ): boolean => {
+    const owner = node.run.owner;
+    if (!owner || seen.has(node.run.run)) return false;
+    if (owner === target.run.run) return true;
+    const up = byRef.get(owner);
+    return !!up && ancestorIs(up, target, new Set([...seen, node.run.run]));
   };
-  for (const node of byRef.values()) {
+  // Each node's parent: its owner, unless that's missing or makes a cycle.
+  const placed = [...byRef.values()].map((node) => {
     const owner = node.run.owner ? byRef.get(node.run.owner) : undefined;
-    if (owner && owner !== node && !ancestorIs(owner, node))
-      owner.children.push(node);
-    else {
+    const parent =
+      owner && owner !== node && !ancestorIs(owner, node) ? owner : null;
+    return { node, owner, parent };
+  });
+  placed.forEach(({ node, parent }) => parent?.children.push(node));
+  const roots = placed
+    .filter(({ parent }) => !parent)
+    .map(({ node, owner }) => {
       node.orphanOf = node.run.owner && !owner ? node.run.owner : null;
-      roots.push(node);
-    }
-  }
-  const sort = (ns: RunNode[]) => {
-    ns.sort((a, b) => parseTs(b.run.first_seen) - parseTs(a.run.first_seen));
-    for (const n of ns) sort(n.children);
-  };
-  sort(roots);
-  return roots;
+      return node;
+    });
+  const newestFirst = (ns: RunNode[]): RunNode[] =>
+    ns
+      .map((n) => {
+        n.children = newestFirst(n.children);
+        return n;
+      })
+      .sort((a, b) => parseTs(b.run.first_seen) - parseTs(a.run.first_seen));
+  return newestFirst(roots);
 }
 
 export function countTree(nodes: readonly RunNode[]): number {

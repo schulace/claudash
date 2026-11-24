@@ -73,12 +73,14 @@ export function colsOf(
   series: readonly SeriesData[] | undefined,
   agg: "avg" | "last" = "last",
 ): Map<MetricName, Cols> {
-  const m = new Map<MetricName, Cols>();
-  for (const s of series ?? []) {
-    const n = normalize(s, agg);
-    m.set(n.name, { ts_ms: n.ts_ms, n: n.n, v: n.v });
-  }
-  return m;
+  return new Map(
+    (series ?? [])
+      .map((s) => normalize(s, agg))
+      .map((n): [MetricName, Cols] => [
+        n.name,
+        { ts_ms: n.ts_ms, n: n.n, v: n.v },
+      ]),
+  );
 }
 
 /**

@@ -75,7 +75,7 @@ export function logsSearch(
   keep?: URLSearchParams,
 ): string {
   const p = new URLSearchParams(keep);
-  for (const k of URL_KEYS) p.delete(k);
+  URL_KEYS.forEach((k) => p.delete(k));
   if (st.project) p.set("project", st.project);
   if (st.run) p.set("run", st.run);
   return p.toString();

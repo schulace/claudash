@@ -6,8 +6,9 @@ test("runGoal: a trimmed, non-empty string", () => {
     "Ship the docs pass.",
   );
   expect(runGoal({})).toBeNull();
-  for (const bad of ["", "   ", 42, true, null, ["x"], { a: "x" }])
-    expect(runGoal({ goal: bad as never })).toBeNull();
+  ["", "   ", 42, true, null, ["x"], { a: "x" }].forEach((bad) =>
+    expect(runGoal({ goal: bad as never })).toBeNull(),
+  );
 });
 
 test("attrText", () => {

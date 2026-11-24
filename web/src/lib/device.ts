@@ -30,7 +30,7 @@ export function setThisDevice(host: string | null): void {
   } catch {
     /* private mode etc.: just don't remember */
   }
-  for (const fn of listeners) fn();
+  listeners.forEach((fn) => fn());
 }
 
 /** The machine set in Settings, or null for automatic. */

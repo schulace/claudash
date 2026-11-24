@@ -267,9 +267,9 @@ function Charts({
     names.length ? { q: "series", run: r.run, names, max_points: 1500 } : null,
   );
   const norms = useMemo(() => {
-    const m = new Map<string, Norm>();
-    for (const s of w.data?.series ?? []) m.set(s.name, normalize(s));
-    return m;
+    return new Map(
+      (w.data?.series ?? []).map((s): [string, Norm] => [s.name, normalize(s)]),
+    );
   }, [w.data]);
   const tops = topBars(view.progress);
   const p = useProgress(r, view, tops[0]);
@@ -632,16 +632,17 @@ function Leases({ run }: { run: string }) {
   );
 }
 
-function flatten(prefix: string, v: JsonValue, out: [string, string][]) {
-  if (v !== null && typeof v === "object" && !Array.isArray(v)) {
-    for (const [k, x] of Object.entries(v))
-      flatten(prefix ? `${prefix}.${k}` : k, x, out);
-  } else out.push([prefix, jsonToString(v)]);
+/** Nested objects as dotted `[key, text]` rows; other values as one row. */
+function flatten(prefix: string, v: JsonValue): [string, string][] {
+  if (v !== null && typeof v === "object" && !Array.isArray(v))
+    return Object.entries(v).flatMap(([k, x]) =>
+      flatten(prefix ? `${prefix}.${k}` : k, x),
+    );
+  return [[prefix, jsonToString(v)]];
 }
 
 function Attrs({ attrs }: { attrs: { [k: string]: JsonValue } }) {
-  const rows: [string, string][] = [];
-  flatten("", attrs, rows);
+  const rows = flatten("", attrs);
   if (rows.length === 0) return null;
   return (
     <Section title="Attrs">
@@ -793,12 +794,8 @@ function MiniSpark({ run, name }: { run: string; name: string }) {
     if (pts.length < 2) return "";
     const x0 = pts[0]![0],
       x1 = pts[pts.length - 1]![0];
-    let lo = Infinity,
-      hi = -Infinity;
-    for (const [, y] of pts) {
-      lo = Math.min(lo, y);
-      hi = Math.max(hi, y);
-    }
+    const lo = pts.reduce((m, [, y]) => Math.min(m, y), Infinity);
+    const hi = pts.reduce((m, [, y]) => Math.max(m, y), -Infinity);
     return pts
       .map(
         ([x, y], i) =>

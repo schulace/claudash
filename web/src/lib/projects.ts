@@ -48,7 +48,7 @@ export interface OverviewState {
 export const DEFAULT_STATE: OverviewState = {
   project: null,
   under: null,
-  group: false,
+  group: true,
   archived: false,
 };
 
@@ -87,7 +87,7 @@ export function overviewSearch(
   keep?: URLSearchParams,
 ): string {
   const p = new URLSearchParams(keep);
-  for (const k of ["project", "under"]) p.delete(k);
+  ["project", "under"].forEach((k) => p.delete(k));
   if (state.project) p.set("project", state.project);
   if (state.under) p.set("under", state.under);
   return p.toString();
@@ -134,14 +134,13 @@ export function isDescendant(
   root: RunRef,
   byRef: ReadonlyMap<RunRef, RunSummary>,
 ): boolean {
-  let cur = r.owner;
-  const seen = new Set<RunRef>();
-  while (cur && !seen.has(cur)) {
-    if (cur === root) return true;
-    seen.add(cur);
-    cur = byRef.get(cur)?.owner ?? null;
-  }
-  return false;
+  // Up the owner chain; `seen` stops at a cycle.
+  const climb = (cur: RunRef | null, seen: ReadonlySet<RunRef>): boolean =>
+    cur !== null &&
+    !seen.has(cur) &&
+    (cur === root ||
+      climb(byRef.get(cur)?.owner ?? null, new Set([...seen, cur])));
+  return climb(r.owner, new Set());
 }
 
 export type PriorityOf = (project: string | null) => ProjectPriority;
@@ -198,38 +197,30 @@ export function groupByProject(
   runs: readonly RunSummary[],
   projects: readonly ProjectInfo[],
 ): ProjectGroup[] {
-  const byId = new Map<string | null, RunSummary[]>();
-  for (const r of runs) {
-    const k = r.project;
-    const list = byId.get(k);
-    if (list) list.push(r);
-    else byId.set(k, [r]);
-  }
-  const groups: ProjectGroup[] = [];
-  const known = new Set<string>();
-  for (const p of projects) {
-    known.add(p.id);
-    const list = byId.get(p.id);
-    if (list)
-      groups.push({ id: p.id, name: p.name, priority: p.priority, runs: list });
-  }
-  for (const [id, list] of byId) {
-    if (id === null || known.has(id)) continue;
-    groups.push({
+  // Project ids in the order their runs first appear.
+  const ids = [...new Set(runs.map((r) => r.project))];
+  const runsOf = (id: string | null) => runs.filter((r) => r.project === id);
+  const known = new Set(projects.map((p) => p.id));
+  const listed: ProjectGroup[] = projects
+    .filter((p) => ids.includes(p.id))
+    .map((p) => ({
+      id: p.id,
+      name: p.name,
+      priority: p.priority,
+      runs: runsOf(p.id),
+    }));
+  const unlisted: ProjectGroup[] = ids
+    .filter((id): id is string => id !== null && !known.has(id))
+    .map((id) => ({
       id,
       name: id.split("/").pop() || id,
       priority: "normal",
-      runs: list,
-    });
-  }
-  const none = byId.get(null);
-  if (none)
-    groups.push({
-      id: null,
-      name: "No project",
-      priority: "normal",
-      runs: none,
-    });
+      runs: runsOf(id),
+    }));
+  const none: ProjectGroup[] = ids.includes(null)
+    ? [{ id: null, name: "No project", priority: "normal", runs: runsOf(null) }]
+    : [];
+  const groups = [...listed, ...unlisted, ...none];
   // Stable sort keeps the server's order within a priority.
   return groups
     .map((g, i) => ({ g, i }))

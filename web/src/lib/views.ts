@@ -48,12 +48,12 @@ export function durUnitToMs(x: number, unit: DurUnit): number {
 export function formatBytes(x: number): string {
   if (!Number.isFinite(x)) return formatNumber(x);
   const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
-  let v = Math.abs(x);
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
+  // The largest unit that keeps the number ≥ 1.
+  const i = Math.max(
+    0,
+    units.findLastIndex((_, k) => Math.abs(x) >= 1024 ** k),
+  );
+  const v = Math.abs(x) / 1024 ** i;
   const s = i === 0 ? String(Math.round(v)) : v.toFixed(sigDecimals(v));
   return `${x < 0 ? "-" : ""}${s} ${units[i]}`;
 }
@@ -183,11 +183,11 @@ export function guessDisplay(
       ["unix_us", 1e6],
       ["unix_ns", 1e9],
     ];
-    for (const [unit, f] of units) {
-      const s = x / f;
-      if (Math.abs(s - nowS) < 5 * 365 * 86400)
-        return { display: { as: "timestamp", unit } };
-    }
+    // The unit that puts it within five years of now.
+    const unit = units.find(
+      ([, f]) => Math.abs(x / f - nowS) < 5 * 365 * 86400,
+    )?.[0];
+    if (unit) return { display: { as: "timestamp", unit } };
   }
   return defaultDisplay(name);
 }
@@ -238,12 +238,12 @@ export function resolveView(
     pinned = guessPinned(names, progress);
     pinnedGuessed = pinned !== null;
   }
-  const guessed: { [k: string]: SeriesView } = {};
-  for (const n of names) {
-    if (series[n]) continue;
-    const g = guessDisplay(n, latest[n], now);
-    if (g) guessed[n] = g;
-  }
+  const guessed: { [k: string]: SeriesView } = Object.fromEntries(
+    names
+      .filter((n) => !series[n])
+      .map((n) => [n, guessDisplay(n, latest[n], now)] as const)
+      .filter((e): e is readonly [string, SeriesView] => e[1] !== null),
+  );
   return {
     x_axis: rv?.x_axis ?? sv?.x_axis ?? { x: "time" },
     series,

@@ -115,9 +115,9 @@ export class WsClient {
   private setState(s: ConnState) {
     if (this._state === s) return;
     this._state = s;
-    for (const fn of this.stateListeners) fn();
+    this.stateListeners.forEach((fn) => fn());
     if (s !== "open")
-      for (const w of this.watches.values()) this.patch(w, { stale: true });
+      this.watches.forEach((w) => this.patch(w, { stale: true }));
   }
 
   start(): void {
@@ -191,15 +191,15 @@ export class WsClient {
   private onDisconnect() {
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = null;
-    for (const w of this.watches.values()) w.id = null;
+    this.watches.forEach((w) => (w.id = null));
     this.byId.clear();
-    for (const [id, c] of this.calls) {
+    this.calls.forEach((c) => {
       if (c.timer) clearTimeout(c.timer);
       c.reject(
         new ClaudashError("disconnected", "connection lost before the reply"),
       );
-      this.calls.delete(id);
-    }
+    });
+    this.calls.clear();
     if (this.stopped) return;
     const hadHello = this.gotHello;
     this.setState("reconnecting");
@@ -240,11 +240,12 @@ export class WsClient {
         this.setState("open");
         if (this.pingTimer) clearInterval(this.pingTimer);
         this.pingTimer = setInterval(() => this.ping(), PING_EVERY_MS);
-        for (const w of this.watches.values())
-          if (w.listeners.size > 0 || w.lingerTimer) this.sendWatch(w);
+        [...this.watches.values()]
+          .filter((w) => w.listeners.size > 0 || w.lingerTimer)
+          .forEach((w) => this.sendWatch(w));
         const q = this.queued;
         this.queued = [];
-        for (const c of q) this.sendCall(c);
+        q.forEach((c) => this.sendCall(c));
         return;
       }
       case "pong":
@@ -406,7 +407,7 @@ export class WsClient {
   private patch(w: WatchEntry, p: Partial<WatchSnapshot>) {
     w.snap = { ...w.snap, ...p };
     this.dirty.delete(w);
-    for (const fn of w.listeners) fn();
+    w.listeners.forEach((fn) => fn());
   }
 
   private dirty = new Set<WatchEntry>();
@@ -423,7 +424,7 @@ export class WsClient {
       typeof requestAnimationFrame === "function" &&
       typeof document !== "undefined";
     if (!raf) {
-      for (const fn of w.listeners) fn();
+      w.listeners.forEach((fn) => fn());
       return;
     }
     this.dirty.add(w);
@@ -433,7 +434,7 @@ export class WsClient {
       this.flushScheduled = false;
       const ws = [...this.dirty];
       this.dirty.clear();
-      for (const x of ws) for (const fn of x.listeners) fn();
+      ws.flatMap((x) => [...x.listeners]).forEach((fn) => fn());
     };
     if (document.visibilityState === "visible") requestAnimationFrame(flush);
     else setTimeout(flush, 100);
