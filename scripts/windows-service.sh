@@ -48,6 +48,12 @@ LOG="$HOME_DIR/server.log"
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
 
 build() {
+    say "building the web UI…"
+    local bun
+    bun=$(command -v bun.exe || command -v bun) || { echo "bun not found (needed for web/dist)" >&2; exit 1; }
+    (cd "$REPO/web" && "$bun" install --frozen-lockfile >/dev/null && "$bun" run build >/dev/null)
+    # rust-embed reads web/dist at compile time but doesn't notice new files.
+    touch "$REPO/crates/claudash-server/src/ui.rs"
     say "building (release)…"
     (cd "$REPO" && cargo.exe build --release --locked -p claudash)
 }
