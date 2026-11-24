@@ -207,7 +207,7 @@ machine; a second one refuses to start.
 | Task list changes (TaskCreate/TaskUpdate/TodoWrite) | `todo.done` / `todo.total` / `todo.current` → a progress bar "step 3 of 7: …" |
 | PermissionRequest, Notification (permission prompt) | **needs input** + alert after 30 s |
 | Stop, Notification (idle) | **idle** + alert after 30 s |
-| SubagentStart / SubagentStop | a child run under the session |
+| SubagentStart / SubagentStop | a child run under the session, titled by its description; its goal is the `Goal: …` line of its task (else the first line), read once Claude Code has written its files |
 | SessionEnd | **done** |
 
 ## Troubleshooting

@@ -382,7 +382,7 @@ pub fn describe_prompt(exe: &str) -> String {
          \"{exe}\" relay describe --title \"<3-6 word title>\" --goal \"<one sentence: what this session is working towards>\"\n\
          Run it again whenever the task changes. It takes no time and needs no follow-up.\n\
          Long jobs you start get the same: \"{exe}\" relay run --title \"<short title>\" --goal \"<one sentence>\" -- <command>. \
-         Subagents need nothing: their task is used."
+         Subagents get theirs from the task you give them: put a line `Goal: <one sentence>` in it."
     )
 }
 

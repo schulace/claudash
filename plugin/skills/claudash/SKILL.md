@@ -61,7 +61,15 @@ claudash relay describe --goal "<one sentence: what you're working towards>"
 ```
 
 In the Claude desktop app the chat's own title is used. Elsewhere, add
-`--title "<3-6 words>"`. Subagents need nothing: their task is used.
+`--title "<3-6 words>"`.
+
+Subagents are titled by their description. Their goal is the line
+`Goal: <one sentence>` in the task you give them, else its first line, so
+start every subagent brief with one:
+
+```text
+Goal: Rewrite the alert engine's states as an explicit transition table.
+```
 
 ## Asking the dashboard
 
