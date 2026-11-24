@@ -23,6 +23,77 @@ pub enum LockError {
     Ended { id: LeaseId, phase: LeasePhase },
 }
 
+/// What can happen to one lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseEvent {
+    /// The scheduler grants it, with this fence.
+    Grant { fence: u64 },
+    /// The holder renews it.
+    Renew,
+    /// The holder releases it (or cancels the request).
+    Release,
+    /// The server ends it: not renewed in time, or its holder run ended,
+    /// went lost or was deleted.
+    End,
+}
+
+/// What a [`LeaseEvent`] does to a lease in a given phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeaseStep {
+    /// Queued → granted with this fence; grant time and expiry set.
+    Grant(u64),
+    /// Granted: expiry pushed back by its ttl.
+    Extend,
+    /// Ends in this phase (`released` or `expired`), at this time.
+    End(LeasePhase),
+    /// Nothing to do (a renew while queued, a release of an ended lease).
+    Ignore,
+    /// An error: the lease has ended (renewing it).
+    Refuse,
+}
+
+/// The lease transition table.
+pub fn lease_step(phase: LeasePhase, ev: LeaseEvent) -> LeaseStep {
+    use LeaseEvent as E;
+    use LeasePhase as P;
+    match (phase, ev) {
+        (P::Queued, E::Grant { fence }) => LeaseStep::Grant(fence),
+        (P::Granted | P::Released | P::Expired, E::Grant { .. }) => LeaseStep::Ignore,
+        (P::Granted, E::Renew) => LeaseStep::Extend,
+        (P::Queued, E::Renew) => LeaseStep::Ignore,
+        (P::Released | P::Expired, E::Renew) => LeaseStep::Refuse,
+        (P::Queued | P::Granted, E::Release) => LeaseStep::End(P::Released),
+        (P::Queued | P::Granted, E::End) => LeaseStep::End(P::Expired),
+        (P::Released | P::Expired, E::Release | E::End) => LeaseStep::Ignore,
+    }
+}
+
+/// Applies `ev` to a lease. `Ok(true)` if it changed.
+fn step_lease(l: &mut LeaseDoc, ev: LeaseEvent, now: Timestamp) -> Result<bool, LockError> {
+    let expiry = |l: &LeaseDoc| Some(from_us(us(now) + dur_us(l.ttl)));
+    match lease_step(l.phase, ev) {
+        LeaseStep::Grant(fence) => {
+            l.phase = LeasePhase::Granted;
+            l.fence = fence;
+            l.granted = Some(now);
+            l.expires = expiry(l);
+            l.position = 0;
+            Ok(true)
+        }
+        LeaseStep::Extend => {
+            l.expires = expiry(l);
+            Ok(true)
+        }
+        LeaseStep::End(phase) => {
+            l.phase = phase;
+            l.ended = Some(now);
+            Ok(true)
+        }
+        LeaseStep::Ignore => Ok(false),
+        LeaseStep::Refuse => Err(LockError::Ended { id: l.id, phase: l.phase }),
+    }
+}
+
 /// What an operation changed, to persist and broadcast.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LockChanges {
@@ -189,16 +260,11 @@ impl LockManager {
     pub fn renew(&mut self, id: LeaseId, now: Timestamp) -> Result<LockChanges, LockError> {
         let l = self.leases.get_mut(&id).ok_or(LockError::NotFound(id))?;
         let mut ch = LockChanges::default();
-        match l.phase {
-            LeasePhase::Granted => {
-                l.expires = Some(from_us(us(now) + dur_us(l.ttl)));
-                ch.leases.insert(id);
-                ch.resources.insert(l.resource.clone());
-                Ok(ch)
-            }
-            LeasePhase::Queued => Ok(ch),
-            phase => Err(LockError::Ended { id, phase }),
+        if step_lease(l, LeaseEvent::Renew, now)? {
+            ch.leases.insert(id);
+            ch.resources.insert(l.resource.clone());
         }
+        Ok(ch)
     }
 
     /// Release a lease or cancel a queued request. Releasing an ended lease
@@ -206,9 +272,7 @@ impl LockManager {
     pub fn release(&mut self, id: LeaseId, now: Timestamp) -> Result<LockChanges, LockError> {
         let l = self.leases.get_mut(&id).ok_or(LockError::NotFound(id))?;
         let mut ch = LockChanges::default();
-        if l.phase.is_open() {
-            l.phase = LeasePhase::Released;
-            l.ended = Some(now);
+        if step_lease(l, LeaseEvent::Release, now)? {
             let res = l.resource.clone();
             ch.leases.insert(id);
             self.reschedule(&res, now, &mut ch);
@@ -243,9 +307,9 @@ impl LockManager {
         let mut ch = LockChanges::default();
         let mut resources = BTreeSet::new();
         for id in ids {
-            if let Some(l) = self.leases.get_mut(&id) {
-                l.phase = LeasePhase::Expired;
-                l.ended = Some(now);
+            if let Some(l) = self.leases.get_mut(&id)
+                && step_lease(l, LeaseEvent::End, now).unwrap_or(false)
+            {
                 ch.leases.insert(id);
                 resources.insert(l.resource.clone());
             }
@@ -290,13 +354,8 @@ impl LockManager {
                         !holders.contains(&LockMode::Exclusive) && (holders.len() as u32) < res.capacity
                     }
                 };
-                if can {
-                    l.phase = LeasePhase::Granted;
-                    l.fence = res.next_fence;
+                if can && step_lease(l, LeaseEvent::Grant { fence: res.next_fence }, now).unwrap_or(false) {
                     res.next_fence += 1;
-                    l.granted = Some(now);
-                    l.expires = Some(from_us(us(now) + dur_us(l.ttl)));
-                    l.position = 0;
                     holders.push(l.mode);
                     ch.leases.insert(id);
                     continue;
@@ -339,6 +398,50 @@ mod tests {
     }
 
     const S: std::time::Duration = std::time::Duration::from_secs(1);
+
+    #[test]
+    fn lease_transition_table() {
+        use LeaseEvent as E;
+        use LeasePhase as P;
+        let g = E::Grant { fence: 7 };
+        let table = [
+            (P::Queued, g, LeaseStep::Grant(7)),
+            (P::Queued, E::Renew, LeaseStep::Ignore),
+            (P::Queued, E::Release, LeaseStep::End(P::Released)),
+            (P::Queued, E::End, LeaseStep::End(P::Expired)),
+            (P::Granted, g, LeaseStep::Ignore),
+            (P::Granted, E::Renew, LeaseStep::Extend),
+            (P::Granted, E::Release, LeaseStep::End(P::Released)),
+            (P::Granted, E::End, LeaseStep::End(P::Expired)),
+            (P::Released, g, LeaseStep::Ignore),
+            (P::Released, E::Renew, LeaseStep::Refuse),
+            (P::Released, E::Release, LeaseStep::Ignore),
+            (P::Released, E::End, LeaseStep::Ignore),
+            (P::Expired, g, LeaseStep::Ignore),
+            (P::Expired, E::Renew, LeaseStep::Refuse),
+            (P::Expired, E::Release, LeaseStep::Ignore),
+            (P::Expired, E::End, LeaseStep::Ignore),
+        ];
+        for (phase, ev, want) in table {
+            assert_eq!(lease_step(phase, ev), want, "{phase:?} + {ev:?}");
+        }
+    }
+
+    #[test]
+    fn step_lease_sets_times() {
+        let c = clock();
+        let mut m = LockManager::new(1);
+        m.configure(ResourceName::new("pool").unwrap(), 2);
+        let (a, _) = m.acquire(&req("pool", LockMode::Shared, "t/a", 0), c.now());
+        let mut l = m.lease(a).unwrap().clone();
+        assert_eq!(step_lease(&mut l, LeaseEvent::Grant { fence: 9 }, c.now()), Ok(false), "already granted");
+        c.advance(10 * S);
+        assert_eq!(step_lease(&mut l, LeaseEvent::Renew, c.now()), Ok(true));
+        assert_eq!(l.expires, Some(from_us(us(c.now()) + dur_us(DEFAULT_LEASE_TTL))));
+        assert_eq!(step_lease(&mut l, LeaseEvent::End, c.now()), Ok(true));
+        assert_eq!((l.phase, l.ended), (LeasePhase::Expired, Some(c.now())));
+        assert_eq!(step_lease(&mut l, LeaseEvent::Renew, c.now()), Err(LockError::Ended { id: a, phase: LeasePhase::Expired }));
+    }
 
     #[test]
     fn exclusive_then_queue_fifo() {

@@ -9,7 +9,7 @@ use crate::docs::{AlertDoc, FieldDoc, RunDoc, SeriesDoc, is_final, status_str};
 use crate::glob::Glob;
 use crate::interpret::interpret;
 use crate::locks::{LockChanges, LockError, LockManager};
-use crate::runstate::{Touch, derive, status_level};
+use crate::runstate::{self, Applied, RunEvent, Touch, derive, status_level};
 use crate::store::sqlite::event_level;
 use crate::store::{BUCKET_WIDTHS, BucketDelta, Loaded, Op, PointRow, SeriesId, Store, merge_patch};
 use crate::docs::ProjectDoc;
@@ -422,17 +422,33 @@ impl Core {
         tx.project_roots.insert(id);
     }
 
-    /// A run that only ever held locks is over once its last lease is
-    /// released (an expired lease leaves it to go `lost`: its job died).
-    fn end_lock_only_holder(&mut self, tx: &mut Tx, holder: &RunRef) {
+    /// Applies a [`RunEvent`] to a run's inputs (the transitions live in
+    /// [`runstate::apply`]); the run is dirty if they changed.
+    fn apply(&mut self, tx: &mut Tx, id: RunId, ev: RunEvent, now: Timestamp) -> Applied {
+        let Some(r) = self.runs.get_mut(&id) else { return Applied::default() };
+        let a = runstate::apply(&mut r.doc, ev, now);
+        if a.changed {
+            tx.dirty_runs.insert(id);
+        }
+        a
+    }
+
+    /// Applies an event and re-derives the status if it changed anything.
+    fn apply_and_settle(&mut self, tx: &mut Tx, id: RunId, ev: RunEvent, now: Timestamp) {
+        if self.apply(tx, id, ev, now).changed {
+            self.settle(tx, id, now);
+        }
+    }
+
+    /// A released lease may have been the holder's last (a lock-only run
+    /// is then over).
+    fn lease_released(&mut self, tx: &mut Tx, holder: &RunRef) {
         let Some(id) = self.by_ref.get(holder).copied() else { return };
-        let doc = &self.runs[&id].doc;
-        if !doc.lease_only || is_final(doc.status) || self.locks.holds_any(holder) {
+        if self.locks.holds_any(holder) {
             return;
         }
-        self.report_state(tx, id, ReportedState::Done, Some("lease released".into()));
         let now = self.clock.now();
-        self.settle(tx, id, now);
+        self.apply_and_settle(tx, id, RunEvent::LastLeaseReleased, now);
     }
 
     /// A run's activity is its owners' too: a job whose step (a child run,
@@ -452,38 +468,27 @@ impl Core {
 
     /// Record that a message arrived; reopen a finished run if needed.
     fn touch(&mut self, tx: &mut Tx, id: RunId, touch: Touch, now: Timestamp) {
-        let now_us = us(now);
         let r = self.run_mut(tx, id);
-        r.last_seen_us = r.last_seen_us.max(now_us);
-        if touch == Touch::Lease {
-            return;
-        }
-        if touch != Touch::Meta {
-            r.doc.lease_only = false;
-        }
-        if r.doc.implicit {
-            r.doc.implicit = false;
+        r.last_seen_us = r.last_seen_us.max(us(now));
+        let owner = r.owner_id;
+        let a = self.apply(tx, id, RunEvent::Touched(touch), now);
+        if a.first_own {
             tx.created.insert(id);
             tx.new_runs.insert(id);
         }
-        if touch.is_activity() {
-            r.doc.last_activity = now;
-            let owner = r.owner_id;
+        if a.active {
             self.owners_active(tx, owner, now);
         }
-        let r = self.run_mut(tx, id);
-        if touch.reopens() && is_final(r.doc.status) {
-            let from = r.doc.status;
-            r.doc.reported = ReportedState::Running;
-            r.doc.reason = None;
-            let unarchive = std::mem::take(&mut r.doc.archived_self);
+        if let Some(from) = a.reopened_from {
             let msg = format!("reopened after {}", status_str(from));
             self.sys_event(tx, id, now, Level::Info, events::REOPENED, msg, json!({"from": status_str(from)}));
-            if unarchive {
+            if a.unarchived {
                 self.archived_event(tx, id, now, false, "reopened");
             }
         }
-        tx.alert_runs.insert(id);
+        if a.changed {
+            tx.alert_runs.insert(id);
+        }
     }
 
     /// Recompute the derived status; record a change as an event.
@@ -498,11 +503,7 @@ impl Core {
         let from = (!first).then_some(r.doc.status);
         let holder = r.run.clone();
         let reason = r.doc.reason.clone();
-        let rm = self.run_mut(tx, id);
-        rm.doc.status = new;
-        rm.doc.status_since = now;
-        // A dismissal lasts until the status changes.
-        rm.doc.dismissed = false;
+        let entered = runstate::enter(&mut self.run_mut(tx, id).doc, new, now);
         let mut msg = match from {
             Some(from) => format!("{} → {}", status_str(from), status_str(new)),
             None => status_str(new).to_owned(),
@@ -514,15 +515,13 @@ impl Core {
         let attrs = json!({"status": status_str(new), "from": from.map(status_str), "reason": reason});
         self.sys_event(tx, id, now, status_level(new), events::STATUS, msg, attrs);
         tx.alert_runs.insert(id);
-        if matches!(new, RunStatus::Done | RunStatus::Error | RunStatus::Lost) {
+        if entered.releases_leases {
             tx.locks.merge(self.locks.release_holder(&holder, now));
         }
     }
 
-    fn report_state(&mut self, tx: &mut Tx, id: RunId, state: ReportedState, reason: Option<String>) {
-        let r = self.run_mut(tx, id);
-        r.doc.reported = state;
-        r.doc.reason = reason;
+    fn report_state(&mut self, tx: &mut Tx, id: RunId, state: ReportedState, reason: Option<String>, now: Timestamp) {
+        self.apply(tx, id, RunEvent::Reported { state, reason }, now);
     }
 
     fn set_attr(&mut self, tx: &mut Tx, id: RunId, key: String, value: serde_json::Value, ts: Timestamp) {
@@ -628,7 +627,7 @@ impl Core {
                     self.event(tx, id, ts, level, Event { name: Some(events::LOG.into()), msg: Some(text), attrs });
                 }
                 if let Some(s) = i.state {
-                    self.report_state(tx, id, s, None);
+                    self.report_state(tx, id, s, None, now);
                 }
             }
             Body::Metric(m) => {
@@ -637,20 +636,13 @@ impl Core {
                     self.add_point(tx, id, name, ts, n, m.step, v, now);
                 }
             }
-            Body::State(s) => self.report_state(tx, id, s.state, s.reason),
+            Body::State(s) => self.report_state(tx, id, s.state, s.reason, now),
             Body::Event(e) => self.event(tx, id, ts, msg.level, e),
             Body::Heartbeat(h) => {
-                let r = self.run_mut(tx, id);
-                r.doc.heartbeat_seen = true;
-                if h.expect.is_some() {
-                    r.doc.expect = h.expect;
-                }
-                if h.alive.is_some() {
-                    r.doc.alive = h.alive;
-                }
+                self.apply(tx, id, RunEvent::Heartbeat { expect: h.expect, alive: h.alive }, now);
                 // Process stats are series, but not activity: `n` stays
                 // and `silent` still applies.
-                let n = r.doc.n;
+                let n = self.runs[&id].doc.n;
                 for (name, v) in h.stats {
                     self.add_point(tx, id, name, ts, n, None, v, now);
                 }
@@ -662,12 +654,7 @@ impl Core {
                 }
                 merge_patch(&mut r.doc.attrs, &meta.attrs);
                 tx.project_roots.insert(id);
-                if meta.expect.is_some() {
-                    r.doc.expect = meta.expect;
-                }
-                if meta.silent_after.is_some() {
-                    r.doc.silent_after = meta.silent_after;
-                }
+                self.apply(tx, id, RunEvent::Meta { expect: meta.expect, silent_after: meta.silent_after }, now);
             }
         }
         self.settle(tx, id, now);
@@ -741,12 +728,7 @@ impl Core {
                 }
                 let hid = self.ensure_run(tx, &req.holder, now, now, true);
                 self.touch(tx, hid, Touch::Lease, now);
-                // A lock holder that a release ended starts over with its next lease.
-                let r = &self.runs[&hid].doc;
-                if r.lease_only && is_final(r.status) {
-                    self.report_state(tx, hid, ReportedState::Running, None);
-                    self.settle(tx, hid, now);
-                }
+                self.apply_and_settle(tx, hid, RunEvent::LeaseRequested, now);
                 let (id, ch) = self.locks.acquire(&req, now);
                 tx.locks.merge(ch);
                 Ok(Reply::Lease(self.locks.view(id).expect("new lease")))
@@ -765,7 +747,7 @@ impl Core {
                 let ch = self.locks.release(lease, now).map_err(lock_err)?;
                 tx.locks.merge(ch);
                 if let Some(holder) = self.locks.lease(lease).map(|l| l.holder.clone()) {
-                    self.end_lock_only_holder(tx, &holder);
+                    self.lease_released(tx, &holder);
                 }
                 Ok(Reply::Ok)
             }
@@ -806,8 +788,7 @@ impl Core {
             }
             Command::ArchiveRun { run, archived } => {
                 let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
-                if self.runs[&id].doc.archived_self != archived {
-                    self.run_mut(tx, id).doc.archived_self = archived;
+                if self.apply(tx, id, RunEvent::ArchivedSelf(archived), now).changed {
                     self.archived_event(tx, id, now, archived, "user");
                 }
                 Ok(Reply::Ok)
@@ -825,8 +806,7 @@ impl Core {
             }
             Command::DismissRun { run, dismissed } => {
                 let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
-                if self.runs[&id].doc.dismissed != dismissed {
-                    self.run_mut(tx, id).doc.dismissed = dismissed;
+                if self.apply(tx, id, RunEvent::Dismissed(dismissed), now).changed {
                     tx.alert_runs.insert(id);
                 }
                 Ok(Reply::Ok)
@@ -1216,14 +1196,16 @@ impl Core {
         for o in owners {
             let Some(owner) = self.runs.get(&o) else { continue };
             let awaited = |c: &RunMem| c.doc.attrs.get(attrs::AWAITED) == Some(&serde_json::Value::Bool(true));
+            // NOTE: only a `running` child counts. A child `queued` behind a
+            // lock (or `waiting` on its own job) leaves its agent `idle`, so
+            // needing you, though the child is still going. Kept as it was.
             let want = self
                 .runs
                 .values()
                 .find(|c| c.owner_id == Some(o) && c.doc.status == RunStatus::Running && !c.doc.archived && awaited(c))
                 .map(|c| c.run.clone());
             if want != owner.doc.waiting_on {
-                self.run_mut(tx, o).doc.waiting_on = want;
-                self.settle(tx, o, now);
+                self.apply_and_settle(tx, o, RunEvent::WaitingOn(want), now);
             }
         }
     }
@@ -1245,18 +1227,7 @@ impl Core {
             for h in holders {
                 let Some(id) = self.by_ref.get(&h).copied() else { continue };
                 let want = self.locks.run_lock(&h);
-                if want != self.runs[&id].doc.lock {
-                    let was_waiting = self.runs[&id].doc.lock.as_ref().is_some_and(|l| !l.holding);
-                    let granted = was_waiting && want.as_ref().is_some_and(|l| l.holding);
-                    let r = self.run_mut(tx, id);
-                    r.doc.lock = want;
-                    // Getting the lock is a start: `silent` counts from here, not
-                    // from before the wait.
-                    if granted {
-                        r.doc.last_activity = now;
-                    }
-                    self.settle(tx, id, now);
-                }
+                self.apply_and_settle(tx, id, RunEvent::Lock(want), now);
             }
         }
     }
@@ -1273,12 +1244,8 @@ impl Core {
         for id in dirty {
             let Some(r) = self.runs.get(&id) else { continue };
             let eff = r.doc.archived_self || r.doc.project.as_ref().and_then(|p| self.projects.get(p)).is_some_and(|d| d.archived);
-            if eff != r.doc.archived {
-                let doc = &mut self.runs.get_mut(&id).expect("exists").doc;
-                doc.archived = eff;
-                // When it was put away, for "recently archived" (undo).
-                doc.archived_at = eff.then_some(now);
-                // Archived runs have no open alerts; unarchived ones are re-checked.
+            // Archived runs have no open alerts; unarchived ones are re-checked.
+            if self.apply(tx, id, RunEvent::Archived(eff), now).changed {
                 tx.alert_runs.insert(id);
             }
         }

@@ -144,6 +144,54 @@ pub fn eval(cond: &Condition, ctx: &RunCtx, now_us: i64) -> Option<(String, Opti
     }
 }
 
+/// What one evaluation found for a (rule, run).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    /// The condition doesn't hold (or the rule doesn't apply).
+    Clear,
+    /// It holds. `due`: for at least the rule's `for`. `repeat_due`: the
+    /// rule repeats, the alert isn't acked or silenced, the project isn't
+    /// hidden, and the last notification is a `repeat` ago.
+    Holds { due: bool, repeat_due: bool },
+}
+
+/// What an evaluation does to the (rule, run)'s alert.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertStep {
+    Nothing,
+    /// Open a `pending` alert.
+    Open,
+    /// Open one and fire it at once (no `for`, or it held long enough already).
+    OpenAndFire,
+    /// `pending` → `firing`, and notify.
+    Fire,
+    /// Still `firing`: notify again.
+    Repeat,
+    /// The condition ended: `resolved`.
+    Resolve,
+}
+
+/// The alert transition table. `open` is the state of the (rule, run)'s
+/// open alert, `None` if there is none. Acks, mutes and hidden projects
+/// don't change the state: they only decide whether a step notifies
+/// (and `repeat_due`).
+pub fn alert_step(open: Option<AlertState>, check: Check) -> AlertStep {
+    use AlertState as S;
+    match (open, check) {
+        (None, Check::Clear) => AlertStep::Nothing,
+        (None, Check::Holds { due: false, .. }) => AlertStep::Open,
+        (None, Check::Holds { due: true, .. }) => AlertStep::OpenAndFire,
+        (Some(S::Pending), Check::Holds { due: false, .. }) => AlertStep::Nothing,
+        (Some(S::Pending), Check::Holds { due: true, .. }) => AlertStep::Fire,
+        (Some(S::Firing), Check::Holds { repeat_due: true, .. }) => AlertStep::Repeat,
+        (Some(S::Firing), Check::Holds { repeat_due: false, .. }) => AlertStep::Nothing,
+        // Resolved alerts aren't kept open; should one be, it stays as it is
+        // while the condition holds.
+        (Some(S::Resolved), Check::Holds { .. }) => AlertStep::Nothing,
+        (Some(S::Pending | S::Firing | S::Resolved), Check::Clear) => AlertStep::Resolve,
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct AlertEngine {
     rules: Vec<Rule>,
@@ -279,81 +327,89 @@ impl AlertEngine {
             let key = (rule.name.clone(), ctx.id);
             let applies = !ctx.archived && matches(&rule.match_, ctx.run, ctx.attrs);
             let hit = if applies { eval(&rule.cond, ctx, now_us) } else { None };
+            let quiet = ctx.quiet;
+            let existing = self.open.get(&key);
+            let started_new = |hint: Option<i64>| hint.map(from_us).filter(|t| *t <= now).unwrap_or(now);
+            let check = match &hit {
+                None => Check::Clear,
+                Some((_, hint)) => {
+                    let started = existing.map_or_else(|| started_new(*hint), |a| a.started);
+                    let repeat_due = existing.is_some_and(|a| {
+                        rule.repeat.is_some_and(|rep| {
+                            !a.acked && !a.silenced && !quiet && a.last_notified.is_none_or(|t| now_us - us(t) >= dur_us(rep))
+                        })
+                    });
+                    Check::Holds { due: now_us - us(started) >= dur_us(rule.for_), repeat_due }
+                }
+            };
+            let step = alert_step(existing.map(|a| a.state), check);
             let Some((message, since_hint)) = hit else {
-                if self.open.contains_key(&key) {
+                if step == AlertStep::Resolve {
                     out.changed.push(self.resolve(&key, now));
                 }
                 continue;
             };
-            let for_us = dur_us(rule.for_);
-            let repeat = rule.repeat;
             let channels = rule.notify.clone();
-            let rule_browser = channels.iter().any(|c| self.browser_channels.contains(c));
-            let browser = rule_browser && !ctx.quiet;
-            let quiet = ctx.quiet;
+            let browser = !quiet && channels.iter().any(|c| self.browser_channels.contains(c));
             let priority = rule.priority;
-            let rule_name = rule.name.clone();
-            let muted = self.is_muted(&rule_name, ctx.run, now);
-            let mut changed = false;
-            if !self.open.contains_key(&key) {
-                let id = self.next_id;
-                self.next_id += 1;
-                let started = since_hint.map(from_us).filter(|t| *t <= now).unwrap_or(now);
-                self.open.insert(
-                    key.clone(),
-                    AlertDoc {
-                        id,
-                        rule: rule_name.clone(),
-                        run: ctx.run.clone(),
-                        run_id: ctx.id,
-                        state: AlertState::Pending,
-                        since: now,
-                        started,
-                        acked: false,
-                        message: message.clone(),
-                        last_notified: None,
-                        notify: channels.clone(),
-                        browser,
-                        silenced: false,
-                    },
-                );
-                changed = true;
-            }
-            let a = self.open.get_mut(&key).expect("just inserted");
-            match a.state {
-                AlertState::Pending if now_us - us(a.started) >= for_us => {
-                    a.state = AlertState::Firing;
-                    a.since = now;
-                    a.message = message;
-                    a.last_notified = Some(now);
-                    a.browser = browser;
-                    a.silenced = quiet;
-                    changed = true;
+            let muted = self.is_muted(&rule.name, ctx.run, now);
+            let fresh = || AlertDoc {
+                id: 0,
+                rule: rule.name.clone(),
+                run: ctx.run.clone(),
+                run_id: ctx.id,
+                state: AlertState::Pending,
+                since: now,
+                started: started_new(since_hint),
+                acked: false,
+                message: message.clone(),
+                last_notified: None,
+                notify: channels.clone(),
+                browser,
+                silenced: false,
+            };
+            let fire = |a: &mut AlertDoc| {
+                a.state = AlertState::Firing;
+                a.since = now;
+                a.message = message.clone();
+                a.last_notified = Some(now);
+                a.browser = browser;
+                a.silenced = quiet;
+            };
+            let a = match step {
+                AlertStep::Nothing | AlertStep::Resolve => continue,
+                AlertStep::Open | AlertStep::OpenAndFire => {
+                    let mut a = AlertDoc { id: self.next_id, ..fresh() };
+                    self.next_id += 1;
+                    if step == AlertStep::OpenAndFire {
+                        fire(&mut a);
+                        if !muted && !quiet {
+                            out.notify.push(Notification { alert: a.clone(), channels, priority, repeat: false });
+                        }
+                    }
+                    self.open.insert(key, a.clone());
+                    a
+                }
+                AlertStep::Fire => {
+                    let a = self.open.get_mut(&key).expect("open alert");
+                    fire(a);
                     if !muted && !quiet {
                         out.notify.push(Notification { alert: a.clone(), channels, priority, repeat: false });
                     }
+                    a.clone()
                 }
-                AlertState::Firing => {
-                    if let Some(rep) = repeat
-                        && !a.acked
-                        && !a.silenced
-                        && !quiet
-                        && a.last_notified.is_none_or(|t| now_us - us(t) >= dur_us(rep))
-                    {
-                        a.last_notified = Some(now);
-                        a.message = message;
-                        a.browser = browser;
-                        changed = true;
-                        if !muted {
-                            out.notify.push(Notification { alert: a.clone(), channels, priority, repeat: true });
-                        }
+                AlertStep::Repeat => {
+                    let a = self.open.get_mut(&key).expect("open alert");
+                    a.last_notified = Some(now);
+                    a.message = message;
+                    a.browser = browser;
+                    if !muted {
+                        out.notify.push(Notification { alert: a.clone(), channels, priority, repeat: true });
                     }
+                    a.clone()
                 }
-                _ => {}
-            }
-            if changed {
-                out.changed.push(a.clone());
-            }
+            };
+            out.changed.push(a);
         }
         out
     }
@@ -410,6 +466,28 @@ mod tests {
             archived: false,
         };
         (c, r)
+    }
+
+    #[test]
+    fn alert_transition_table() {
+        use AlertState as S;
+        let holds = |due, repeat_due| Check::Holds { due, repeat_due };
+        let table = [
+            (None, Check::Clear, AlertStep::Nothing),
+            (None, holds(false, false), AlertStep::Open),
+            (None, holds(true, false), AlertStep::OpenAndFire),
+            (Some(S::Pending), Check::Clear, AlertStep::Resolve),
+            (Some(S::Pending), holds(false, true), AlertStep::Nothing),
+            (Some(S::Pending), holds(true, false), AlertStep::Fire),
+            (Some(S::Firing), Check::Clear, AlertStep::Resolve),
+            (Some(S::Firing), holds(true, false), AlertStep::Nothing),
+            (Some(S::Firing), holds(true, true), AlertStep::Repeat),
+            (Some(S::Resolved), holds(true, true), AlertStep::Nothing),
+            (Some(S::Resolved), Check::Clear, AlertStep::Resolve),
+        ];
+        for (open, check, want) in table {
+            assert_eq!(alert_step(open, check), want, "{open:?} + {check:?}");
+        }
     }
 
     #[test]
