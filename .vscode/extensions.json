@@ -1,0 +1,9 @@
+{
+  "recommendations": [
+    "rust-lang.rust-analyzer",
+    "tamasfe.even-better-toml",
+    "esbenp.prettier-vscode",
+    "bradlc.vscode-tailwindcss",
+    "oven.bun-vscode"
+  ]
+}

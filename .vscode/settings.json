@@ -1,0 +1,20 @@
+{
+  // rust-analyzer builds in target/rust-analyzer, so it doesn't hold the
+  // cargo lock while you (or an agent) run cargo test / build.
+  "rust-analyzer.cargo.targetDir": true,
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.cargo.features": "all",
+
+  // The Rust code isn't rustfmt-formatted: no format on save there.
+  "[rust]": { "editor.formatOnSave": false },
+  "[typescript][typescriptreact][javascript][json][jsonc][css]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.formatOnSave": true
+  },
+  "tailwindCSS.experimental.configFile": "web/src/index.css",
+
+  "files.eol": "\n",
+  "terminal.integrated.defaultProfile.windows": "Git Bash",
+  "search.exclude": { "target": true, "web/dist": true, "web/node_modules": true },
+  "files.watcherExclude": { "**/target/**": true, "**/web/node_modules/**": true }
+}

@@ -1,0 +1,38 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "test: all (Rust + web)",
+      "type": "shell",
+      "command": "cargo test --workspace && cd web && bun test",
+      "group": { "kind": "test", "isDefault": true },
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "clippy",
+      "type": "shell",
+      "command": "cargo clippy --workspace --tests",
+      "group": "build",
+      "problemMatcher": ["$rustc"]
+    },
+    {
+      "label": "web: typecheck + format check",
+      "type": "shell",
+      "command": "cd web && bun run typecheck && bun run fmt:check",
+      "problemMatcher": ["$tsc"]
+    },
+    {
+      "label": "web: dev against the mock server (:5199)",
+      "type": "shell",
+      "command": "cd web && bun run dev:mock -- --port 5199 --strictPort",
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "deploy: rebuild and restart the real server (:7700)",
+      "type": "shell",
+      "command": "scripts/windows-service.sh update",
+      "problemMatcher": []
+    }
+  ]
+}
