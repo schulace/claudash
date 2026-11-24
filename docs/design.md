@@ -398,7 +398,12 @@ reports its own title.
 Goals: the session's comes from `relay describe --goal`. Until the session
 has run it (also sessions started before the hooks were installed, which
 never got the SessionStart request), every UserPromptSubmit adds a one-line
-reminder as `additionalContext`. A subagent's goal is the first line of the
+reminder as `additionalContext`. After that, every UserPromptSubmit shows the
+agent its current goal (kept in the hook's session state) with "if this
+changes what you're working towards, update it". SessionStart does the same
+on resume and after a compaction. A new message is when the task tends to
+change, and seeing the stale sentence makes the mismatch plain. It costs
+about 40 tokens per prompt. A subagent's goal is the first line of the
 task it was given (its transcript's first record), and its title its
 description, with no effort from the agent. Jobs take `relay run --title …
 --goal …`. SessionStart prints `additionalContext` asking it to run

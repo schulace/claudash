@@ -499,13 +499,13 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
             }
             let Some(meta) = describe_meta(title, goal) else { bail!("nothing to describe: give --title and/or --goal") };
             let titled = meta.title.is_some();
-            let goal_set = meta.attrs.contains_key(claudash_proto::api::attrs::GOAL);
+            let goal = meta.attrs.get(claudash_proto::api::attrs::GOAL).and_then(|g| g.as_str()).map(str::to_owned);
             let m = ident::message(run.clone(), None, Level::Info, Body::Run(meta));
             send::deliver(&ctx, &[m]).await?;
             // A Claude Code session (not one of its subagents): no more
             // first-prompt titles or goal reminders.
             if run.source.as_str() == hook::SOURCE && !run.run.as_str().contains('/') {
-                hook::mark_described(&ctx.state_dir, run.run.as_str(), titled, goal_set)?;
+                hook::mark_described(&ctx.state_dir, run.run.as_str(), titled, goal.as_deref())?;
             }
             eprintln!("claudash relay: described {run}");
             Ok(0)

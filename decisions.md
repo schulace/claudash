@@ -229,3 +229,12 @@ After the first build (2026-11-23):
   per-alert ack either, because "needs you" isn't only alerts. It's stored on
   the server, so other devices see it too. A dismissal ends when the status
   changes, so a new wait is never missed.
+- **2026-11-23: Every prompt shows the agent its current goal.** Agents set
+  a goal once and never updated it. They were asked only at session start
+  and until the first goal. Now each user message comes with the current goal
+  and a one-line "update it if this changes what you're working towards", as
+  does SessionStart after a compaction. Other options considered: reminding
+  only when the goal looks stale (N prompts or an hour old), which times
+  pivots badly; and generating the goal with a cheap model from the user's
+  prompts, which needs no cooperation but makes a second model call per
+  prompt. That one is still open if goals stay stale.
