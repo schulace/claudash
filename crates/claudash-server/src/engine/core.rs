@@ -27,6 +27,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use tokio::sync::{mpsc, oneshot};
 
+/// An awaited child in this status keeps its agent `waiting`: it goes on
+/// by itself (running, queued behind a lock, or waiting on its own job).
+fn busy(status: RunStatus) -> bool {
+    match status {
+        RunStatus::Running | RunStatus::Queued | RunStatus::Waiting => true,
+        RunStatus::Idle | RunStatus::NeedsInput | RunStatus::Error | RunStatus::Done | RunStatus::Silent | RunStatus::Lost => false,
+    }
+}
+
 /// Most messages folded into one transaction.
 const MAX_BATCH: usize = 64;
 /// Final runs are still checked by alert rules this long after they ended.
@@ -975,8 +984,10 @@ impl Core {
         self.audit_expired_leases(tx);
         self.rederive_projects(tx);
         self.settle_archived(tx, now);
-        self.settle_waiting(tx, now);
+        // Locks first: a lock change can end a child (lost), which its
+        // agent's `waiting` must see in the same pass.
         self.settle_locks(tx, now);
+        self.settle_waiting(tx, now);
         self.evaluate_alerts(tx, now);
 
         let alerts = std::mem::take(&mut tx.alerts);
@@ -1202,9 +1213,12 @@ impl Core {
 
     /// A new run in an archived project unarchives it; then every dirty
     /// run's effective `archived` (own flag, or its project's).
-    /// An idle agent with an awaited child (`attrs.awaited`) still running is
+    /// An idle agent with an awaited child (`attrs.awaited`) still busy is
     /// `waiting`: work out `waiting_on` for every run that changed, and for
     /// the owners of runs that changed, and re-settle those whose answer moved.
+    /// Busy is running, queued behind a lock, or itself waiting on its own
+    /// job: the child will go on by itself. A child that is silent, lost,
+    /// idle or needs input needs a person, so its agent doesn't wait on it.
     fn settle_waiting(&mut self, tx: &mut Tx, now: Timestamp) {
         let mut owners = BTreeSet::new();
         for id in &tx.dirty_runs {
@@ -1219,7 +1233,7 @@ impl Core {
             let want = self
                 .runs
                 .values()
-                .find(|c| c.owner_id == Some(o) && c.doc.status == RunStatus::Running && !c.doc.archived && awaited(c))
+                .find(|c| c.owner_id == Some(o) && busy(c.doc.status) && !c.doc.archived && awaited(c))
                 .map(|c| c.run.clone());
             if want != owner.doc.waiting_on {
                 self.run_mut(tx, o).doc.waiting_on = want;

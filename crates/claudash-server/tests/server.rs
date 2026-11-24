@@ -1021,6 +1021,45 @@ async fn an_agent_waiting_on_its_job_is_waiting_not_needing_you() {
     s.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_keeps_waiting_while_its_job_is_queued_for_the_gpu() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-24T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let status = |name: &'static str| {
+        let c = &c;
+        async move { c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == name).unwrap().status }
+    };
+    let acquire = |holder: &str| {
+        json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": holder, "ttl": "5m", "wait": "0s"}})
+    };
+    let Reply::Lease(other) = c.rpc(acquire("train/other")).await else { panic!() };
+    // The agent starts a job it needs, then ends its turn.
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s", "level": "info", "attrs": {"claude_turn_ended": true}}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "claude-code/s", "level": "info", "state": "idle"}))).await;
+    c.ingest(&line(json!({"kind": "run", "run": "train/needed", "owner": "claude-code/s", "level": "info", "attrs": {"awaited": true}})))
+        .await;
+    c.ingest(&line(json!({"kind": "heartbeat", "run": "train/needed", "level": "trace", "expect": "30s", "alive": true}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "train/needed", "level": "info", "state": "running"}))).await;
+    assert_eq!(status("claude-code/s").await, RunStatus::Waiting);
+    // The job queues for the GPU: the agent still waits on it (it used to look idle and need you).
+    let Reply::Lease(mine) = c.rpc(acquire("train/needed")).await else { panic!() };
+    assert_eq!(status("train/needed").await, RunStatus::Queued);
+    assert_eq!(status("claude-code/s").await, RunStatus::Waiting);
+    // It gets the GPU, runs, and finishes: then the agent needs you again.
+    c.rpc(json!({"command": {"cmd": "release", "lease": other.id}})).await;
+    assert_eq!(status("train/needed").await, RunStatus::Running);
+    assert_eq!(status("claude-code/s").await, RunStatus::Waiting);
+    c.rpc(json!({"command": {"cmd": "release", "lease": mine.id}})).await;
+    c.ingest(&line(json!({"kind": "state", "run": "train/needed", "level": "info", "state": "done"}))).await;
+    assert_eq!(status("claude-code/s").await, RunStatus::Idle);
+    s.stop().await;
+}
+
 #[tokio::test]
 async fn a_job_with_a_busy_step_is_not_silent() {
     let dir = tempfile::tempdir().unwrap();

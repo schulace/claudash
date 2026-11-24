@@ -256,3 +256,12 @@ After the first build (2026-11-23):
   lock's queue is now its own derived status, which replaces `running`,
   `silent` and `idle`. Each run's summary carries the lock it waits for or
   holds, and the overview shows it.
+- **2026-11-24: No debug info in dev and test builds.** `target/` had grown
+  to 30 GB and filled C:. Measured from clean (`scripts/measure-target.sh`):
+  full debug info 5.3 GB, 82 s, 9 s rebuild; without it 2.0 GB, 41 s, 4 s.
+  Turning incremental off as well gave 1.4 GB but an 8 s rebuild, so
+  incremental stays.
+- **2026-11-24: An agent waits on a job that's queued or waiting too.** Its
+  awaited job counted only while `running`, so a job queued behind the GPU
+  left the agent idle and needing the user. Locks are now settled before
+  `waiting` in each pass, so a job a lock change ends is seen at once.
