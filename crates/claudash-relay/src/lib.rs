@@ -285,10 +285,20 @@ pub enum RelayCmd {
     },
 }
 
-fn run_ref_for(id: &RunIdOpts, cmd: &[String]) -> RunRef {
+/// The run a `relay run` / `relay lock` reports as. A step given the same
+/// name as the job it runs inside would report as that job, and end it when
+/// the step ends: it becomes the job's child `<job>/step` instead, with a
+/// warning.
+fn run_ref_for(id: &RunIdOpts, cmd: &[String], env: &dyn Env) -> RunRef {
     let source = id.source.clone().unwrap_or_else(|| wrap::default_source(cmd));
     let name = id.run.clone().unwrap_or_else(wrap::default_run_name);
-    ident::run_ref(&source, &name)
+    let run = ident::run_ref(&source, &name);
+    if env.var("CLAUDASH_RUN").as_deref() != Some(run.to_string().as_str()) {
+        return run;
+    }
+    let step = ident::run_ref(&source, &format!("{name}/step"));
+    eprintln!("claudash relay: {run} is the job this command runs inside; reporting it as {step} instead");
+    step
 }
 
 fn exec_opts(id: &RunIdOpts, cmd: Vec<String>, relay_id: String, stop: Option<tokio::sync::watch::Receiver<Option<String>>>) -> wrap::ExecOpts {
@@ -298,7 +308,7 @@ fn exec_opts(id: &RunIdOpts, cmd: Vec<String>, relay_id: String, stop: Option<to
 
 async fn cmd_run(ctx: &Ctx, env: &dyn Env, id: RunIdOpts, cmd: Vec<String>) -> anyhow::Result<i32> {
     let owner = config::resolve_owner(id.owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
-    let run = run_ref_for(&id, &cmd);
+    let run = run_ref_for(&id, &cmd, env);
     let session = Session::start(ctx, run, owner)?;
     wrap::announce(&session, &cmd, id.title.as_deref(), id.expect, id.job_attrs(env, &ctx.state_dir, &cmd, Attrs::new())).await;
     let relay_id = session.pipeline.relay_id().to_owned();
@@ -343,7 +353,7 @@ fn event(name: &str, msg: String, attrs: Attrs) -> Body {
 
 async fn cmd_lock(ctx: &Ctx, env: &dyn Env, l: LeaseOpts, fail_open: bool, id: RunIdOpts, cmd: Vec<String>) -> anyhow::Result<i32> {
     let owner = config::resolve_owner(id.owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
-    let run = run_ref_for(&id, &cmd);
+    let run = run_ref_for(&id, &cmd, env);
     let client = ctx.client()?;
     let session = Session::start(ctx, run.clone(), owner)?;
     let mut extra = Attrs::new();

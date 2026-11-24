@@ -210,6 +210,25 @@ async fn a_nested_relay_run_owns_its_output() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_step_named_like_its_job_reports_as_its_child() {
+    // A script named its GPU step after the minute, as the job was: the
+    // step's exit used to end the job on the dashboard.
+    let fake = Fake::start().await;
+    let d = tempfile::tempdir().unwrap();
+    let mut rest = vec!["run", "--source", "demo", "--run", "job-1123-2022", "--expect", "1s", "--flush-timeout", "20s", "--"];
+    let cmd = child("child_inner_loss");
+    rest.extend(cmd.iter().map(String::as_str));
+    let env = TestEnv::new(&[("CLAUDASH_RUN", "demo/job-1123-2022"), ("CLAUDASH_OWNER", "demo/job-1123-2022")]);
+    let code = claudash_relay::execute(args(d.path(), &fake.url, &rest), &env).await.unwrap();
+    assert_eq!(code, 0);
+    let all = fake.accepted();
+    assert!(for_run(&all, "demo/job-1123-2022").is_empty(), "nothing reported as the job itself: {:#?}", summarize(&all));
+    let step = for_run(&all, "demo/job-1123-2022/step");
+    assert!(step.iter().any(|m| field(m, "inner_loss").is_some()), "{:#?}", summarize(&all));
+    assert!(step.iter().all(|m| m.owner.as_ref().map(ToString::to_string).as_deref() == Some("demo/job-1123-2022")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_job_the_agent_started_in_the_background_is_awaited() {
     let fake = Fake::start().await;
     let d = tempfile::tempdir().unwrap();

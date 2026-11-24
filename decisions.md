@@ -238,3 +238,15 @@ After the first build (2026-11-23):
   pivots badly; and generating the goal with a cheap model from the user's
   prompts, which needs no cooperation but makes a second model call per
   prompt. That one is still open if goals stay stale.
+- **2026-11-24: Nested output is marked per line, not bracketed.** A job
+  ran `relay lock … 2>&1 | tr -d '\r' | grep …` and printed its own
+  `video=` lines in between. The lock step's `begin` marker reached the
+  outer relay late (`tr` buffers), and `grep` dropped its `end`. From then
+  on the outer relay treated everything as the step's output and recorded
+  nothing more for the job. Now the inner relay marks each line, and the
+  outer relay's state lasts only to the end of that line. A filtered mark
+  costs at most one line recorded twice, never the rest of the stream. An
+  older relay's `begin` marks only its own line, and its `end` is ignored.
+  Also, a step whose run name equals its job's (`CLAUDASH_RUN`) now reports
+  as `<job>/step`: the same script had named its GPU step after the minute,
+  as the job was, so the step's exit marked the job done.

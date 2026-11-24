@@ -161,14 +161,20 @@ pub async fn announce(session: &Session, cmd: &[String], title: Option<&str>, ex
 }
 
 /// The environment variable through which a `relay run` tells the commands
-/// under it its capture token. A `relay run` started under another one
-/// brackets its own command's output with markers carrying that token, so
-/// the outer relay passes those lines through without parsing them again:
-/// they belong to the inner (child) run.
+/// under it its capture token. A `relay run` started under another one marks
+/// each line of its command's output with that token, so the outer relay
+/// passes those lines through without parsing them again: they belong to the
+/// inner (child) run.
+///
+/// Each line carries its own mark (not a begin and an end around the whole
+/// output), so it holds up when the output is filtered (`| grep` keeps or
+/// drops a line with its mark) or mixed with other writers' lines.
 pub const CAPTURE_ENV: &str = "CLAUDASH_CAPTURE";
 
-/// A marker around a nested relay's output: an OSC escape sequence, which
-/// terminals ignore. The outer relay removes it before passing output on.
+/// A nesting mark: an OSC escape sequence, which terminals ignore. The outer
+/// relay removes it before passing output on. `line` marks the line it
+/// starts; `begin` / `end` are what older relays wrote around all of their
+/// output (a `begin` now marks only its own line, an `end` nothing).
 fn marker(token: &str, edge: &str) -> Vec<u8> {
     format!("\x1b]7700;claudash:{token}:{edge}\x07").into_bytes()
 }
@@ -177,19 +183,26 @@ fn marker(token: &str, edge: &str) -> Vec<u8> {
 /// captured them.
 type Piece = (Vec<u8>, bool);
 
-/// Finds this relay's nesting markers in a byte stream: removes them, and
-/// tells which bytes lie between a begin and an end (a nested relay's).
-/// A marker split across reads is held back until it's complete.
+/// Finds this relay's nesting marks in a byte stream: removes them, and
+/// tells which lines a nested relay marked as its own. The state lasts only
+/// to the end of the line, so a lost or filtered mark can't leave the rest
+/// of the stream unparsed. A mark split across reads is held back until
+/// it's complete.
 pub struct NestFilter {
-    begin: Vec<u8>,
-    end: Vec<u8>,
-    depth: u32,
+    /// Each mark, and whether it marks its line as nested.
+    marks: [(Vec<u8>, bool); 3],
+    /// The current line carries a mark.
+    nested_line: bool,
     carry: Vec<u8>,
 }
 
 impl NestFilter {
     pub fn new(token: &str) -> Self {
-        Self { begin: marker(token, "begin"), end: marker(token, "end"), depth: 0, carry: Vec::new() }
+        Self {
+            marks: [(marker(token, "line"), true), (marker(token, "begin"), true), (marker(token, "end"), false)],
+            nested_line: false,
+            carry: Vec::new(),
+        }
     }
 
     fn push_piece(out: &mut Vec<Piece>, bytes: &[u8], nested: bool) {
@@ -198,46 +211,81 @@ impl NestFilter {
         }
     }
 
-    /// The pieces of `chunk`, markers removed, in order.
+    /// The pieces of `chunk`, marks removed, in order.
     pub fn split(&mut self, chunk: &[u8]) -> Vec<Piece> {
         let mut data = std::mem::take(&mut self.carry);
         data.extend_from_slice(chunk);
         let mut out = Vec::new();
         let (mut start, mut i) = (0, 0);
-        while let Some(off) = data[i..].iter().position(|&b| b == 0x1b) {
+        while let Some(off) = data[i..].iter().position(|&b| b == 0x1b || b == b'\n') {
             let p = i + off;
+            if data[p] == b'\n' {
+                // The line ends here, and its mark with it.
+                Self::push_piece(&mut out, &data[start..=p], self.nested_line);
+                self.nested_line = false;
+                i = p + 1;
+                start = i;
+                continue;
+            }
             let rest = &data[p..];
-            let edge = [(&self.begin, true), (&self.end, false)].into_iter().find(|(m, _)| rest.starts_with(m));
-            if let Some((m, begins)) = edge {
-                Self::push_piece(&mut out, &data[start..p], self.depth > 0);
-                self.depth = if begins { self.depth + 1 } else { self.depth.saturating_sub(1) };
+            if let Some((m, marks_line)) = self.marks.iter().find(|(m, _)| rest.starts_with(m)) {
+                Self::push_piece(&mut out, &data[start..p], self.nested_line);
+                self.nested_line |= *marks_line;
                 i = p + m.len();
                 start = i;
                 continue;
             }
-            if self.begin.starts_with(rest) || self.end.starts_with(rest) {
-                // Maybe a marker cut off by the read: wait for the rest.
-                Self::push_piece(&mut out, &data[start..p], self.depth > 0);
+            if self.marks.iter().any(|(m, _)| m.starts_with(rest)) {
+                // Maybe a mark cut off by the read: wait for the rest.
+                Self::push_piece(&mut out, &data[start..p], self.nested_line);
                 self.carry = rest.to_vec();
                 return out;
             }
             i = p + 1;
         }
-        Self::push_piece(&mut out, &data[start..], self.depth > 0);
+        Self::push_piece(&mut out, &data[start..], self.nested_line);
         out
     }
 
     /// At the end of the stream: whatever was held back.
     pub fn finish(&mut self) -> Vec<Piece> {
         let mut out = Vec::new();
-        Self::push_piece(&mut out, &std::mem::take(&mut self.carry), self.depth > 0);
+        Self::push_piece(&mut out, &std::mem::take(&mut self.carry), self.nested_line);
         out
+    }
+}
+
+/// Under another `relay run`: puts the outer relay's mark at the start of
+/// every line we pass through, so it knows these lines are ours.
+pub struct LineMarker {
+    mark: Option<Vec<u8>>,
+    at_line_start: bool,
+}
+
+impl LineMarker {
+    /// Marks lines with `outer`'s token; with `None`, passes bytes unchanged.
+    pub fn new(outer: Option<&str>) -> Self {
+        Self { mark: outer.map(|t| marker(t, "line")), at_line_start: true }
+    }
+
+    /// `bytes` with a mark before each line that starts in them.
+    pub fn mark<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        let Some(mark) = &self.mark else { return bytes.into() };
+        let mut out = Vec::with_capacity(bytes.len() + mark.len());
+        for line in bytes.split_inclusive(|&b| b == b'\n') {
+            if self.at_line_start {
+                out.extend_from_slice(mark);
+            }
+            out.extend_from_slice(line);
+            self.at_line_start = line.ends_with(b"\n");
+        }
+        out.into()
     }
 }
 
 /// Copies a child's stream to our terminal unchanged (except for nesting
 /// markers) and parses it, apart from what a nested relay already parsed.
-async fn pump<R, W>(mut r: R, mut w: W, mut input: Input, mut nest: NestFilter, session: &Session) -> Input
+async fn pump<R, W>(mut r: R, mut w: W, mut input: Input, mut nest: NestFilter, mut lines: LineMarker, session: &Session) -> Input
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -257,7 +305,7 @@ where
                 let pieces = if n == 0 { nest.finish() } else { nest.split(&buf[..n]) };
                 // Pass through first, so the terminal never waits on parsing.
                 for (bytes, _) in &pieces {
-                    let _ = w.write_all(bytes).await;
+                    let _ = w.write_all(&lines.mark(bytes)).await;
                 }
                 let _ = w.flush().await;
                 for (bytes, nested) in &pieces {
@@ -275,18 +323,6 @@ where
         }
         session.pipeline.push_all(out.drain(..));
     }
-}
-
-/// Under another `relay run`: mark where our command's output starts or
-/// ends, on both streams, with the outer relay's token.
-async fn mark_nested(token: &str, edge: &str) {
-    let m = marker(token, edge);
-    let mut out = tokio::io::stdout();
-    let _ = out.write_all(&m).await;
-    let _ = out.flush().await;
-    let mut err = tokio::io::stderr();
-    let _ = err.write_all(&m).await;
-    let _ = err.flush().await;
 }
 
 fn exit_code(status: &ExitStatus) -> (i32, Option<String>) {
@@ -343,18 +379,17 @@ pub async fn exec(session: &Session, opts: ExecOpts) -> anyhow::Result<i32> {
             return Ok(127);
         }
     };
-    if let Some(t) = &outer {
-        mark_nested(t, "begin").await;
-    }
-    let code = supervise(session, opts, child, &token).await;
-    if let Some(t) = &outer {
-        mark_nested(t, "end").await;
-    }
-    code
+    supervise(session, opts, child, &token, outer.as_deref()).await
 }
 
 /// Pumps, samples and stops a started command; reports how it ended.
-async fn supervise(session: &Session, opts: ExecOpts, mut child: tokio::process::Child, token: &str) -> anyhow::Result<i32> {
+async fn supervise(
+    session: &Session,
+    opts: ExecOpts,
+    mut child: tokio::process::Child,
+    token: &str,
+    outer: Option<&str>,
+) -> anyhow::Result<i32> {
     let run: &RunRef = &session.run;
     let pid = child.id();
     if let Some(p) = pid {
@@ -374,9 +409,10 @@ async fn supervise(session: &Session, opts: ExecOpts, mut child: tokio::process:
     };
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let out_pump = pump(stdout, tokio::io::stdout(), Input::new(spec(StreamKind::Stdout, "stdout")), NestFilter::new(token), session);
-    let err_pump =
-        pump(stderr, tokio::io::stderr(), Input::new(spec(StreamKind::Stderr, "stderr")).keep_tail(STDERR_TAIL), NestFilter::new(token), session);
+    let out_input = Input::new(spec(StreamKind::Stdout, "stdout"));
+    let err_input = Input::new(spec(StreamKind::Stderr, "stderr")).keep_tail(STDERR_TAIL);
+    let out_pump = pump(stdout, tokio::io::stdout(), out_input, NestFilter::new(token), LineMarker::new(outer), session);
+    let err_pump = pump(stderr, tokio::io::stderr(), err_input, NestFilter::new(token), LineMarker::new(outer), session);
     let pumps = async { tokio::join!(out_pump, err_pump) };
     tokio::pin!(pumps);
 
@@ -490,12 +526,14 @@ mod tests {
     #[test]
     fn nest_filter_separates_nested_output() {
         let mut f = NestFilter::new("t0k");
-        let (b, e) = (String::from_utf8(marker("t0k", "begin")).unwrap(), String::from_utf8(marker("t0k", "end")).unwrap());
-        let input = format!("own=1\n{b}inner=2\n{e}own=3\n");
-        assert_eq!(
-            pieces(f.split(input.as_bytes())),
-            vec![("own=1\n".into(), false), ("inner=2\n".into(), true), ("own=3\n".into(), false)]
-        );
+        let l = String::from_utf8(marker("t0k", "line")).unwrap();
+        let input = format!("own=1\n{l}inner=2\nown=3\n{l}inner=4\n");
+        assert_eq!(pieces(f.split(input.as_bytes())), vec![
+            ("own=1\n".into(), false),
+            ("inner=2\n".into(), true),
+            ("own=3\n".into(), false),
+            ("inner=4\n".into(), true)
+        ]);
         // colour codes and other escapes pass through as ours
         assert_eq!(pieces(f.split(b"\x1b[31mred\x1b[0m\n")), vec![("\x1b[31mred\x1b[0m\n".into(), false)]);
         // another relay's token isn't ours: plain output
@@ -504,23 +542,55 @@ mod tests {
     }
 
     #[test]
-    fn nest_filter_handles_split_markers_and_depth() {
+    fn nest_filter_handles_split_marks_and_long_lines() {
         let mut f = NestFilter::new("t0k");
-        let b = marker("t0k", "begin");
-        let e = marker("t0k", "end");
-        // a begin cut in two by the read
-        let (b1, b2) = b.split_at(5);
-        assert_eq!(pieces(f.split(&[b"x".as_slice(), b1].concat())), vec![("x".into(), false)]);
-        assert_eq!(pieces(f.split(&[b2, b"in".as_slice()].concat())), vec![("in".into(), true)]);
-        // nested twice (a relay under a relay under us) needs two ends
-        assert_eq!(pieces(f.split(&[b.as_slice(), b"deep", &e, b"still", &e, b"out"].concat())), vec![
-            ("deep".into(), true),
-            ("still".into(), true),
-            ("out".into(), false)
-        ]);
+        let l = marker("t0k", "line");
+        // a mark cut in two by the read
+        let (l1, l2) = l.split_at(5);
+        assert_eq!(pieces(f.split(&[b"x\n".as_slice(), l1].concat())), vec![("x\n".into(), false)]);
+        assert_eq!(pieces(f.split(&[l2, b"in".as_slice()].concat())), vec![("in".into(), true)]);
+        // the line goes on in the next read, still nested, until its newline
+        assert_eq!(pieces(f.split(b"ner\rmore\nown")), vec![("ner\rmore\n".into(), true), ("own".into(), false)]);
         // a lone ESC at the end of a read is held, then released at the end of the stream
-        assert_eq!(pieces(f.split(b"y\x1b")), vec![("y".into(), false)]);
+        assert_eq!(pieces(f.split(b"\ny\x1b")), vec![("\n".into(), false), ("y".into(), false)]);
         assert_eq!(pieces(f.finish()), vec![("\x1b".into(), false)]);
+    }
+
+    #[test]
+    fn a_lost_or_filtered_mark_costs_one_line_at_most() {
+        // What broke a job: an older relay's `begin` reached us late (a
+        // buffering `tr`) and its `end` never did (`grep` dropped it). Only
+        // the line a `begin` starts is nested now; the job's own lines after
+        // it still parse.
+        let mut f = NestFilter::new("t0k");
+        let b = String::from_utf8(marker("t0k", "begin")).unwrap();
+        let input = format!("{b}warm-up 27 s\nvideo=121 video_total=153\nvideo=122 video_total=153\n");
+        assert_eq!(pieces(f.split(input.as_bytes())), vec![
+            ("warm-up 27 s\n".into(), true),
+            ("video=121 video_total=153\n".into(), false),
+            ("video=122 video_total=153\n".into(), false)
+        ]);
+        // an `end` alone changes nothing
+        let e = String::from_utf8(marker("t0k", "end")).unwrap();
+        assert_eq!(pieces(f.split(format!("{e}own\n").as_bytes())), vec![("own\n".into(), false)]);
+    }
+
+    #[test]
+    fn line_marker_marks_every_line_once() {
+        let l = String::from_utf8(marker("out", "line")).unwrap();
+        let mut m = LineMarker::new(Some("out"));
+        let text = |c: std::borrow::Cow<[u8]>| String::from_utf8(c.into_owned()).unwrap();
+        assert_eq!(text(m.mark(b"a\nb")), format!("{l}a\n{l}b"));
+        // `b` goes on in the next write: no second mark until a new line starts
+        assert_eq!(text(m.mark(b"c\n")), "c\n");
+        assert_eq!(text(m.mark(b"")), "");
+        assert_eq!(text(m.mark(b"d\n")), format!("{l}d\n"));
+        // not under another relay: unchanged
+        assert_eq!(text(LineMarker::new(None).mark(b"a\nb")), "a\nb");
+        // what we mark, the outer relay reads back as nested, mark removed
+        let mut f = NestFilter::new("out");
+        let marked = LineMarker::new(Some("out")).mark(b"x=1\ny=2\n").into_owned();
+        assert_eq!(pieces(f.split(&marked)), vec![("x=1\n".into(), true), ("y=2\n".into(), true)]);
     }
 
     #[test]
