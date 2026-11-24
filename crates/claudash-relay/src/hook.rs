@@ -57,6 +57,74 @@ pub const EVENTS: &[&str] = &[
     "SessionEnd",
 ];
 
+/// A Claude Code hook event (the ones in [`EVENTS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookEvent {
+    SessionStart,
+    UserPromptSubmit,
+    PreToolUse,
+    PostToolUse,
+    PostToolUseFailure,
+    PermissionRequest,
+    Notification,
+    Stop,
+    StopFailure,
+    SubagentStart,
+    SubagentStop,
+    TaskCreated,
+    TaskCompleted,
+    Elicitation,
+    ElicitationResult,
+    SessionEnd,
+}
+
+impl HookEvent {
+    pub const ALL: [HookEvent; 16] = [
+        HookEvent::SessionStart,
+        HookEvent::UserPromptSubmit,
+        HookEvent::PreToolUse,
+        HookEvent::PostToolUse,
+        HookEvent::PostToolUseFailure,
+        HookEvent::PermissionRequest,
+        HookEvent::Notification,
+        HookEvent::Stop,
+        HookEvent::StopFailure,
+        HookEvent::SubagentStart,
+        HookEvent::SubagentStop,
+        HookEvent::TaskCreated,
+        HookEvent::TaskCompleted,
+        HookEvent::Elicitation,
+        HookEvent::ElicitationResult,
+        HookEvent::SessionEnd,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HookEvent::SessionStart => "SessionStart",
+            HookEvent::UserPromptSubmit => "UserPromptSubmit",
+            HookEvent::PreToolUse => "PreToolUse",
+            HookEvent::PostToolUse => "PostToolUse",
+            HookEvent::PostToolUseFailure => "PostToolUseFailure",
+            HookEvent::PermissionRequest => "PermissionRequest",
+            HookEvent::Notification => "Notification",
+            HookEvent::Stop => "Stop",
+            HookEvent::StopFailure => "StopFailure",
+            HookEvent::SubagentStart => "SubagentStart",
+            HookEvent::SubagentStop => "SubagentStop",
+            HookEvent::TaskCreated => "TaskCreated",
+            HookEvent::TaskCompleted => "TaskCompleted",
+            HookEvent::Elicitation => "Elicitation",
+            HookEvent::ElicitationResult => "ElicitationResult",
+            HookEvent::SessionEnd => "SessionEnd",
+        }
+    }
+
+    /// `None` for an event this relay doesn't know (it's ignored).
+    pub fn parse(name: &str) -> Option<HookEvent> {
+        HookEvent::ALL.into_iter().find(|e| e.name() == name)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub subject: String,
@@ -176,6 +244,30 @@ impl SessionState {
         let extra = self.background.len().saturating_sub(MAX_BACKGROUND);
         self.background.drain(..extra);
     }
+
+    /// Where the session's goal stands (stored as `goal_set` and `goal`).
+    pub fn goal_state(&self) -> Goal<'_> {
+        match (self.goal_set, self.goal.as_deref()) {
+            (false, _) => Goal::Unset,
+            (true, text) => Goal::Set(text),
+        }
+    }
+
+    /// `relay describe --goal` ran: Unset or Set → Set(goal).
+    fn set_goal(&mut self, goal: &str) {
+        self.goal_set = true;
+        self.goal = Some(goal.to_owned());
+    }
+}
+
+/// A session's goal on the dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Goal<'a> {
+    /// `relay describe --goal` hasn't run: prompts ask for one.
+    Unset,
+    /// It has; the text is `None` for states stored before it was kept.
+    /// Prompts show it back so the agent notices when the task moved on.
+    Set(Option<&'a str>),
 }
 
 /// The command of a Bash/PowerShell call made with `run_in_background`.
@@ -307,9 +399,11 @@ pub fn agent_updates(
 ) -> Vec<Message> {
     let Some(session_id) = s(p, "session_id") else { return vec![] };
     let run_of = |a: &str| ident::run_ref(SOURCE, &format!("{session_id}/{a}"));
+    let ev = HookEvent::parse(event);
+    let stopping = ev == Some(HookEvent::SubagentStop);
     let mut out = Vec::new();
     if let Some(a) = s(p, "agent_id").filter(|a| is_agent_id(a)) {
-        if event != "SubagentStop"
+        if !stopping
             && st.open_agents.insert(a.to_owned())
             && let Some(m) = read(a)
         {
@@ -327,11 +421,11 @@ pub fn agent_updates(
             let meta = RunMeta { title, attrs, expect: Some(AGENT_EXPECT.into()), silent_after: None };
             out.push(ident::message(run_of(a), Some(agent_owner_of(st, session_id, a)), Level::Info, Body::Run(meta)));
         }
-        if event == "SubagentStop" {
+        if stopping {
             st.open_agents.remove(a);
         }
     }
-    if matches!(event, "SubagentStop" | "Stop" | "SessionEnd") {
+    if matches!(ev, Some(HookEvent::SubagentStop | HookEvent::Stop | HookEvent::SessionEnd)) {
         let open: Vec<String> = st.open_agents.iter().cloned().collect();
         for a in open {
             if read(&a).is_some_and(|m| m.finished) {
@@ -384,14 +478,13 @@ fn goal_check(exe: &str, goal: Option<&str>) -> String {
 /// otherwise shows the current one so the agent updates it when the task
 /// moves on.
 pub fn goal_reminder_output(exe: &str, st: &SessionState) -> String {
-    let text = if st.goal_set {
-        goal_check(exe, st.goal.as_deref())
-    } else {
-        format!(
+    let text = match st.goal_state() {
+        Goal::Set(goal) => goal_check(exe, goal),
+        Goal::Unset => format!(
             "This session has no goal on the claudash dashboard yet. Set one now (one sentence, what you're working towards):\n\
              \"{exe}\" relay describe --goal \"<one sentence>\"\n\
              Give long jobs one too: \"{exe}\" relay run --title \"<short title>\" --goal \"<one sentence>\" -- <command>."
-        )
+        ),
     };
     serde_json::json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}).to_string()
 }
@@ -401,9 +494,9 @@ pub fn goal_reminder_output(exe: &str, st: &SessionState) -> String {
 /// compaction the agent has lost track of what it said.
 pub fn session_start_output(exe: &str, st: &SessionState) -> String {
     let mut text = describe_prompt(exe);
-    if st.goal_set {
+    if let Goal::Set(goal) = st.goal_state() {
         text.push('\n');
-        text.push_str(&goal_check(exe, st.goal.as_deref()));
+        text.push_str(&goal_check(exe, goal));
     }
     serde_json::json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}).to_string()
 }
@@ -579,6 +672,88 @@ pub fn env_export(name: &str, value: &str) -> String {
     if simple { format!("export {name}={value}") } else { format!("export {name}='{}'", value.replace('\'', "'\\''")) }
 }
 
+/// A Notification's `notification_type`. Older versions have none: guessed
+/// from the text.
+fn notification_kind(p: &Value) -> String {
+    s(p, "notification_type").map(str::to_owned).unwrap_or_else(|| {
+        let m = s(p, "message").unwrap_or("").to_ascii_lowercase();
+        if m.contains("permission") {
+            "permission_prompt".into()
+        } else if m.contains("waiting for your input") {
+            "idle_prompt".into()
+        } else {
+            "other".into()
+        }
+    })
+}
+
+/// Which run a hook's reported state is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StateTo {
+    /// The (sub)agent the hook ran in: the subagent if there is one, else the session.
+    Here,
+    /// The session itself.
+    Session,
+    /// The subagent only (nothing is reported without one).
+    Agent,
+}
+
+/// The state a hook reports, and for which run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StateReport {
+    pub to: StateTo,
+    pub level: Level,
+    pub state: ReportedState,
+    pub reason: Option<String>,
+}
+
+/// The hook → reported state table. Every hook event is listed; `None`
+/// leaves the run's state as it was. The state is always the last message
+/// a hook sends, after its metadata, events and records.
+pub fn state_report(ev: HookEvent, p: &Value) -> Option<StateReport> {
+    use ReportedState as R;
+    let report = |to, level, state, reason| Some(StateReport { to, level, state, reason });
+    match ev {
+        // Waiting for you, not working: a fresh session hasn't been given
+        // anything; a resumed one picks up where it was; `compact` is mid-session.
+        HookEvent::SessionStart => session_start_reason(s(p, "source").unwrap_or("startup"))
+            .and_then(|reason| report(StateTo::Session, Level::Info, R::Idle, Some(reason.to_owned()))),
+        HookEvent::UserPromptSubmit
+        | HookEvent::ElicitationResult
+        | HookEvent::PreToolUse
+        | HookEvent::PostToolUse
+        | HookEvent::PostToolUseFailure => report(StateTo::Here, Level::Info, R::Running, None),
+        HookEvent::PermissionRequest => {
+            let tool = s(p, "tool_name").unwrap_or("?");
+            let summary = p.get("tool_input").map(|i| input_summary(tool, i)).unwrap_or_default();
+            report(StateTo::Here, Level::Warn, R::NeedsInput, Some(format!("Permission: {tool}({summary})")))
+        }
+        HookEvent::Elicitation => {
+            let reason = s(p, "message").map(str::to_owned).unwrap_or_else(|| "an MCP server asks for input".into());
+            report(StateTo::Here, Level::Warn, R::NeedsInput, Some(reason))
+        }
+        HookEvent::Notification => {
+            let reason = s(p, "message").map(str::to_owned);
+            match notification_kind(p).as_str() {
+                "permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input" => {
+                    report(StateTo::Session, Level::Warn, R::NeedsInput, reason)
+                }
+                "idle_prompt" => report(StateTo::Session, Level::Info, R::Idle, reason),
+                _ => None,
+            }
+        }
+        HookEvent::Stop => report(StateTo::Session, Level::Info, R::Idle, None),
+        HookEvent::StopFailure => {
+            let reason = s(p, "error").or_else(|| s(p, "reason")).or_else(|| s(p, "message")).unwrap_or("the turn ended with an error");
+            report(StateTo::Session, Level::Error, R::Error, Some(reason.to_owned()))
+        }
+        HookEvent::SubagentStart => report(StateTo::Agent, Level::Info, R::Running, None),
+        HookEvent::SubagentStop => report(StateTo::Agent, Level::Info, R::Done, None),
+        HookEvent::SessionEnd => report(StateTo::Session, Level::Info, R::Done, s(p, "reason").map(str::to_owned)),
+        HookEvent::TaskCreated | HookEvent::TaskCompleted => None,
+    }
+}
+
 /// Maps one hook call to messages (pure, apart from `state`).
 pub fn map_hook(
     event: &str,
@@ -603,9 +778,11 @@ pub fn map_hook(
     };
     // The project follows the cwd: sent on SessionStart and whenever it changes.
     let here_run = agent_run.clone().unwrap_or_else(|| session.clone()).to_string();
+    let ev = HookEvent::parse(event);
+    let starting = ev == Some(HookEvent::SessionStart);
     let mut where_attrs = None;
     if let Some(cwd) = s(p, "cwd")
-        && (event == "SessionStart" || st.last_cwd.get(&here_run).map(String::as_str) != Some(cwd))
+        && (starting || st.last_cwd.get(&here_run).map(String::as_str) != Some(cwd))
     {
         st.last_cwd.insert(here_run, cwd.to_owned());
         let mut a = project_of(cwd).map(|pr| pr.attrs()).unwrap_or_else(project::cleared_attrs);
@@ -613,13 +790,13 @@ pub fn map_hook(
         where_attrs = Some(a);
     }
     let msgs = &mut out.messages;
-    if event != "SessionStart"
-        && let Some(attrs) = where_attrs.take()
-    {
+    if !starting && let Some(attrs) = where_attrs.take() {
         msgs.push(here(Level::Info, Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None })));
     }
-    match event {
-        "SessionStart" => {
+    let Some(ev) = ev else { return out };
+    // What each event sends besides its state ([`state_report`], sent last).
+    match ev {
+        HookEvent::SessionStart => {
             let mut attrs = where_attrs.take().unwrap_or_default();
             for k in ["cwd", "model", "transcript_path", "source", "permission_mode", "agent_type", "session_title"] {
                 if let Some(v) = s(p, k) {
@@ -636,12 +813,9 @@ pub fn map_hook(
             }
             let meta = RunMeta { title, attrs, expect: Some(AGENT_EXPECT.into()), silent_after: None };
             msgs.push(to_session(Level::Info, Body::Run(meta)));
-            if let Some(reason) = session_start_reason(source) {
-                msgs.push(to_session(Level::Info, state(ReportedState::Idle, Some(reason.to_owned()))));
-            }
             out.env_line = Some(env_export("CLAUDASH_OWNER", &session.to_string()));
         }
-        "UserPromptSubmit" => {
+        HookEvent::UserPromptSubmit => {
             if agent_run.is_none()
                 && !st.titled
                 && let Some(title) = s(p, "prompt").and_then(title_from_prompt)
@@ -650,10 +824,8 @@ pub fn map_hook(
                 let meta = RunMeta { title: Some(title), attrs: Attrs::new(), expect: None, silent_after: None };
                 msgs.push(to_session(Level::Info, Body::Run(meta)));
             }
-            msgs.push(here(Level::Info, state(ReportedState::Running, None)));
         }
-        "ElicitationResult" => msgs.push(here(Level::Info, state(ReportedState::Running, None))),
-        "PreToolUse" => {
+        HookEvent::PreToolUse => {
             if let Some(id) = s(p, "tool_use_id") {
                 st.started.insert(id.to_owned(), now_ms());
                 // Don't let abandoned entries pile up.
@@ -667,10 +839,9 @@ pub fn map_hook(
             if agent.is_none() && let Some(cmd) = background_command(p) {
                 st.note_background(cmd, now_ms());
             }
-            msgs.push(here(Level::Info, state(ReportedState::Running, None)));
         }
-        "PostToolUse" | "PostToolUseFailure" => {
-            let failed = event == "PostToolUseFailure";
+        HookEvent::PostToolUse | HookEvent::PostToolUseFailure => {
+            let failed = ev == HookEvent::PostToolUseFailure;
             let tool = s(p, "tool_name").unwrap_or("?");
             let input = p.get("tool_input").cloned().unwrap_or(Value::Null);
             let resp = p.get("tool_response").cloned().unwrap_or(Value::Null);
@@ -703,15 +874,14 @@ pub fn map_hook(
             if !failed && st.apply_tool(tool, &input, &resp) {
                 msgs.push(to_session(Level::Info, Body::Record(st.todo_record())));
             }
-            msgs.push(here(Level::Info, state(ReportedState::Running, None)));
         }
-        "TaskCreated" => {
+        HookEvent::TaskCreated => {
             if let (Some(id), Some(subject)) = (s(p, "task_id"), s(p, "task_subject")) {
                 st.upsert_task(Some(id.to_owned()), Task { subject: subject.to_owned(), status: "pending".into(), active_form: None });
                 msgs.push(to_session(Level::Info, Body::Record(st.todo_record())));
             }
         }
-        "TaskCompleted" => {
+        HookEvent::TaskCompleted => {
             if let Some(id) = s(p, "task_id") {
                 if !st.tasks.contains_key(id)
                     && let Some(subject) = s(p, "task_subject")
@@ -722,84 +892,60 @@ pub fn map_hook(
                 msgs.push(to_session(Level::Info, Body::Record(st.todo_record())));
             }
         }
-        "PermissionRequest" => {
-            let tool = s(p, "tool_name").unwrap_or("?");
-            let summary = p.get("tool_input").map(|i| input_summary(tool, i)).unwrap_or_default();
-            let reason = format!("Permission: {tool}({summary})");
-            msgs.push(here(Level::Warn, state(ReportedState::NeedsInput, Some(reason))));
-        }
-        "Elicitation" => {
-            let reason = s(p, "message").map(str::to_owned).unwrap_or_else(|| "an MCP server asks for input".into());
-            msgs.push(here(Level::Warn, state(ReportedState::NeedsInput, Some(reason))));
-        }
-        "Notification" => {
-            let message = s(p, "message").unwrap_or("").to_owned();
-            let kind = s(p, "notification_type").map(str::to_owned).unwrap_or_else(|| {
-                // Older versions have no notification_type; guess from the text.
-                let m = message.to_ascii_lowercase();
-                if m.contains("permission") {
-                    "permission_prompt".into()
-                } else if m.contains("waiting for your input") {
-                    "idle_prompt".into()
-                } else {
-                    "other".into()
+        HookEvent::Notification => {
+            let kind = notification_kind(p);
+            let needs_state = state_report(ev, p).is_some();
+            if !needs_state {
+                let mut attrs = Attrs::new();
+                attrs.insert("notification_type".into(), kind.into());
+                if let Some(t) = s(p, "title") {
+                    attrs.insert("title".into(), t.into());
                 }
-            });
-            let reason = (!message.is_empty()).then(|| message.clone());
-            match kind.as_str() {
-                "permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input" => {
-                    msgs.push(to_session(Level::Warn, state(ReportedState::NeedsInput, reason)))
-                }
-                "idle_prompt" => msgs.push(to_session(Level::Info, state(ReportedState::Idle, reason))),
-                _ => {
-                    let mut attrs = Attrs::new();
-                    attrs.insert("notification_type".into(), kind.into());
-                    if let Some(t) = s(p, "title") {
-                        attrs.insert("title".into(), t.into());
-                    }
-                    msgs.push(to_session(Level::Info, Body::Event(Event { name: Some("notification".into()), msg: reason, attrs })));
-                }
+                let msg = s(p, "message").map(str::to_owned);
+                msgs.push(to_session(Level::Info, Body::Event(Event { name: Some("notification".into()), msg, attrs })));
             }
         }
-        "Stop" => {
+        HookEvent::Stop => {
             let mut attrs = Attrs::new();
             attrs.insert(keys::CLAUDE_TURN_ENDED.into(), true.into());
             msgs.push(to_session(Level::Info, Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None })));
-            msgs.push(to_session(Level::Info, state(ReportedState::Idle, None)));
         }
-        "StopFailure" => {
-            let reason = s(p, "error").or_else(|| s(p, "reason")).or_else(|| s(p, "message")).unwrap_or("the turn ended with an error");
-            msgs.push(to_session(Level::Error, state(ReportedState::Error, Some(reason.to_owned()))));
-        }
-        "SubagentStart" => {
+        HookEvent::SubagentStart => {
             if let Some(r) = &agent_run {
                 let mut attrs = Attrs::new();
                 if let Some(t) = s(p, "agent_type") {
                     attrs.insert("agent_type".into(), t.into());
                 }
                 let title = s(p, "agent_type").map(|t| format!("subagent {t}"));
-                let m = |lvl, body| ident::message(r.clone(), Some(agent_owner.clone()), lvl, body);
-                msgs.push(m(Level::Info, Body::Run(RunMeta { title, attrs, expect: Some(AGENT_EXPECT.into()), silent_after: None })));
-                msgs.push(m(Level::Info, state(ReportedState::Running, None)));
+                let meta = RunMeta { title, attrs, expect: Some(AGENT_EXPECT.into()), silent_after: None };
+                msgs.push(ident::message(r.clone(), Some(agent_owner.clone()), Level::Info, Body::Run(meta)));
             }
         }
-        "SubagentStop" => {
-            if let Some(r) = &agent_run {
+        HookEvent::SubagentStop => {
+            if let Some(r) = &agent_run
+                && let Some(t) = s(p, "agent_transcript_path")
+            {
                 let mut attrs = Attrs::new();
-                if let Some(t) = s(p, "agent_transcript_path") {
-                    attrs.insert("agent_transcript_path".into(), t.into());
-                    msgs.push(ident::message(
-                        r.clone(),
-                        Some(agent_owner.clone()),
-                        Level::Info,
-                        Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None }),
-                    ));
-                }
-                msgs.push(ident::message(r.clone(), Some(agent_owner.clone()), Level::Info, state(ReportedState::Done, None)));
+                attrs.insert("agent_transcript_path".into(), t.into());
+                let meta = RunMeta { title: None, attrs, expect: None, silent_after: None };
+                msgs.push(ident::message(r.clone(), Some(agent_owner.clone()), Level::Info, Body::Run(meta)));
             }
         }
-        "SessionEnd" => msgs.push(to_session(Level::Info, state(ReportedState::Done, s(p, "reason").map(str::to_owned)))),
-        _ => {}
+        HookEvent::ElicitationResult
+        | HookEvent::PermissionRequest
+        | HookEvent::Elicitation
+        | HookEvent::StopFailure
+        | HookEvent::SessionEnd => {}
+    }
+    if let Some(r) = state_report(ev, p) {
+        let body = state(r.state, r.reason);
+        let m = match (r.to, &agent_run) {
+            (StateTo::Here, _) => Some(here(r.level, body)),
+            (StateTo::Session, _) => Some(to_session(r.level, body)),
+            (StateTo::Agent, Some(a)) => Some(ident::message(a.clone(), Some(agent_owner.clone()), r.level, body)),
+            (StateTo::Agent, None) => None,
+        };
+        msgs.extend(m);
     }
     out
 }
@@ -1019,8 +1165,7 @@ pub fn mark_described(state_dir: &Path, session: &str, title: bool, goal: Option
     with_session_state(state_dir, session, |st| {
         st.titled |= title;
         if let Some(g) = goal {
-            st.goal_set = true;
-            st.goal = Some(g.to_owned());
+            st.set_goal(g);
         }
     })
 }
@@ -1151,9 +1296,9 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
         out.messages.extend(link_update(&payload, st, &link, env_owner));
         // The session itself (not a subagent): ask for a goal, or show it
         // its goal so it notices when the task moved on.
-        let reply = match event.as_str() {
-            "SessionStart" => Some(session_start_output(&exe(), st)),
-            "UserPromptSubmit" if s(&payload, "agent_id").is_none() => Some(goal_reminder_output(&exe(), st)),
+        let reply = match HookEvent::parse(&event) {
+            Some(HookEvent::SessionStart) => Some(session_start_output(&exe(), st)),
+            Some(HookEvent::UserPromptSubmit) if s(&payload, "agent_id").is_none() => Some(goal_reminder_output(&exe(), st)),
             _ => None,
         };
         (out, reply)
@@ -1170,7 +1315,7 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     if let Err(e) = crate::appsync::sync(ctx, dirs::data_local_dir().as_deref(), dirs::data_dir().as_deref()) {
         log_error(&ctx.state_dir, "app archive sync", &e);
     }
-    if event == "SessionEnd" {
+    if HookEvent::parse(&event) == Some(HookEvent::SessionEnd) {
         let _ = fs::remove_file(state_path(&ctx.state_dir, &session));
         let _ = fs::remove_file(state_path(&ctx.state_dir, &session).with_extension("lock"));
     }
@@ -1215,6 +1360,71 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn hook_events_are_the_registered_ones() {
+        let names: Vec<&str> = HookEvent::ALL.iter().map(|e| e.name()).collect();
+        assert_eq!(names, EVENTS);
+        assert!(HookEvent::ALL.iter().all(|e| HookEvent::parse(e.name()) == Some(*e)));
+        assert_eq!(HookEvent::parse("SomethingNew"), None);
+    }
+
+    #[test]
+    fn hook_state_table() {
+        use ReportedState as R;
+        use StateTo::*;
+        let row = |ev: HookEvent, p: Value| state_report(ev, &p).map(|r| (r.to, r.state, r.level, r.reason));
+        let none = json!({});
+        assert_eq!(row(HookEvent::SessionStart, json!({"source": "startup"})).map(|r| r.1), Some(R::Idle));
+        assert_eq!(row(HookEvent::SessionStart, json!({"source": "compact"})), None, "mid-session: as it was");
+        for ev in [
+            HookEvent::UserPromptSubmit,
+            HookEvent::ElicitationResult,
+            HookEvent::PreToolUse,
+            HookEvent::PostToolUse,
+            HookEvent::PostToolUseFailure,
+        ] {
+            assert_eq!(row(ev, none.clone()), Some((Here, R::Running, Level::Info, None)), "{ev:?}");
+        }
+        let perm = row(HookEvent::PermissionRequest, json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}));
+        assert_eq!(perm, Some((Here, R::NeedsInput, Level::Warn, Some("Permission: Bash(ls)".into()))));
+        assert_eq!(row(HookEvent::Elicitation, none.clone()).map(|r| (r.0, r.1)), Some((Here, R::NeedsInput)));
+        let note = |kind: &str| row(HookEvent::Notification, json!({"notification_type": kind, "message": "m"}));
+        assert_eq!(note("permission_prompt"), Some((Session, R::NeedsInput, Level::Warn, Some("m".into()))));
+        assert_eq!(note("idle_prompt"), Some((Session, R::Idle, Level::Info, Some("m".into()))));
+        assert_eq!(note("auth_success"), None, "other notifications are events");
+        let guessed = row(HookEvent::Notification, json!({"message": "Claude is waiting for your input"}));
+        assert_eq!(guessed.map(|r| r.1), Some(R::Idle));
+        assert_eq!(row(HookEvent::Stop, none.clone()), Some((Session, R::Idle, Level::Info, None)));
+        assert_eq!(row(HookEvent::StopFailure, none.clone()).map(|r| (r.0, r.1, r.2)), Some((Session, R::Error, Level::Error)));
+        assert_eq!(row(HookEvent::SubagentStart, none.clone()).map(|r| (r.0, r.1)), Some((Agent, R::Running)));
+        assert_eq!(row(HookEvent::SubagentStop, none.clone()).map(|r| (r.0, r.1)), Some((Agent, R::Done)));
+        assert_eq!(row(HookEvent::SessionEnd, json!({"reason": "exit"})), Some((Session, R::Done, Level::Info, Some("exit".into()))));
+        assert_eq!(row(HookEvent::TaskCreated, none.clone()), None);
+        assert_eq!(row(HookEvent::TaskCompleted, none), None);
+    }
+
+    #[test]
+    fn the_state_is_the_last_message() {
+        let mut st = SessionState::default();
+        let p = json!({"session_id": "s1", "cwd": "/x", "tool_name": "TodoWrite",
+            "tool_input": {"todos": [{"content": "a", "status": "pending"}]}});
+        let out = map("PostToolUse", p, &mut st);
+        assert!(out.messages.len() > 2);
+        assert!(matches!(out.messages.last().map(|m| &m.body), Some(Body::State(_))));
+        // Without a subagent, subagent events report nothing.
+        assert!(states(&map("SubagentStop", json!({"session_id": "s1"}), &mut st)).is_empty());
+    }
+
+    #[test]
+    fn goal_states() {
+        let mut st = SessionState::default();
+        assert_eq!(st.goal_state(), Goal::Unset);
+        st.goal_set = true;
+        assert_eq!(st.goal_state(), Goal::Set(None), "set before the text was kept");
+        st.set_goal("ship it");
+        assert_eq!(st.goal_state(), Goal::Set(Some("ship it")));
     }
 
     fn todo(out: &HookOutput) -> Option<(f64, f64, f64, String)> {
