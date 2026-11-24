@@ -132,6 +132,12 @@ pub struct SessionState {
     /// so these are checked against their meta files ([`agent_updates`]).
     #[serde(default)]
     pub open_agents: BTreeSet<String>,
+    /// Subagents described on the dashboard (title from their meta file):
+    /// `true` once their goal was found too. Claude Code writes the meta
+    /// file and transcript just after the agent starts, so until both were
+    /// read, each of its events tries again.
+    #[serde(default)]
+    pub described_agents: BTreeMap<String, bool>,
 }
 
 fn s<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -238,8 +244,14 @@ pub fn read_agent_goal(agent_transcript: &Path) -> Option<String> {
         Value::Array(parts) => parts.iter().find_map(|p| p.get("text").and_then(Value::as_str))?,
         _ => return None,
     };
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-    Some(truncate(line, AGENT_GOAL_LEN))
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    // A `Goal:` line says it outright; else the task's first line.
+    let goal = lines
+        .iter()
+        .find_map(|l| l.strip_prefix("Goal:").or_else(|| l.strip_prefix("**Goal:**")).map(str::trim))
+        .filter(|g| !g.is_empty())
+        .or_else(|| lines.first().copied())?;
+    Some(truncate(goal, AGENT_GOAL_LEN))
 }
 
 pub fn read_agent_meta(transcript: &Path, agent: &str) -> Option<AgentMeta> {
@@ -309,10 +321,17 @@ pub fn agent_updates(
     let run_of = |a: &str| ident::run_ref(SOURCE, &format!("{session_id}/{a}"));
     let mut out = Vec::new();
     if let Some(a) = s(p, "agent_id").filter(|a| is_agent_id(a)) {
+        if event != "SubagentStop" {
+            st.open_agents.insert(a.to_owned());
+        }
+        // Until its meta and goal were read (they're written just after it starts).
+        let had_goal = st.described_agents.get(a).copied();
         if event != "SubagentStop"
-            && st.open_agents.insert(a.to_owned())
+            && had_goal != Some(true)
             && let Some(m) = read(a)
+            && (had_goal.is_none() || m.goal.is_some())
         {
+            st.described_agents.insert(a.to_owned(), m.goal.is_some());
             if let Some(parent) = m.parent.filter(|x| is_agent_id(x) && x != a) {
                 st.agent_parents.insert(a.to_owned(), parent);
             }
@@ -1294,6 +1313,41 @@ mod tests {
         assert_eq!(a["host"], ident::host(), "the app link only opens on this machine");
         // a malformed id never makes a URL
         assert_eq!(link_env(&[("CLAUDE_CODE_BRIDGE_SESSION_ID", "x/../evil")]).url(), None);
+    }
+
+    #[test]
+    fn a_subagent_is_described_once_its_files_appear() {
+        // Claude Code writes the meta file and transcript just after
+        // SubagentStart: the first look finds neither.
+        let d = tempfile::tempdir().unwrap();
+        let transcript = d.path().join("sess.jsonl");
+        let subagents = d.path().join("sess").join("subagents");
+        fs::create_dir_all(&subagents).unwrap();
+        let mut st = SessionState::default();
+        let mut read = |a: &str| read_agent_meta(&transcript, a);
+        let p = |event: &str| json!({"session_id": "s", "agent_id": "a9", "hook_event_name": event, "tool_name": "Bash", "tool_input": {}});
+        let described = |msgs: &[Message]| {
+            msgs.iter().find_map(|m| match &m.body {
+                Body::Run(r) => Some((r.title.clone(), r.attrs.get(keys::GOAL).cloned())),
+                _ => None,
+            })
+        };
+        assert_eq!(described(&agent_updates("SubagentStart", &p("SubagentStart"), &mut st, &mut read)), None);
+        // The meta file appears: titled now, no goal yet.
+        let meta = json!({"agentType": "general-purpose", "description": "Make state machines explicit"});
+        fs::write(subagents.join("agent-a9.meta.json"), meta.to_string()).unwrap();
+        let first = described(&agent_updates("PreToolUse", &p("PreToolUse"), &mut st, &mut read));
+        assert_eq!(first, Some((Some("Make state machines explicit".into()), None)));
+        // Nothing new: nothing sent.
+        assert_eq!(described(&agent_updates("PreToolUse", &p("PreToolUse"), &mut st, &mut read)), None);
+        // The transcript appears; a `Goal:` line wins over the first line.
+        let prompt = "You are working on claudash, a dashboard.\n\nGoal: Rewrite the implicit state machines as explicit ones.\nMore.";
+        let task = json!({"type": "user", "message": {"role": "user", "content": prompt}});
+        fs::write(subagents.join("agent-a9.jsonl"), format!("{task}\n")).unwrap();
+        let goal = described(&agent_updates("PostToolUse", &p("PostToolUse"), &mut st, &mut read)).and_then(|(_, g)| g);
+        assert_eq!(goal, Some(json!("Rewrite the implicit state machines as explicit ones.")));
+        // Described for good: later events don't send it again.
+        assert_eq!(described(&agent_updates("PreToolUse", &p("PreToolUse"), &mut st, &mut read)), None);
     }
 
     #[test]
