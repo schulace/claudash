@@ -3,8 +3,36 @@ import type { ClientFrame } from "../gen/ClientFrame";
 import type { ServerFrame } from "../gen/ServerFrame";
 import type { RunSummary } from "../gen/RunSummary";
 import type { Query } from "../gen/Query";
-import { WsClient, backoffMs, type SocketLike } from "./ws";
+import {
+  WsClient,
+  backoffMs,
+  nextConnState,
+  type ConnState,
+  type SocketLike,
+} from "./ws";
 import { applyUpdate, appendPoints } from "./reducers";
+
+describe("connection state machine", () => {
+  const states: ConnState[] = [
+    "connecting",
+    "open",
+    "reconnecting",
+    "unauthorized",
+  ];
+  test("every event leads to its state, from any state", () => {
+    states.forEach((s) => {
+      expect(nextConnState(s, { type: "dial", fresh: true })).toBe(
+        "connecting",
+      );
+      expect(nextConnState(s, { type: "dial", fresh: false })).toBe(
+        "reconnecting",
+      );
+      expect(nextConnState(s, { type: "hello" })).toBe("open");
+      expect(nextConnState(s, { type: "lost" })).toBe("reconnecting");
+      expect(nextConnState(s, { type: "unauthorized" })).toBe("unauthorized");
+    });
+  });
+});
 
 class FakeSocket implements SocketLike {
   readyState = 0;
