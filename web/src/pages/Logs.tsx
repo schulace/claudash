@@ -174,13 +174,13 @@ const Row = memo(function Row({
         onClick={expandable ? onToggle : undefined}
         aria-expanded={expandable ? open : undefined}
       >
-        <span className="tabular-nums text-xs text-muted" title={e.ts}>
+        <span className="tabular-nums text-xs text-muted" data-tip={e.ts}>
           {formatClock(parseTs(e.ts), now, true)}
         </span>
         <LevelBadge level={e.level} />
         <span
           className="hidden truncate text-xs text-subtext1 sm:block"
-          title={project}
+          data-tip={project}
         >
           {project ? project.split("/").pop() : ""}
         </span>

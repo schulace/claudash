@@ -16,7 +16,7 @@ export function LockNote({ lock }: { lock: RunLock | null }) {
   return (
     <span
       className={`inline-flex w-fit max-w-full shrink-0 items-center gap-1 rounded border px-1.5 text-xs ${LOCK_CLASS[kind]}`}
-      title={
+      data-tip={
         lock.holding
           ? `holds the lock on ${lock.resource}`
           : `can't start until ${lock.resource} is free`

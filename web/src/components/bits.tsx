@@ -13,7 +13,6 @@ import {
 import { formatDuration, parseTs } from "../lib/time";
 import { useNow } from "../lib/hooks";
 import { splitRunRef } from "../lib/glob";
-import { Tooltip } from "./Tooltip";
 
 export function runPath(ref: RunRef): string {
   return `/run?r=${encodeURIComponent(ref)}`;
@@ -35,20 +34,19 @@ export function StatusBadge({
         color: "rgb(var(--ctp-text))",
       };
   return (
-    <Tooltip content={STATUS_MEANING[status]}>
-      <span
-        className={`inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-semibold whitespace-nowrap ${className}`}
-        style={style}
-      >
-        {!filled && (
-          <span
-            className="inline-block size-2 rounded-full"
-            style={{ background: `rgb(var(--ctp-${c}))` }}
-          />
-        )}
-        {STATUS_LABEL[status]}
-      </span>
-    </Tooltip>
+    <span
+      className={`inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-semibold whitespace-nowrap ${className}`}
+      style={style}
+      data-tip={STATUS_MEANING[status]}
+    >
+      {!filled && (
+        <span
+          className="inline-block size-2 rounded-full"
+          style={{ background: `rgb(var(--ctp-${c}))` }}
+        />
+      )}
+      {STATUS_LABEL[status]}
+    </span>
   );
 }
 
@@ -83,7 +81,7 @@ export function Since({ ts, suffix = "" }: { ts: string; suffix?: string }) {
   return (
     <span
       className="tabular-nums"
-      title={new Date(parseTs(ts)).toLocaleString()}
+      data-tip={new Date(parseTs(ts)).toLocaleString()}
     >
       {formatDuration(Math.max(0, now - parseTs(ts)))}
       {suffix}
@@ -106,7 +104,7 @@ export function RunLink({
       to={runPath(run)}
       className={`min-w-0 no-underline hover:underline ${className}`}
       style={{ color: "inherit" }}
-      title={title ? `${title}\n${run}` : run}
+      data-tip={title ? `${title}\n${run}` : run}
     >
       {title ? (
         <span className="font-medium">{title}</span>
@@ -189,7 +187,7 @@ export function Guess({
   return (
     <span
       className="ml-1 rounded border border-dashed border-overlay0 px-1 text-[10px] uppercase text-muted"
-      title={title}
+      data-tip={title}
     >
       guess
     </span>

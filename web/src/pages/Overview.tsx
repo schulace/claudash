@@ -78,7 +78,7 @@ function ProjectTag({
   return (
     <span
       className="max-w-[10rem] truncate rounded bg-surface0 px-1 text-[11px] text-subtext1"
-      title={id}
+      data-tip={id}
     >
       {p?.name ?? id.split("/").pop()}
     </span>
@@ -119,7 +119,7 @@ function NeedsYouCard({
             {r.title ? r.run : ""}
           </div>
           {r.reason && (
-            <div className="truncate text-xs text-subtext1" title={r.reason}>
+            <div className="truncate text-xs text-subtext1" data-tip={r.reason}>
               {r.reason}
             </div>
           )}
@@ -164,7 +164,7 @@ function Goal({ attrs }: { attrs: RunSummary["attrs"] }) {
   const goal = runGoal(attrs);
   if (!goal) return null;
   return (
-    <div className="truncate text-xs text-muted" title={goal}>
+    <div className="truncate text-xs text-muted" data-tip={goal}>
       {goal}
     </div>
   );
@@ -217,7 +217,7 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
             <button
               className="cursor-pointer border-0 bg-transparent p-0 text-xs text-blue underline"
               onClick={() => focus(r.run)}
-              title="show only this run and what it started"
+              data-tip="show only this run and what it started"
             >
               focus ({countTree(n.children)})
             </button>
@@ -232,7 +232,7 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
         {usage && (
           <div
             className="text-xs tabular-nums text-muted"
-            title="process memory (RSS) · CPU, from the relay"
+            data-tip="process memory (RSS) · CPU, from the relay"
           >
             {usage}
           </div>
@@ -377,7 +377,7 @@ function GroupHeader({
     <div className="mb-1 flex flex-wrap items-baseline gap-2 border-b border-surface1 pb-1">
       <h3
         className="m-0 min-w-0 truncate text-[15px] font-semibold"
-        title={project?.id ?? name}
+        data-tip={project?.id ?? name}
       >
         {PRIORITY_MARK[priority] && (
           <span className="mr-1">{PRIORITY_MARK[priority]}</span>
@@ -495,7 +495,7 @@ function FocusBar({
           <button
             className="max-w-[12rem] cursor-pointer truncate border-0 bg-transparent p-0 text-blue underline"
             onClick={() => set({ under: a })}
-            title={a}
+            data-tip={a}
           >
             {a}
           </button>
@@ -506,7 +506,7 @@ function FocusBar({
       </span>
       <span
         className="min-w-0 max-w-full truncate font-semibold"
-        title={state.under}
+        data-tip={state.under}
       >
         {root?.title ?? state.under}
       </span>
@@ -526,7 +526,10 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
   return (
     <div className="mb-4 rounded-lg border border-surface0 bg-mantle p-3">
       <div className="flex flex-wrap items-baseline gap-2">
-        <h1 className="m-0 min-w-0 truncate text-lg font-semibold" title={p.id}>
+        <h1
+          className="m-0 min-w-0 truncate text-lg font-semibold"
+          data-tip={p.id}
+        >
           {PRIORITY_MARK[p.priority] && (
             <span className="mr-1">{PRIORITY_MARK[p.priority]}</span>
           )}
@@ -549,7 +552,7 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
       </div>
       <div
         className="mt-1 truncate text-xs text-muted"
-        title={[p.id, ...p.roots].join("\n")}
+        data-tip={[p.id, ...p.roots].join("\n")}
       >
         {p.id}
         {p.roots.length > 0 && <> · {p.roots.join(", ")}</>}
@@ -735,7 +738,7 @@ export function Overview() {
             )}
             <label
               className="flex items-center gap-1"
-              title="also show archived runs and projects (dimmed)"
+              data-tip="also show archived runs and projects (dimmed)"
             >
               <input
                 type="checkbox"
@@ -747,7 +750,7 @@ export function Overview() {
             <Link
               to="/archived"
               className="text-muted"
-              title="archived runs, most recently archived first (to undo one)"
+              data-tip="archived runs, most recently archived first (to undo one)"
             >
               recently archived
             </Link>

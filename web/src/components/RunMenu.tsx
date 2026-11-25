@@ -59,7 +59,7 @@ export function RunMenu({
     <button
       className="cursor-pointer border-0 bg-transparent px-1 text-muted hover:text-text"
       aria-label="run actions"
-      title="dismiss, archive… (or right-click the card)"
+      data-tip="dismiss, archive… (or right-click the card)"
       onClick={(e) => {
         const b = e.currentTarget.getBoundingClientRect();
         menu.openAt(b.left, b.bottom + 4);

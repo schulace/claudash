@@ -71,7 +71,7 @@ export function ProgressBar({
           <div
             className="absolute bottom-0 left-0 h-[2px] bg-teal"
             style={{ width: `${inner.fraction * 100}%` }}
-            title={`${inner.def.name}`}
+            data-tip={`${inner.def.name}`}
           />
         )}
       </div>

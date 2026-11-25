@@ -13,7 +13,7 @@ export function SurfaceBadge({ l }: { l: ClaudeLink }) {
   return (
     <span
       className="rounded bg-surface0 px-1 text-[11px] text-subtext1"
-      title={`Claude Code surface: ${l.rawSurface ?? l.surface}`}
+      data-tip={`Claude Code surface: ${l.rawSurface ?? l.surface}`}
     >
       {l.surface}
     </span>
@@ -43,7 +43,7 @@ function CopyResume({ cmd }: { cmd: string }) {
     <button
       className="btn px-2 text-xs"
       onClick={() => void copy()}
-      title={cmd}
+      data-tip={cmd}
     >
       {COPY_LABEL[state]}
     </button>
@@ -77,7 +77,7 @@ function OpenButtons({ links }: { links: ReturnType<typeof openLinks> }) {
           href={href}
           target={OPEN[kind].target}
           rel={OPEN[kind].rel}
-          title={OPEN[kind].tip}
+          data-tip={OPEN[kind].tip}
           className="btn inline-flex items-center px-2 text-xs no-underline"
           style={{ color: "inherit" }}
           onClick={(e) => e.stopPropagation()}

@@ -167,7 +167,7 @@ export function AlertsPage() {
                   {hidden.has(a.run) ? (
                     <span
                       className="rounded border border-dashed border-overlay0 px-1 text-[11px] text-muted"
-                      title="its project is hidden: recorded, but no channel is sent"
+                      data-tip="its project is hidden: recorded, but no channel is sent"
                     >
                       hidden project, not notified
                     </span>
@@ -185,7 +185,7 @@ export function AlertsPage() {
                         onClick={() =>
                           void cmd.run({ cmd: "ack_alert", alert: a.id })
                         }
-                        title="stop repeats"
+                        data-tip="stop repeats"
                       >
                         ack
                       </button>
@@ -246,12 +246,15 @@ function MutesSection() {
               key={muteTargetKey(m.target)}
               className="flex min-w-0 flex-wrap items-center gap-2 border-b border-surface0 py-1.5 text-sm"
             >
-              <span className="min-w-0 truncate" title={targetText(m.target)}>
+              <span
+                className="min-w-0 truncate"
+                data-tip={targetText(m.target)}
+              >
                 {targetText(m.target)}
               </span>
               <span
                 className="text-xs tabular-nums text-muted"
-                title={new Date(parseTs(m.until)).toLocaleString()}
+                data-tip={new Date(parseTs(m.until)).toLocaleString()}
               >
                 {formatDuration(parseTs(m.until) - now)} left
               </span>

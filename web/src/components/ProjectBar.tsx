@@ -168,7 +168,8 @@ function Chip({
       <button
         className="flex cursor-pointer items-center gap-1 border-0 bg-transparent py-1 pl-3 pr-2 whitespace-nowrap"
         aria-pressed={active}
-        title={title}
+        data-tip={title}
+        data-longpress={onMenu ? "" : undefined}
         onClick={() => {
           if (long.current) {
             long.current = false;
@@ -192,7 +193,7 @@ function Chip({
           className="cursor-pointer border-0 border-l border-surface1 bg-transparent px-2 text-muted hover:text-text"
           onClick={onMenu}
           aria-label="project settings"
-          title="priority and label"
+          data-tip="priority and label"
         >
           ⋯
         </button>
@@ -210,7 +211,7 @@ function NeedsBadge({ n }: { n: number }) {
         background: "rgb(var(--ctp-mauve))",
         color: "rgb(var(--on-mauve))",
       }}
-      title={`${n} need you`}
+      data-tip={`${n} need you`}
     >
       {n}
     </span>
@@ -277,7 +278,7 @@ export function ProjectBar({
       {menuProject && (
         <Popover onClose={() => setMenu(null)}>
           <div className="mb-2 flex items-baseline justify-between gap-2">
-            <span className="truncate font-semibold" title={menuProject.id}>
+            <span className="truncate font-semibold" data-tip={menuProject.id}>
               {menuProject.name}
             </span>
             <button
@@ -290,7 +291,7 @@ export function ProjectBar({
           </div>
           <div
             className="mb-2 truncate text-xs text-muted"
-            title={menuProject.id}
+            data-tip={menuProject.id}
           >
             {menuProject.id}
           </div>

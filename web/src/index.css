@@ -77,6 +77,15 @@
     fill: rgb(var(--ctp-crust));
     stroke: rgb(var(--ctp-surface1));
   }
+  /* Touch: a long press shows the tooltip, not the iOS link callout or a
+     text selection. */
+  @media (pointer: coarse) {
+    [data-tip] {
+      -webkit-touch-callout: none;
+      -webkit-user-select: none;
+      user-select: none;
+    }
+  }
 }
 
 /* uPlot, themed. */

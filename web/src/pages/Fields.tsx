@@ -327,7 +327,7 @@ function FieldRow({
       </div>
       <div
         className="mt-1 truncate font-mono text-xs text-subtext1"
-        title={f.samples.map(scalarToString).join(", ")}
+        data-tip={f.samples.map(scalarToString).join(", ")}
       >
         samples: {f.samples.map(scalarToString).join(", ")}
         {effective && typeof latest === "number" && (
@@ -482,14 +482,14 @@ function FieldRow({
                 placeholder="unit"
                 value={unit}
                 onChange={(e) => setUnit(e.target.value)}
-                title="unit label, e.g. GB, img/s"
+                data-tip="unit label, e.g. GB, img/s"
               />
               <input
                 className="field w-20"
                 placeholder="scale"
                 value={scale}
                 onChange={(e) => setScale(e.target.value)}
-                title="multiply before display"
+                data-tip="multiply before display"
                 inputMode="decimal"
               />
               <input
@@ -538,7 +538,7 @@ function FieldRow({
                   className="btn text-xs"
                   disabled={cmd.pending || view?.pinned === metric}
                   onClick={setPinned}
-                  title="show in the overview sparkline"
+                  data-tip="show in the overview sparkline"
                 >
                   {view?.pinned === metric ? "pinned" : "pin"}
                 </button>
@@ -549,7 +549,7 @@ function FieldRow({
                     (view?.x_axis.x === "series" && view.x_axis.name === metric)
                   }
                   onClick={setX}
-                  title="use as the default x-axis for this source's charts"
+                  data-tip="use as the default x-axis for this source's charts"
                 >
                   x-axis
                 </button>

@@ -58,7 +58,7 @@ function LeaseRow({
         className="btn ml-auto px-2 text-xs"
         disabled={busy}
         onClick={onRelease}
-        title={granted ? "force-release this lease" : "cancel this request"}
+        data-tip={granted ? "force-release this lease" : "cancel this request"}
       >
         {granted ? "release" : "cancel"}
       </button>

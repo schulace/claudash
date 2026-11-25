@@ -324,14 +324,14 @@ function Charts({
               className="btn text-xs"
               onClick={saveX}
               disabled={cmd.pending}
-              title={`Save as the default x-axis in the ${source} view`}
+              data-tip={`Save as the default x-axis in the ${source} view`}
             >
               save for {source}
             </button>
           )}
           <label
             className="flex items-center gap-1"
-            title="Exponential moving average"
+            data-tip="Exponential moving average"
           >
             smooth
             <input
@@ -372,7 +372,7 @@ function Charts({
             return (
               <Card key={n} className="min-w-0 p-2">
                 <div className="mb-1 flex items-center justify-between gap-2 text-sm">
-                  <span className="truncate font-medium" title={n}>
+                  <span className="truncate font-medium" data-tip={n}>
                     {sv?.label ? `${sv.label} ` : ""}
                     <span className="text-xs text-muted">
                       {sv?.label ? n : <span className="text-text">{n}</span>}
@@ -518,7 +518,7 @@ function Timeline({ r }: { r: RunSummary }) {
               background: `rgb(var(--ctp-${STATUS_COLOR[s.status]}))`,
               minWidth: s.to > s.from ? 1 : 0,
             }}
-            title={`${STATUS_LABEL[s.status]} ${formatClock(s.from)} – ${formatClock(s.to)} (${formatDuration(s.to - s.from)})${s.reason ? `: ${s.reason}` : ""}`}
+            data-tip={`${STATUS_LABEL[s.status]} ${formatClock(s.from)} – ${formatClock(s.to)} (${formatDuration(s.to - s.from)})${s.reason ? `: ${s.reason}` : ""}`}
           />
         ))}
       </div>
@@ -707,7 +707,7 @@ function EventRow({ e, now }: { e: EventView; now: number }) {
     <li className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-b border-surface0 py-1">
       <span
         className="w-[5.5rem] shrink-0 tabular-nums text-xs text-muted"
-        title={e.ts}
+        data-tip={e.ts}
       >
         {formatClock(parseTs(e.ts), now, true)}
       </span>
@@ -743,7 +743,7 @@ function ProjectLink({ id }: { id: string | null }) {
       project{" "}
       <Link
         to={overviewHref({ project: id })}
-        title={tip}
+        data-tip={tip}
         className="font-medium"
       >
         {p?.name ?? projectName(id, undefined)}

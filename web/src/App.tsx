@@ -12,6 +12,7 @@ import { LogsPage } from "./pages/Logs";
 import { ArchivedPage } from "./pages/Archived";
 import { Login } from "./pages/Login";
 import { Notifier } from "./components/Notifier";
+import { TooltipLayer } from "./components/Tooltip";
 import { Empty } from "./components/bits";
 import type { ConnState } from "./api/ws";
 
@@ -35,7 +36,7 @@ function ConnDot() {
   return (
     <span
       className="flex items-center gap-1 text-xs text-muted"
-      title={`live connection: ${s}`}
+      data-tip={`live connection: ${s}`}
     >
       <span
         className={`inline-block size-2 rounded-full ${s === "open" ? "" : "animate-pulse"}`}
@@ -54,7 +55,7 @@ function ThemeButton() {
     <button
       className="btn px-2 text-sm"
       onClick={() => setTheme(next)}
-      title={`theme: ${t} (click for ${next})`}
+      data-tip={`theme: ${t} (click for ${next})`}
       aria-label={`theme ${t}, switch to ${next}`}
     >
       {icon}
@@ -68,7 +69,7 @@ function NeedsYouCount() {
   if (!n) return null;
   return (
     <span
-      title={`${n} ${n === 1 ? "run needs" : "runs need"} you`}
+      data-tip={`${n} ${n === 1 ? "run needs" : "runs need"} you`}
       className="ml-1 rounded-full px-1.5 text-[11px] font-semibold"
       style={{ background: "rgb(var(--ctp-red))", color: "rgb(var(--on-red))" }}
     >
@@ -123,6 +124,7 @@ export function App() {
     <div className="min-h-dvh bg-base">
       <Nav />
       <Notifier />
+      <TooltipLayer />
       <main className="mx-auto max-w-[1600px] px-4 py-4">
         <Routes>
           <Route path="/" element={<Overview />} />

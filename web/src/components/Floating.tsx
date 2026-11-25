@@ -1,8 +1,7 @@
 // Menus that open where you right-click (or long-press on touch).
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { LONG_PRESS_ATTR, LONG_PRESS_MS, pressIsForTip } from "./Tooltip";
 
-/** How long a touch must be held to open a menu. */
-const LONG_PRESS_MS = 550;
 /** Gap kept between a menu and the window's edges. */
 const EDGE = 8;
 
@@ -53,8 +52,12 @@ export function useContextMenu(width: number) {
       e.stopPropagation();
       openAt(e.clientX, e.clientY);
     },
+    // Tells the tooltip layer this element has a long-press menu.
+    [LONG_PRESS_ATTR]: "",
     onPointerDown: (e: React.PointerEvent) => {
-      if (e.pointerType !== "touch") return;
+      // A press on a tooltip element inside (a badge on the card) shows its tooltip.
+      if (e.pointerType !== "touch" || pressIsForTip(e, e.currentTarget))
+        return;
       const { clientX, clientY } = e;
       timer.current = setTimeout(() => openAt(clientX, clientY), LONG_PRESS_MS);
     },

@@ -62,7 +62,7 @@ export function ChartPicker({
   return (
     <div
       {...menu.handlers}
-      title="right-click to choose what this chart shows"
+      data-tip="right-click to choose what this chart shows"
       className="flex items-center"
     >
       {children ?? (
@@ -176,7 +176,7 @@ function PickerPanel({
           className="mt-1 cursor-pointer border-0 border-t border-surface1 bg-transparent px-3 pt-1.5 text-left text-xs text-muted hover:text-text"
           disabled={cmd.pending}
           onClick={() => pick(null)}
-          title={CLEAR_HINT[target](source)}
+          data-tip={CLEAR_HINT[target](source)}
         >
           clear the choice for {TARGET_LABEL[target](source)} ({current})
         </button>

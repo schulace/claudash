@@ -53,7 +53,7 @@ export function Sparkline({
   return (
     <div
       className="flex shrink-0 items-center gap-2"
-      title={`${name} (latest ${formatValue(last, sv)})`}
+      data-tip={`${name} (latest ${formatValue(last, sv)})`}
     >
       <svg
         width={W}

@@ -9,7 +9,7 @@ export function ArchivedBadge() {
   return (
     <span
       className="rounded border border-dashed border-overlay1 px-1 text-[11px] text-muted"
-      title="archived: hidden from the overview and default queries; data kept"
+      data-tip="archived: hidden from the overview and default queries; data kept"
     >
       archived
     </span>
@@ -29,7 +29,7 @@ export function ArchiveRunButton({
     <button
       className={`cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text ${className}`}
       disabled={cmd.pending}
-      title={
+      data-tip={
         r.archived
           ? "show it again in the overview"
           : "hide from the overview and default queries (data kept; a reopening state message brings it back)"
@@ -110,13 +110,13 @@ export function RunTitle({
     <div className={`flex min-w-0 flex-1 items-center gap-2 ${className}`}>
       <h1
         className="m-0 min-w-0 truncate text-lg font-semibold"
-        title={r.title ? `${r.title}\n${r.run}` : r.run}
+        data-tip={r.title ? `${r.title}\n${r.run}` : r.run}
       >
         {r.title ?? r.run}
       </h1>
       <button
         className="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text"
-        title="give it your own title (wins over the agent's)"
+        data-tip="give it your own title (wins over the agent's)"
         onClick={() => setDraft(renameDraft(r))}
       >
         rename
@@ -125,7 +125,7 @@ export function RunTitle({
         <button
           className="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text"
           disabled={cmd.pending}
-          title="drop your title and show the agent's or producer's again"
+          data-tip="drop your title and show the agent's or producer's again"
           onClick={() => save(null)}
         >
           reset
@@ -158,7 +158,7 @@ export function ProjectActions({
         <button
           className="btn px-2 text-xs"
           disabled={cmd.pending}
-          title={
+          data-tip={
             p.archived
               ? "show its runs again"
               : "hide all its runs (data kept; a new run brings it back)"
