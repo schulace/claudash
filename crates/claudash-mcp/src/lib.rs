@@ -26,64 +26,61 @@ pub const PATH: &str = "/mcp";
 /// The server's request dispatcher, as the MCP tools see it.
 #[async_trait::async_trait]
 pub trait ApiHandle: Send + Sync {
-    /// Run a request exactly as `POST /api/v1/rpc` would (already
-    /// authorized: the agent token was checked before the router, and only
-    /// commands for which [`allowed`] is true are ever sent).
-    async fn call(&self, req: Request) -> Response;
-    /// `public_url` from config (e.g. `http://pc.lan:7700`), used for links.
-    /// `None`: links use the request's `Host` header.
-    fn public_url(&self) -> Option<String>;
+  /// Run a request exactly as `POST /api/v1/rpc` would (already
+  /// authorized: the agent token was checked before the router, and only
+  /// commands for which [`allowed`] is true are ever sent).
+  async fn call(&self, req: Request) -> Response;
+  /// `public_url` from config (e.g. `http://pc.lan:7700`), used for links.
+  /// `None`: links use the request's `Host` header.
+  fn public_url(&self) -> Option<String>;
 }
 
 /// The commands an agent token may run (§14a). Queries are always allowed.
 pub fn allowed(cmd: &Command) -> bool {
-    matches!(cmd, Command::AckAlert { .. } | Command::Mute { .. } | Command::Unmute { .. } | Command::ArchiveRun { .. })
+  matches!(cmd, Command::AckAlert { .. } | Command::Mute { .. } | Command::Unmute { .. } | Command::ArchiveRun { .. })
 }
 
 /// Options for [`router_with`].
 #[derive(Debug, Clone, Default)]
 pub struct Options {
-    /// Accepted `Host` values (`host` or `host:port`) against DNS rebinding.
-    /// Empty (the default): any host. Auth by bearer token already stops a
-    /// rebinding page (it can't add the `Authorization` header); set this if
-    /// the server runs without auth.
-    pub allowed_hosts: Vec<String>,
+  /// Accepted `Host` values (`host` or `host:port`) against DNS rebinding.
+  /// Empty (the default): any host. Auth by bearer token already stops a
+  /// rebinding page (it can't add the `Authorization` header); set this if
+  /// the server runs without auth.
+  pub allowed_hosts: Vec<String>,
 }
 
 /// The MCP endpoint as an axum router with the route `/mcp` already in it:
 /// `app.merge(claudash_mcp::router(api).layer(agent_auth))`.
 pub fn router(api: Arc<dyn ApiHandle>) -> Router {
-    router_with(api, Options::default())
+  router_with(api, Options::default())
 }
 
 pub fn router_with(api: Arc<dyn ApiHandle>, opts: Options) -> Router {
-    Router::new().nest_service(PATH, service(api, opts))
+  Router::new().nest_service(PATH, service(api, opts))
 }
 
 /// The bare tower service (stateless Streamable HTTP, JSON responses), for
 /// mounting elsewhere with `nest_service`.
 pub fn service(api: Arc<dyn ApiHandle>, opts: Options) -> StreamableHttpService<ClaudashMcp, NeverSessionManager> {
-    let config = StreamableHttpServerConfig::default()
-        .with_legacy_session_mode(false)
-        .with_json_response(true)
-        .with_sse_keep_alive(None);
-    let config = if opts.allowed_hosts.is_empty() { config.disable_allowed_hosts() } else { config.with_allowed_hosts(opts.allowed_hosts) };
-    StreamableHttpService::new(move || Ok(ClaudashMcp::new(api.clone())), Arc::new(NeverSessionManager::default()), config)
+  let config = StreamableHttpServerConfig::default().with_legacy_session_mode(false).with_json_response(true).with_sse_keep_alive(None);
+  let config = if opts.allowed_hosts.is_empty() { config.disable_allowed_hosts() } else { config.with_allowed_hosts(opts.allowed_hosts) };
+  StreamableHttpService::new(move || Ok(ClaudashMcp::new(api.clone())), Arc::new(NeverSessionManager::default()), config)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use claudash_proto::api::MuteTarget;
+  use super::*;
+  use claudash_proto::api::MuteTarget;
 
-    #[test]
-    fn agent_commands() {
-        assert!(allowed(&Command::AckAlert { alert: 1 }));
-        assert!(allowed(&Command::ArchiveRun { run: "a/b".parse().unwrap(), archived: true }));
-        assert!(allowed(&Command::Unmute { target: MuteTarget::Rule { rule: "x".into() } }));
-        assert!(!allowed(&Command::DeleteRun { run: "a/b".parse().unwrap() }));
-        assert!(!allowed(&Command::DeleteProject { id: "x".into() }));
-        assert!(!allowed(&Command::ArchiveProject { id: "x".into(), archived: true }));
-        assert!(!allowed(&Command::Release { lease: 1 }));
-    }
+  #[test]
+  fn agent_commands() {
+    assert!(allowed(&Command::AckAlert { alert: 1 }));
+    assert!(allowed(&Command::ArchiveRun { run: "a/b".parse().unwrap(), archived: true }));
+    assert!(allowed(&Command::Unmute { target: MuteTarget::Rule { rule: "x".into() } }));
+    assert!(!allowed(&Command::DeleteRun { run: "a/b".parse().unwrap() }));
+    assert!(!allowed(&Command::DeleteProject { id: "x".into() }));
+    assert!(!allowed(&Command::ArchiveProject { id: "x".into(), archived: true }));
+    assert!(!allowed(&Command::Release { lease: 1 }));
+  }
 }

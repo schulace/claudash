@@ -10,11 +10,11 @@
 //! - `POST /api/v1/ingest` with NDJSON is only a decoder for
 //!   [`Command::Ingest`].
 
+use crate::Attrs;
 use crate::ingest::{Batch, Event, Level, ReportedState, Value};
 use crate::names::{MetricName, ResourceName, RunRef, Source};
 use crate::rules::{IngestRules, View, ViewScope};
 use crate::time::{Duration, Timestamp};
-use crate::Attrs;
 use serde::{Deserialize, Serialize};
 
 pub type RunId = u64;
@@ -31,8 +31,8 @@ pub const DEFAULT_LEASE_TTL: Duration = Duration::from_secs(5 * 60);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Query(Query),
-    Command(Command),
+  Query(Query),
+  Command(Command),
 }
 
 // ---------------------------------------------------------------- queries
@@ -42,46 +42,49 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "q", rename_all = "snake_case")]
 pub enum Query {
-    /// → [`Reply::Runs`]; updates: `run`, `run_removed`.
-    Runs(RunFilter),
-    /// → [`Reply::Run`]; updates: `run`, `series_added`.
-    Run { run: RunRef },
-    /// → [`Reply::Series`]; updates: `points` (raw only).
-    Series(SeriesQuery),
-    /// → [`Reply::Events`]; updates: `event`.
-    Events(EventQuery),
-    /// → [`Reply::Alerts`]; updates: `alert`.
-    Alerts { #[serde(default)] open_only: bool },
-    /// → [`Reply::Resources`]; updates: `resource`.
-    Resources,
-    /// → [`Reply::Lease`]; updates: `lease`. How a waiting client learns it
-    /// was granted.
-    Lease { lease: LeaseId },
-    /// Field catalog for a source: names, types seen, counts, rules.
-    /// → [`Reply::Fields`]; updates: `field`.
-    Fields { source: Source },
-    /// → [`Reply::IngestRules`].
-    IngestRules { source: Source },
-    /// → [`Reply::Views`]; updates: `view`.
-    Views { scope: Option<ViewScope> },
-    /// → [`Reply::Server`].
-    Server,
-    /// Alert rules in effect, read-only (they live in TOML).
-    /// → [`Reply::AlertRules`].
-    AlertRules,
-    /// Active mutes. → [`Reply::Mutes`]; updates: `mute`, `unmuted`.
-    Mutes,
-    /// Attr indexes created with [`Command::CreateAttrIndex`].
-    /// → [`Reply::AttrIndexes`].
-    AttrIndexes,
-    /// Every project with run counts and the user's priority, in display
-    /// order (priority, then most "needs you", then most recent).
-    /// → [`Reply::Projects`]; updates: `project`.
-    Projects {
-        /// Also list archived projects.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        include_archived: bool,
-    },
+  /// → [`Reply::Runs`]; updates: `run`, `run_removed`.
+  Runs(RunFilter),
+  /// → [`Reply::Run`]; updates: `run`, `series_added`.
+  Run { run: RunRef },
+  /// → [`Reply::Series`]; updates: `points` (raw only).
+  Series(SeriesQuery),
+  /// → [`Reply::Events`]; updates: `event`.
+  Events(EventQuery),
+  /// → [`Reply::Alerts`]; updates: `alert`.
+  Alerts {
+    #[serde(default)]
+    open_only: bool,
+  },
+  /// → [`Reply::Resources`]; updates: `resource`.
+  Resources,
+  /// → [`Reply::Lease`]; updates: `lease`. How a waiting client learns it
+  /// was granted.
+  Lease { lease: LeaseId },
+  /// Field catalog for a source: names, types seen, counts, rules.
+  /// → [`Reply::Fields`]; updates: `field`.
+  Fields { source: Source },
+  /// → [`Reply::IngestRules`].
+  IngestRules { source: Source },
+  /// → [`Reply::Views`]; updates: `view`.
+  Views { scope: Option<ViewScope> },
+  /// → [`Reply::Server`].
+  Server,
+  /// Alert rules in effect, read-only (they live in TOML).
+  /// → [`Reply::AlertRules`].
+  AlertRules,
+  /// Active mutes. → [`Reply::Mutes`]; updates: `mute`, `unmuted`.
+  Mutes,
+  /// Attr indexes created with [`Command::CreateAttrIndex`].
+  /// → [`Reply::AttrIndexes`].
+  AttrIndexes,
+  /// Every project with run counts and the user's priority, in display
+  /// order (priority, then most "needs you", then most recent).
+  /// → [`Reply::Projects`]; updates: `project`.
+  Projects {
+    /// Also list archived projects.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    include_archived: bool,
+  },
 }
 
 /// Whether a run query includes archived runs.
@@ -89,18 +92,18 @@ pub enum Query {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchivedFilter {
-    /// Leave archived runs (and runs in archived projects) out.
-    #[default]
-    Exclude,
-    Include,
-    /// Only archived runs.
-    Only,
+  /// Leave archived runs (and runs in archived projects) out.
+  #[default]
+  Exclude,
+  Include,
+  /// Only archived runs.
+  Only,
 }
 
 impl ArchivedFilter {
-    pub fn is_default(&self) -> bool {
-        *self == ArchivedFilter::Exclude
-    }
+  pub fn is_default(&self) -> bool {
+    *self == ArchivedFilter::Exclude
+  }
 }
 
 /// Run filters. Each condition uses an index where one exists (owner,
@@ -110,38 +113,38 @@ impl ArchivedFilter {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunFilter {
-    /// Glob on the source name, e.g. `train-*`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    /// Direct children of this run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<RunRef>,
-    /// All descendants of this run, at any depth.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub descendants_of: Option<RunRef>,
-    /// Runs in this project ([`crate::project`] id), own or inherited.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub status: Vec<RunStatus>,
-    /// Not in a final state (done / error).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub active: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_after: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_before: Option<Timestamp>,
-    /// Last message after this time: "recently active", including long runs
-    /// that finished recently.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_seen_after: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub attrs: Vec<AttrFilter>,
-    /// Default: archived runs are left out.
-    #[serde(default, skip_serializing_if = "ArchivedFilter::is_default")]
-    pub archived: ArchivedFilter,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub limit: Option<u32>,
+  /// Glob on the source name, e.g. `train-*`.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub source: Option<String>,
+  /// Direct children of this run.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub owner: Option<RunRef>,
+  /// All descendants of this run, at any depth.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub descendants_of: Option<RunRef>,
+  /// Runs in this project ([`crate::project`] id), own or inherited.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub project: Option<String>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub status: Vec<RunStatus>,
+  /// Not in a final state (done / error).
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub active: bool,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub started_after: Option<Timestamp>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub started_before: Option<Timestamp>,
+  /// Last message after this time: "recently active", including long runs
+  /// that finished recently.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub last_seen_after: Option<Timestamp>,
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub attrs: Vec<AttrFilter>,
+  /// Default: archived runs are left out.
+  #[serde(default, skip_serializing_if = "ArchivedFilter::is_default")]
+  pub archived: ArchivedFilter,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub limit: Option<u32>,
 }
 
 /// A condition on a run attr. `path` is a list of keys into the attrs
@@ -150,81 +153,81 @@ pub struct RunFilter {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttrFilter {
-    pub path: Vec<String>,
-    pub op: AttrOp,
-    /// Unused for `exists`.
-    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
-    pub value: serde_json::Value,
+  pub path: Vec<String>,
+  pub op: AttrOp,
+  /// Unused for `exists`.
+  #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+  pub value: serde_json::Value,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttrOp {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Exists,
+  Eq,
+  Ne,
+  Lt,
+  Le,
+  Gt,
+  Ge,
+  Exists,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeriesQuery {
-    pub run: RunRef,
-    pub names: Vec<MetricName>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<Timestamp>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to: Option<Timestamp>,
-    /// Target number of points per series. The server returns raw points
-    /// if there are fewer, otherwise pre-computed buckets.
-    #[serde(default = "default_max_points")]
-    pub max_points: u32,
+  pub run: RunRef,
+  pub names: Vec<MetricName>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub from: Option<Timestamp>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub to: Option<Timestamp>,
+  /// Target number of points per series. The server returns raw points
+  /// if there are fewer, otherwise pre-computed buckets.
+  #[serde(default = "default_max_points")]
+  pub max_points: u32,
 }
 
 fn default_max_points() -> u32 {
-    1500
+  1500
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EventQuery {
-    /// One run's events. Missing: events across all runs (the logs page),
-    /// narrowed by the filters below.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<RunRef>,
-    /// Include events of this run's descendants too (with `run`).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub descendants: bool,
-    /// Runs in this project (own or inherited).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    /// Glob on the source name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_level: Option<Level>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    /// Case-insensitive substring of the message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-    /// Default: events of archived runs are left out.
-    #[serde(default, skip_serializing_if = "ArchivedFilter::is_default")]
-    pub archived: ArchivedFilter,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub before: Option<Timestamp>,
-    #[serde(default = "default_event_limit")]
-    pub limit: u32,
+  /// One run's events. Missing: events across all runs (the logs page),
+  /// narrowed by the filters below.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub run: Option<RunRef>,
+  /// Include events of this run's descendants too (with `run`).
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub descendants: bool,
+  /// Runs in this project (own or inherited).
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub project: Option<String>,
+  /// Glob on the source name.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub source: Option<String>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub min_level: Option<Level>,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub name: Option<String>,
+  /// Case-insensitive substring of the message.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub text: Option<String>,
+  /// Default: events of archived runs are left out.
+  #[serde(default, skip_serializing_if = "ArchivedFilter::is_default")]
+  pub archived: ArchivedFilter,
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub before: Option<Timestamp>,
+  #[serde(default = "default_event_limit")]
+  pub limit: u32,
 }
 
 fn default_event_limit() -> u32 {
-    200
+  200
 }
 
 // ---------------------------------------------------------------- commands
@@ -233,59 +236,93 @@ fn default_event_limit() -> u32 {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
-    /// → [`Reply::Ingested`].
-    Ingest(Batch),
-    /// → [`Reply::Ok`].
-    AckAlert { alert: AlertId },
-    /// → [`Reply::Ok`].
-    Mute { target: MuteTarget, #[serde(rename = "for")] for_: Duration },
-    /// → [`Reply::Ok`].
-    Unmute { target: MuteTarget },
-    /// → [`Reply::Lease`]: granted, or queued with its position. With
-    /// `wait`, an HTTP call blocks up to that long for a grant and then
-    /// returns the lease as it is (still `queued` if the wait ran out, so
-    /// the caller has the id to release/cancel it). Over WebSocket, watch
-    /// [`Query::Lease`] instead.
-    Acquire(AcquireReq),
-    /// Extend a lease's expiry by its ttl. → [`Reply::Lease`].
-    Renew { lease: LeaseId },
-    /// → [`Reply::Ok`]. Also cancels a queued request.
-    Release { lease: LeaseId },
-    /// → [`Reply::Ok`].
-    PutIngestRules(IngestRules),
-    /// → [`Reply::Ok`].
-    PutView(View),
-    /// → [`Reply::Ok`].
-    DeleteView { scope: ViewScope },
-    /// Add an index on a run attr path, for fast [`AttrFilter`]s.
-    /// → [`Reply::Ok`].
-    CreateAttrIndex { path: Vec<String> },
-    DropAttrIndex { path: Vec<String> },
-    /// Delete a run and everything under it (series, events, children
-    /// are kept but lose their owner link). → [`Reply::Ok`].
-    DeleteRun { run: RunRef },
-    /// Set a project's priority and label. → [`Reply::Ok`].
-    PutProject(ProjectSettings),
-    /// Archive or unarchive a run: hidden from the overview and default
-    /// queries, data kept. A `running`, `idle` or `needs_input` state that
-    /// reopens it also unarchives it; a repeated `done` or `error` doesn't.
-    /// → [`Reply::Ok`].
-    ArchiveRun { run: RunRef, archived: bool },
-    /// Give a run your own title (the UI's rename), or `null` to go back to the
-    /// producer's. Yours wins over later `relay describe` or prompt titles.
-    /// → [`Reply::Ok`].
-    SetRunTitle { run: RunRef, title: Option<String> },
-    /// Take a run out of "needs you" (and resolve its alerts) until its status
-    /// changes, or bring it back with `dismissed: false`. → [`Reply::Ok`].
-    DismissRun { run: RunRef, dismissed: bool },
-    /// Archive or unarchive a project: all its runs are treated as
-    /// archived. A new run arriving in it unarchives the project.
-    /// → [`Reply::Ok`].
-    ArchiveProject { id: String, archived: bool },
-    /// Delete a project's runs (own or inherited project), their series and
-    /// events, and its settings. Runs in other projects that were owned by
-    /// them lose their owner link. → [`Reply::Deleted`].
-    DeleteProject { id: String },
+  /// → [`Reply::Ingested`].
+  Ingest(Batch),
+  /// → [`Reply::Ok`].
+  AckAlert {
+    alert: AlertId,
+  },
+  /// → [`Reply::Ok`].
+  Mute {
+    target: MuteTarget,
+    #[serde(rename = "for")]
+    for_: Duration,
+  },
+  /// → [`Reply::Ok`].
+  Unmute {
+    target: MuteTarget,
+  },
+  /// → [`Reply::Lease`]: granted, or queued with its position. With
+  /// `wait`, an HTTP call blocks up to that long for a grant and then
+  /// returns the lease as it is (still `queued` if the wait ran out, so
+  /// the caller has the id to release/cancel it). Over WebSocket, watch
+  /// [`Query::Lease`] instead.
+  Acquire(AcquireReq),
+  /// Extend a lease's expiry by its ttl. → [`Reply::Lease`].
+  Renew {
+    lease: LeaseId,
+  },
+  /// → [`Reply::Ok`]. Also cancels a queued request.
+  Release {
+    lease: LeaseId,
+  },
+  /// → [`Reply::Ok`].
+  PutIngestRules(IngestRules),
+  /// → [`Reply::Ok`].
+  PutView(View),
+  /// → [`Reply::Ok`].
+  DeleteView {
+    scope: ViewScope,
+  },
+  /// Add an index on a run attr path, for fast [`AttrFilter`]s.
+  /// → [`Reply::Ok`].
+  CreateAttrIndex {
+    path: Vec<String>,
+  },
+  DropAttrIndex {
+    path: Vec<String>,
+  },
+  /// Delete a run and everything under it (series, events, children
+  /// are kept but lose their owner link). → [`Reply::Ok`].
+  DeleteRun {
+    run: RunRef,
+  },
+  /// Set a project's priority and label. → [`Reply::Ok`].
+  PutProject(ProjectSettings),
+  /// Archive or unarchive a run: hidden from the overview and default
+  /// queries, data kept. A `running`, `idle` or `needs_input` state that
+  /// reopens it also unarchives it; a repeated `done` or `error` doesn't.
+  /// → [`Reply::Ok`].
+  ArchiveRun {
+    run: RunRef,
+    archived: bool,
+  },
+  /// Give a run your own title (the UI's rename), or `null` to go back to the
+  /// producer's. Yours wins over later `relay describe` or prompt titles.
+  /// → [`Reply::Ok`].
+  SetRunTitle {
+    run: RunRef,
+    title: Option<String>,
+  },
+  /// Take a run out of "needs you" (and resolve its alerts) until its status
+  /// changes, or bring it back with `dismissed: false`. → [`Reply::Ok`].
+  DismissRun {
+    run: RunRef,
+    dismissed: bool,
+  },
+  /// Archive or unarchive a project: all its runs are treated as
+  /// archived. A new run arriving in it unarchives the project.
+  /// → [`Reply::Ok`].
+  ArchiveProject {
+    id: String,
+    archived: bool,
+  },
+  /// Delete a project's runs (own or inherited project), their series and
+  /// events, and its settings. Runs in other projects that were owned by
+  /// them lose their owner link. → [`Reply::Deleted`].
+  DeleteProject {
+    id: String,
+  },
 }
 
 /// How much the user cares about a project. Orders the dashboard; `hidden`
@@ -294,68 +331,68 @@ pub enum Command {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectPriority {
-    Pinned,
-    High,
-    #[default]
-    Normal,
-    Low,
-    Hidden,
+  Pinned,
+  High,
+  #[default]
+  Normal,
+  Low,
+  Hidden,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectSettings {
-    /// [`crate::project`] id.
-    pub id: String,
-    #[serde(default)]
-    pub priority: ProjectPriority,
-    /// Display name instead of the repo name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+  /// [`crate::project`] id.
+  pub id: String,
+  #[serde(default)]
+  pub priority: ProjectPriority,
+  /// Display name instead of the repo name.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub label: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mute", rename_all = "snake_case", deny_unknown_fields)]
 pub enum MuteTarget {
-    Run { run: RunRef },
-    Source { source: Source },
-    Rule { rule: String },
+  Run { run: RunRef },
+  Source { source: Source },
+  Rule { rule: String },
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AcquireReq {
-    pub resource: ResourceName,
-    pub mode: LockMode,
-    /// The run that will hold the lease. If it ends or goes `lost`, the
-    /// lease is released.
-    pub holder: RunRef,
-    /// Lease lifetime without renewal. Default [`DEFAULT_LEASE_TTL`] (5m);
-    /// the relay renews every ttl/3.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ttl: Option<Duration>,
-    /// HTTP only: block up to this long waiting for a grant.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait: Option<Duration>,
-    /// Higher goes first; equal priorities are first come, first served.
-    #[serde(default)]
-    pub priority: i32,
-    /// Shown in the UI: "cargo bench --bench detector".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+  pub resource: ResourceName,
+  pub mode: LockMode,
+  /// The run that will hold the lease. If it ends or goes `lost`, the
+  /// lease is released.
+  pub holder: RunRef,
+  /// Lease lifetime without renewal. Default [`DEFAULT_LEASE_TTL`] (5m);
+  /// the relay renews every ttl/3.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub ttl: Option<Duration>,
+  /// HTTP only: block up to this long waiting for a grant.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub wait: Option<Duration>,
+  /// Higher goes first; equal priorities are first come, first served.
+  #[serde(default)]
+  pub priority: i32,
+  /// Shown in the UI: "cargo bench --bench detector".
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub note: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LockMode {
-    /// Counts 1 against the resource's capacity.
-    Shared,
-    /// Needs the resource to have no other holders.
-    Exclusive,
+  /// Counts 1 against the resource's capacity.
+  Shared,
+  /// Needs the resource to have no other holders.
+  Exclusive,
 }
 
 // ---------------------------------------------------------------- replies
@@ -367,56 +404,84 @@ pub enum LockMode {
 #[serde(rename_all = "snake_case")]
 #[allow(clippy::large_enum_variant)]
 pub enum Response {
-    Ok(Reply),
-    Error(ApiError),
+  Ok(Reply),
+  Error(ApiError),
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApiError {
-    pub code: ErrorCode,
-    pub message: String,
+  pub code: ErrorCode,
+  pub message: String,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
-    BadRequest,
-    Unauthorized,
-    NotFound,
-    Conflict,
-    /// The server gave up waiting on something internal. (`Acquire` with a
-    /// `wait` that runs out is *not* an error: it returns the queued lease.)
-    Timeout,
-    Internal,
+  BadRequest,
+  Unauthorized,
+  NotFound,
+  Conflict,
+  /// The server gave up waiting on something internal. (`Acquire` with a
+  /// `wait` that runs out is *not* an error: it returns the queued lease.)
+  Timeout,
+  Internal,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
-    Ok,
-    Runs { runs: Vec<RunSummary> },
-    Run(Box<RunDetail>),
-    Series { series: Vec<SeriesData> },
-    Events { events: Vec<EventView> },
-    Alerts { alerts: Vec<AlertView> },
-    Resources { resources: Vec<ResourceView> },
-    Lease(LeaseView),
-    Fields { fields: Vec<FieldInfo> },
-    IngestRules(IngestRules),
-    Views { views: Vec<View> },
-    Server(ServerInfo),
-    Ingested { accepted: u32, duplicates: u32, rejected: Vec<Rejected> },
-    AlertRules { rules: Vec<AlertRuleView> },
-    Mutes { mutes: Vec<MuteView> },
-    /// Each index is a path of keys into run attrs.
-    AttrIndexes { paths: Vec<Vec<String>> },
-    Projects { projects: Vec<ProjectInfo> },
-    /// What a delete removed.
-    Deleted { runs: u32 },
+  Ok,
+  Runs {
+    runs: Vec<RunSummary>,
+  },
+  Run(Box<RunDetail>),
+  Series {
+    series: Vec<SeriesData>,
+  },
+  Events {
+    events: Vec<EventView>,
+  },
+  Alerts {
+    alerts: Vec<AlertView>,
+  },
+  Resources {
+    resources: Vec<ResourceView>,
+  },
+  Lease(LeaseView),
+  Fields {
+    fields: Vec<FieldInfo>,
+  },
+  IngestRules(IngestRules),
+  Views {
+    views: Vec<View>,
+  },
+  Server(ServerInfo),
+  Ingested {
+    accepted: u32,
+    duplicates: u32,
+    rejected: Vec<Rejected>,
+  },
+  AlertRules {
+    rules: Vec<AlertRuleView>,
+  },
+  Mutes {
+    mutes: Vec<MuteView>,
+  },
+  /// Each index is a path of keys into run attrs.
+  AttrIndexes {
+    paths: Vec<Vec<String>>,
+  },
+  Projects {
+    projects: Vec<ProjectInfo>,
+  },
+  /// What a delete removed.
+  Deleted {
+    runs: u32,
+  },
 }
 
 /// Pushed to a watcher after the first reply.
@@ -424,31 +489,37 @@ pub enum Reply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "update", rename_all = "snake_case")]
 pub enum Update {
-    Run(Box<RunSummary>),
-    RunRemoved { id: RunId },
-    SeriesAdded(SeriesInfo),
-    Points(SeriesData),
-    Event(EventView),
-    Alert(AlertView),
-    Resource(ResourceView),
-    Lease(LeaseView),
-    Field(FieldInfo),
-    View(View),
-    ViewRemoved { scope: ViewScope },
-    Mute(MuteView),
-    Unmuted { target: MuteTarget },
-    /// A project's counts or settings changed (or it appeared).
-    Project(ProjectInfo),
-    /// The watcher fell too far behind; it should watch again for a fresh
-    /// first reply.
-    Resync,
+  Run(Box<RunSummary>),
+  RunRemoved {
+    id: RunId,
+  },
+  SeriesAdded(SeriesInfo),
+  Points(SeriesData),
+  Event(EventView),
+  Alert(AlertView),
+  Resource(ResourceView),
+  Lease(LeaseView),
+  Field(FieldInfo),
+  View(View),
+  ViewRemoved {
+    scope: ViewScope,
+  },
+  Mute(MuteView),
+  Unmuted {
+    target: MuteTarget,
+  },
+  /// A project's counts or settings changed (or it appeared).
+  Project(ProjectInfo),
+  /// The watcher fell too far behind; it should watch again for a fresh
+  /// first reply.
+  Resync,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rejected {
-    pub index: u32,
-    pub message: String,
+  pub index: u32,
+  pub message: String,
 }
 
 /// A run's state as the server sees it: what producers report, plus what
@@ -457,22 +528,22 @@ pub struct Rejected {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
-    Running,
-    Idle,
-    NeedsInput,
-    Error,
-    Done,
-    /// Derived: the process is alive (relay heartbeat says so) but nothing
-    /// else has arrived for `silent_after`. Probably stuck.
-    Silent,
-    /// Derived: nothing at all, not even heartbeats, for 3x `expect`.
-    Lost,
-    /// Derived: an idle agent whose job it is waiting on (an awaited child run)
-    /// is still running. Doesn't need you; back to idle when the job ends.
-    Waiting,
-    /// Derived: waiting in a lock's queue (`RunSummary.lock` says which).
-    /// Not stalled and not needing you: it goes on when the lock is free.
-    Queued,
+  Running,
+  Idle,
+  NeedsInput,
+  Error,
+  Done,
+  /// Derived: the process is alive (relay heartbeat says so) but nothing
+  /// else has arrived for `silent_after`. Probably stuck.
+  Silent,
+  /// Derived: nothing at all, not even heartbeats, for 3x `expect`.
+  Lost,
+  /// Derived: an idle agent whose job it is waiting on (an awaited child run)
+  /// is still running. Doesn't need you; back to idle when the job ends.
+  Waiting,
+  /// Derived: waiting in a lock's queue (`RunSummary.lock` says which).
+  /// Not stalled and not needing you: it goes on when the lock is free.
+  Queued,
 }
 
 /// The lock a run waits for, else the one it holds. Waiting wins: that is
@@ -480,83 +551,83 @@ pub enum RunStatus {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunLock {
-    pub resource: ResourceName,
-    /// It holds the lock; `false`: it's waiting in the queue.
-    pub holding: bool,
-    /// When it got the lock, or asked for it.
-    pub since: Timestamp,
-    /// While waiting: its place in the queue (1 = next).
-    pub position: Option<u32>,
+  pub resource: ResourceName,
+  /// It holds the lock; `false`: it's waiting in the queue.
+  pub holding: bool,
+  /// When it got the lock, or asked for it.
+  pub since: Timestamp,
+  /// While waiting: its place in the queue (1 = next).
+  pub position: Option<u32>,
 }
 
 impl From<ReportedState> for RunStatus {
-    fn from(s: ReportedState) -> Self {
-        match s {
-            ReportedState::Running => RunStatus::Running,
-            ReportedState::Idle => RunStatus::Idle,
-            ReportedState::NeedsInput => RunStatus::NeedsInput,
-            ReportedState::Error => RunStatus::Error,
-            ReportedState::Done => RunStatus::Done,
-        }
+  fn from(s: ReportedState) -> Self {
+    match s {
+      ReportedState::Running => RunStatus::Running,
+      ReportedState::Idle => RunStatus::Idle,
+      ReportedState::NeedsInput => RunStatus::NeedsInput,
+      ReportedState::Error => RunStatus::Error,
+      ReportedState::Done => RunStatus::Done,
     }
+  }
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSummary {
-    pub id: RunId,
-    pub run: RunRef,
-    /// The user's title if they set one, else the producer's.
-    pub title: Option<String>,
-    /// `title` is the user's own (set in the UI); clearing it brings back the producer's.
-    pub title_by_user: bool,
-    /// Parent run (the first owner seen).
-    pub owner: Option<RunRef>,
-    /// Project id: the run's own `attrs.project`, else inherited from the
-    /// nearest owner that has one.
-    pub project: Option<String>,
-    /// Archived itself, or its project is archived.
-    pub archived: bool,
-    /// When it was archived (for "recently archived"); `None` if it isn't.
-    pub archived_at: Option<Timestamp>,
-    /// With status `waiting`: the child run it waits on.
-    pub waiting_on: Option<RunRef>,
-    /// The user dismissed it from "needs you"; cleared when its status changes.
-    pub dismissed: bool,
-    /// The lock it waits for (status `queued`) or holds.
-    pub lock: Option<RunLock>,
-    pub status: RunStatus,
-    pub status_since: Timestamp,
-    pub reason: Option<String>,
-    pub first_seen: Timestamp,
-    pub last_seen: Timestamp,
-    /// The run's message counter so far.
-    pub n: u64,
-    pub attrs: Attrs,
-    /// Latest value of each series, so overview cards and progress bars
-    /// don't need a series query.
-    pub latest: std::collections::BTreeMap<MetricName, Value>,
+  pub id: RunId,
+  pub run: RunRef,
+  /// The user's title if they set one, else the producer's.
+  pub title: Option<String>,
+  /// `title` is the user's own (set in the UI); clearing it brings back the producer's.
+  pub title_by_user: bool,
+  /// Parent run (the first owner seen).
+  pub owner: Option<RunRef>,
+  /// Project id: the run's own `attrs.project`, else inherited from the
+  /// nearest owner that has one.
+  pub project: Option<String>,
+  /// Archived itself, or its project is archived.
+  pub archived: bool,
+  /// When it was archived (for "recently archived"); `None` if it isn't.
+  pub archived_at: Option<Timestamp>,
+  /// With status `waiting`: the child run it waits on.
+  pub waiting_on: Option<RunRef>,
+  /// The user dismissed it from "needs you"; cleared when its status changes.
+  pub dismissed: bool,
+  /// The lock it waits for (status `queued`) or holds.
+  pub lock: Option<RunLock>,
+  pub status: RunStatus,
+  pub status_since: Timestamp,
+  pub reason: Option<String>,
+  pub first_seen: Timestamp,
+  pub last_seen: Timestamp,
+  /// The run's message counter so far.
+  pub n: u64,
+  pub attrs: Attrs,
+  /// Latest value of each series, so overview cards and progress bars
+  /// don't need a series query.
+  pub latest: std::collections::BTreeMap<MetricName, Value>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunDetail {
-    pub summary: RunSummary,
-    pub series: Vec<SeriesInfo>,
-    pub children: Vec<RunSummary>,
-    /// The owner chain up to the root, nearest first.
-    pub ancestors: Vec<RunRef>,
+  pub summary: RunSummary,
+  pub series: Vec<SeriesInfo>,
+  pub children: Vec<RunSummary>,
+  /// The owner chain up to the root, nearest first.
+  pub ancestors: Vec<RunRef>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SeriesInfo {
-    pub run: RunRef,
-    pub name: MetricName,
-    pub count: u64,
-    pub first: Timestamp,
-    pub last: Timestamp,
-    pub last_value: Value,
+  pub run: RunRef,
+  pub name: MetricName,
+  pub count: u64,
+  pub first: Timestamp,
+  pub last: Timestamp,
+  pub last_value: Value,
 }
 
 /// Chart data in columns (uPlot-friendly). Times are integer microseconds
@@ -565,300 +636,305 @@ pub struct SeriesInfo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 pub enum SeriesData {
-    Raw {
-        run: RunRef,
-        name: MetricName,
-        ts_us: Vec<i64>,
-        n: Vec<u64>,
-        step: Vec<Option<f64>>,
-        value: Vec<Value>,
-    },
-    Buckets {
-        run: RunRef,
-        name: MetricName,
-        width: Duration,
-        /// Bucket start times.
-        ts_us: Vec<i64>,
-        count: Vec<u64>,
-        min: Vec<Value>,
-        max: Vec<Value>,
-        avg: Vec<Value>,
-        last: Vec<Value>,
-        /// Last `n` in each bucket, so views can line series up by message.
-        last_n: Vec<u64>,
-    },
+  Raw {
+    run: RunRef,
+    name: MetricName,
+    ts_us: Vec<i64>,
+    n: Vec<u64>,
+    step: Vec<Option<f64>>,
+    value: Vec<Value>,
+  },
+  Buckets {
+    run: RunRef,
+    name: MetricName,
+    width: Duration,
+    /// Bucket start times.
+    ts_us: Vec<i64>,
+    count: Vec<u64>,
+    min: Vec<Value>,
+    max: Vec<Value>,
+    avg: Vec<Value>,
+    last: Vec<Value>,
+    /// Last `n` in each bucket, so views can line series up by message.
+    last_n: Vec<u64>,
+  },
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventView {
-    pub run: RunRef,
-    pub ts: Timestamp,
-    pub level: Level,
-    #[serde(flatten)]
-    pub event: Event,
+  pub run: RunRef,
+  pub ts: Timestamp,
+  pub level: Level,
+  #[serde(flatten)]
+  pub event: Event,
 }
 
 /// What the server knows about one field of a source.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FieldInfo {
-    pub source: Source,
-    pub field: crate::names::FieldName,
-    /// Kinds seen so far, with counts: `{"num": 812, "str": 3}`.
-    pub seen: std::collections::BTreeMap<String, u64>,
-    pub first_seen: Timestamp,
-    pub last_seen: Timestamp,
-    /// A few recent raw values, for the UI's "what is this?" prompt.
-    pub samples: Vec<crate::ingest::Scalar>,
-    /// The rule in effect, if any.
-    pub rule: Option<crate::rules::FieldRule>,
-    /// The server's guess, shown as a suggestion only, e.g.
-    /// `timestamp unix_s` for a numeric `time` field near the current time.
-    pub suggestion: Option<crate::rules::FieldUse>,
+  pub source: Source,
+  pub field: crate::names::FieldName,
+  /// Kinds seen so far, with counts: `{"num": 812, "str": 3}`.
+  pub seen: std::collections::BTreeMap<String, u64>,
+  pub first_seen: Timestamp,
+  pub last_seen: Timestamp,
+  /// A few recent raw values, for the UI's "what is this?" prompt.
+  pub samples: Vec<crate::ingest::Scalar>,
+  /// The rule in effect, if any.
+  pub rule: Option<crate::rules::FieldRule>,
+  /// The server's guess, shown as a suggestion only, e.g.
+  /// `timestamp unix_s` for a numeric `time` field near the current time.
+  pub suggestion: Option<crate::rules::FieldUse>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AlertState {
-    /// Condition true, still inside the rule's `for` window.
-    Pending,
-    Firing,
-    Resolved,
+  /// Condition true, still inside the rule's `for` window.
+  Pending,
+  Firing,
+  Resolved,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlertView {
-    pub id: AlertId,
-    pub rule: String,
-    pub run: RunRef,
-    pub state: AlertState,
-    pub since: Timestamp,
-    pub acked: bool,
-    pub message: String,
-    /// Channel names from the rule's `notify`.
-    pub notify: Vec<String>,
-    /// One of `notify` is a `browser` channel: the UI should raise a
-    /// browser notification.
-    pub browser: bool,
+  pub id: AlertId,
+  pub rule: String,
+  pub run: RunRef,
+  pub state: AlertState,
+  pub since: Timestamp,
+  pub acked: bool,
+  pub message: String,
+  /// Channel names from the rule's `notify`.
+  pub notify: Vec<String>,
+  /// One of `notify` is a `browser` channel: the UI should raise a
+  /// browser notification.
+  pub browser: bool,
 }
 
 /// An alert rule as loaded from TOML, for read-only display.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlertRuleView {
-    pub name: String,
-    pub notify: Vec<String>,
-    pub browser: bool,
-    pub priority: Option<String>,
-    /// The whole rule as JSON (`match`, `when`, `for`, `repeat`, ...).
-    pub rule: serde_json::Value,
+  pub name: String,
+  pub notify: Vec<String>,
+  pub browser: bool,
+  pub priority: Option<String>,
+  /// The whole rule as JSON (`match`, `when`, `for`, `repeat`, ...).
+  pub rule: serde_json::Value,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MuteView {
-    pub target: MuteTarget,
-    pub until: Timestamp,
+  pub target: MuteTarget,
+  pub until: Timestamp,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProjectInfo {
-    pub id: String,
-    /// `label` if set, else the repo name from runs' `project_name`.
-    pub name: String,
-    pub priority: ProjectPriority,
-    pub label: Option<String>,
-    /// Root directories seen for it (one per checkout/machine).
-    pub roots: Vec<String>,
-    /// Runs in the project, active ones, and those in a "needs you" state
-    /// (needs_input, idle agents, error, silent, lost).
-    pub runs: u32,
-    pub active: u32,
-    pub needs_you: u32,
-    pub last_seen: Option<Timestamp>,
-    pub archived: bool,
+  pub id: String,
+  /// `label` if set, else the repo name from runs' `project_name`.
+  pub name: String,
+  pub priority: ProjectPriority,
+  pub label: Option<String>,
+  /// Root directories seen for it (one per checkout/machine).
+  pub roots: Vec<String>,
+  /// Runs in the project, active ones, and those in a "needs you" state
+  /// (needs_input, idle agents, error, silent, lost).
+  pub runs: u32,
+  pub active: u32,
+  pub needs_you: u32,
+  pub last_seen: Option<Timestamp>,
+  pub archived: bool,
 }
 
 /// Run attr keys with fixed meanings.
 pub mod attrs {
-    /// Project id ([`crate::project`]). Set by the relay from the run's
-    /// working directory.
-    pub const PROJECT: &str = "project";
-    /// Repo name for display.
-    pub const PROJECT_NAME: &str = "project_name";
-    /// The checkout's root directory on the machine that sent it.
-    pub const PROJECT_ROOT: &str = "project_root";
-    /// Where the project lives: `<host>:<normalized root>`
-    /// ([`crate::project::location`]). The server maps each location to
-    /// one project, so a folder that becomes a git repo, gets a remote, or
-    /// has its remote renamed keeps its project (its old id is merged in).
-    pub const PROJECT_LOC: &str = "project_loc";
-    /// The run's working directory.
-    pub const CWD: &str = "cwd";
-    /// Process id of a wrapped process (relay).
-    pub const PID: &str = "pid";
-    /// Where a Claude Code session can be opened: `https://claude.ai/code/session_…`
-    /// for cloud sessions and while Remote Control is connected. Missing for
-    /// local-only sessions (no documented link exists for those).
-    pub const CLAUDE_URL: &str = "claude_url";
-    /// Best guess at the surface: `cloud`, `remote_control`, or the
-    /// (undocumented) `CLAUDE_CODE_ENTRYPOINT` value, e.g. `claude-desktop`, `cli`.
-    pub const CLAUDE_SURFACE: &str = "claude_surface";
-    /// The session's title, to find it in the Claude app's sidebar.
-    pub const CLAUDE_TITLE: &str = "claude_title";
-    /// Shell command that resumes the session in a terminal:
-    /// `claude --resume <session_id>`.
-    pub const CLAUDE_RESUME: &str = "claude_resume";
-    /// Opens the session in the Claude desktop app on the machine that runs
-    /// it: `claude://code/continue?session=local_…` (from the undocumented
-    /// `CLAUDE_CODE_HOST_SESSION_ID`). Works only in a browser on that machine.
-    pub const CLAUDE_APP_URL: &str = "claude_app_url";
-    /// An agent session finished a turn and is waiting for you (`true`, set
-    /// at Stop), as opposed to a session that was just opened or resumed and
-    /// hasn't been given anything yet (`false`). Only the former needs you.
-    pub const CLAUDE_TURN_ENDED: &str = "claude_turn_ended";
-    /// The run's owner (an agent) can't go on until this run ends: `true` when
-    /// the agent started it as a background task (Claude Code wakes the agent
-    /// when it exits) or with `relay run --awaited`; `false` with `--service`.
-    pub const AWAITED: &str = "awaited";
-    /// What the run is working towards, in one sentence. Agents report it
-    /// with `claudash relay describe --goal …`.
-    pub const GOAL: &str = "goal";
+  /// Project id ([`crate::project`]). Set by the relay from the run's
+  /// working directory.
+  pub const PROJECT: &str = "project";
+  /// Repo name for display.
+  pub const PROJECT_NAME: &str = "project_name";
+  /// The checkout's root directory on the machine that sent it.
+  pub const PROJECT_ROOT: &str = "project_root";
+  /// Where the project lives: `<host>:<normalized root>`
+  /// ([`crate::project::location`]). The server maps each location to
+  /// one project, so a folder that becomes a git repo, gets a remote, or
+  /// has its remote renamed keeps its project (its old id is merged in).
+  pub const PROJECT_LOC: &str = "project_loc";
+  /// The run's working directory.
+  pub const CWD: &str = "cwd";
+  /// Process id of a wrapped process (relay).
+  pub const PID: &str = "pid";
+  /// Where a Claude Code session can be opened: `https://claude.ai/code/session_…`
+  /// for cloud sessions and while Remote Control is connected. Missing for
+  /// local-only sessions (no documented link exists for those).
+  pub const CLAUDE_URL: &str = "claude_url";
+  /// Best guess at the surface: `cloud`, `remote_control`, or the
+  /// (undocumented) `CLAUDE_CODE_ENTRYPOINT` value, e.g. `claude-desktop`, `cli`.
+  pub const CLAUDE_SURFACE: &str = "claude_surface";
+  /// The session's title, to find it in the Claude app's sidebar.
+  pub const CLAUDE_TITLE: &str = "claude_title";
+  /// Shell command that resumes the session in a terminal:
+  /// `claude --resume <session_id>`.
+  pub const CLAUDE_RESUME: &str = "claude_resume";
+  /// Opens the session in the Claude desktop app on the machine that runs
+  /// it: `claude://code/continue?session=local_…` (from the undocumented
+  /// `CLAUDE_CODE_HOST_SESSION_ID`). Works only in a browser on that machine.
+  pub const CLAUDE_APP_URL: &str = "claude_app_url";
+  /// An agent session finished a turn and is waiting for you (`true`, set
+  /// at Stop), as opposed to a session that was just opened or resumed and
+  /// hasn't been given anything yet (`false`). Only the former needs you.
+  pub const CLAUDE_TURN_ENDED: &str = "claude_turn_ended";
+  /// The run's owner (an agent) can't go on until this run ends: `true` when
+  /// the agent started it as a background task (Claude Code wakes the agent
+  /// when it exits) or with `relay run --awaited`; `false` with `--service`.
+  pub const AWAITED: &str = "awaited";
+  /// What the run is working towards, in one sentence. Agents report it
+  /// with `claudash relay describe --goal …`.
+  pub const GOAL: &str = "goal";
 }
 
 /// Names of events the server and relay record themselves, with the shape
 /// of their `attrs`. Producers may use any other names.
 pub mod events {
-    /// Status change. attrs: `{status, from (null first), reason}`.
-    pub const STATUS: &str = "status";
-    /// A message reopened a done/error run. attrs: `{from}`.
-    pub const REOPENED: &str = "reopened";
-    /// A string field changed a run attr. attrs: `{key, from, to}`.
-    pub const ATTR_CHANGED: &str = "attr_changed";
-    /// A later message named a different owner than the run's parent.
-    pub const OWNER_CONFLICT: &str = "owner_conflict";
-    /// An owner link would have made a cycle; ignored.
-    pub const OWNER_CYCLE: &str = "owner_cycle";
-    /// Alert transition. attrs: `{alert, rule, state, acked}`.
-    pub const ALERT: &str = "alert";
-    /// A notification channel failed after retries.
-    pub const ALERT_NOTIFY_FAILED: &str = "alert_notify_failed";
-    /// A record's free text. attrs: `{stream}`.
-    pub const LOG: &str = "log";
-    /// A wrapped process exited (relay). attrs: `{code, stderr_tail}`.
-    pub const EXIT: &str = "exit";
-    /// An agent tool call (relay hooks). attrs: `{tool, ...}`.
-    pub const TOOL_USE: &str = "tool_use";
-    /// The relay dropped queued data (spool full). attrs: counts per run.
-    pub const RELAY_DROPPED: &str = "relay_dropped";
-    /// The relay couldn't parse some lines. attrs: counts and samples.
-    pub const PARSE_ERRORS: &str = "parse_errors";
-    /// A run or project was archived or unarchived. attrs: `{archived, by}`
-    /// where `by` is `user`, `reopened` or `new_run`.
-    pub const ARCHIVED: &str = "archived";
-    /// A project was merged into another, because one of its locations now
-    /// reports the other's id (on the `claudash/server` run).
-    /// attrs: `{from, to, location}`.
-    pub const PROJECT_MOVED: &str = "project_moved";
+  /// Status change. attrs: `{status, from (null first), reason}`.
+  pub const STATUS: &str = "status";
+  /// A message reopened a done/error run. attrs: `{from}`.
+  pub const REOPENED: &str = "reopened";
+  /// A string field changed a run attr. attrs: `{key, from, to}`.
+  pub const ATTR_CHANGED: &str = "attr_changed";
+  /// A later message named a different owner than the run's parent.
+  pub const OWNER_CONFLICT: &str = "owner_conflict";
+  /// An owner link would have made a cycle; ignored.
+  pub const OWNER_CYCLE: &str = "owner_cycle";
+  /// Alert transition. attrs: `{alert, rule, state, acked}`.
+  pub const ALERT: &str = "alert";
+  /// A notification channel failed after retries.
+  pub const ALERT_NOTIFY_FAILED: &str = "alert_notify_failed";
+  /// A record's free text. attrs: `{stream}`.
+  pub const LOG: &str = "log";
+  /// A wrapped process exited (relay). attrs: `{code, stderr_tail}`.
+  pub const EXIT: &str = "exit";
+  /// An agent tool call (relay hooks). attrs: `{tool, ...}`.
+  pub const TOOL_USE: &str = "tool_use";
+  /// The relay dropped queued data (spool full). attrs: counts per run.
+  pub const RELAY_DROPPED: &str = "relay_dropped";
+  /// The relay couldn't parse some lines. attrs: counts and samples.
+  pub const PARSE_ERRORS: &str = "parse_errors";
+  /// A run or project was archived or unarchived. attrs: `{archived, by}`
+  /// where `by` is `user`, `reopened` or `new_run`.
+  pub const ARCHIVED: &str = "archived";
+  /// A project was merged into another, because one of its locations now
+  /// reports the other's id (on the `claudash/server` run).
+  /// attrs: `{from, to, location}`.
+  pub const PROJECT_MOVED: &str = "project_moved";
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceView {
-    pub name: ResourceName,
-    pub capacity: u32,
-    pub holders: Vec<LeaseView>,
-    /// In grant order.
-    pub queue: Vec<LeaseView>,
+  pub name: ResourceName,
+  pub capacity: u32,
+  pub holders: Vec<LeaseView>,
+  /// In grant order.
+  pub queue: Vec<LeaseView>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeaseView {
-    pub id: LeaseId,
-    pub resource: ResourceName,
-    pub mode: LockMode,
-    pub holder: RunRef,
-    pub state: LeaseState,
-    pub priority: i32,
-    pub note: Option<String>,
-    pub requested: Timestamp,
-    pub expires: Option<Timestamp>,
+  pub id: LeaseId,
+  pub resource: ResourceName,
+  pub mode: LockMode,
+  pub holder: RunRef,
+  pub state: LeaseState,
+  pub priority: i32,
+  pub note: Option<String>,
+  pub requested: Timestamp,
+  pub expires: Option<Timestamp>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum LeaseState {
-    Queued { position: u32 },
-    /// `fence` increases with every grant of this resource, so a holder
-    /// whose lease expired can tell it no longer owns it.
-    Granted { fence: u64, granted: Timestamp },
-    Released,
-    /// Not renewed in time, or the holder run ended or went `lost`.
-    Expired,
+  Queued {
+    position: u32,
+  },
+  /// `fence` increases with every grant of this resource, so a holder
+  /// whose lease expired can tell it no longer owns it.
+  Granted {
+    fence: u64,
+    granted: Timestamp,
+  },
+  Released,
+  /// Not renewed in time, or the holder run ended or went `lost`.
+  Expired,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerInfo {
-    pub version: String,
-    pub protocol: u16,
-    pub instance_id: String,
-    pub started: Timestamp,
-    /// The server machine's host name. A browser that reaches the server on
-    /// loopback is on this machine (for desktop-app links).
-    pub host: Option<String>,
+  pub version: String,
+  pub protocol: u16,
+  pub instance_id: String,
+  pub started: Timestamp,
+  /// The server machine's host name. A browser that reaches the server on
+  /// loopback is on this machine (for desktop-app links).
+  pub host: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+  use super::*;
 
-    #[test]
-    fn request_shapes() {
-        let r: Request = serde_json::from_str(
-            r#"{"query":{"q":"runs","descendants_of":"claude-code/8c1e","active":true,
+  #[test]
+  fn request_shapes() {
+    let r: Request = serde_json::from_str(
+      r#"{"query":{"q":"runs","descendants_of":"claude-code/8c1e","active":true,
                 "attrs":[{"path":["opt","lr"],"op":"lt","value":0.001}]}}"#,
-        )
-        .unwrap();
-        let Request::Query(Query::Runs(f)) = r else { panic!() };
-        assert_eq!(f.attrs[0].op, AttrOp::Lt);
+    )
+    .unwrap();
+    let Request::Query(Query::Runs(f)) = r else { panic!() };
+    assert_eq!(f.attrs[0].op, AttrOp::Lt);
 
-        let r: Request = serde_json::from_str(
-            r#"{"command":{"cmd":"acquire","resource":"gpu0","mode":"exclusive",
+    let r: Request = serde_json::from_str(
+      r#"{"command":{"cmd":"acquire","resource":"gpu0","mode":"exclusive",
                 "holder":"bench/detector","ttl":"60s","wait":"30m","note":"cargo bench"}}"#,
-        )
-        .unwrap();
-        let Request::Command(Command::Acquire(a)) = r else { panic!() };
-        assert_eq!(a.mode, LockMode::Exclusive);
+    )
+    .unwrap();
+    let Request::Command(Command::Acquire(a)) = r else { panic!() };
+    assert_eq!(a.mode, LockMode::Exclusive);
 
-        let r: Request = serde_json::from_str(r#"{"query":{"q":"resources"}}"#).unwrap();
-        assert_eq!(r, Request::Query(Query::Resources));
-    }
+    let r: Request = serde_json::from_str(r#"{"query":{"q":"resources"}}"#).unwrap();
+    assert_eq!(r, Request::Query(Query::Resources));
+  }
 
-    #[test]
-    fn response_shapes() {
-        let s = serde_json::to_string(&Response::Ok(Reply::Ok)).unwrap();
-        assert_eq!(s, r#"{"ok":{"reply":"ok"}}"#);
-        let lease = LeaseView {
-            id: 7,
-            resource: ResourceName::new("gpu0").unwrap(),
-            mode: LockMode::Exclusive,
-            holder: "bench/detector".parse().unwrap(),
-            state: LeaseState::Queued { position: 2 },
-            priority: 0,
-            note: None,
-            requested: "2026-11-23T10:00:00Z".parse().unwrap(),
-            expires: None,
-        };
-        let s = serde_json::to_string(&Update::Lease(lease.clone())).unwrap();
-        assert!(s.contains(r#""update":"lease""#) && s.contains(r#""state":{"state":"queued","position":2}"#), "{s}");
-        let back: Update = serde_json::from_str(&s).unwrap();
-        assert_eq!(back, Update::Lease(lease));
-    }
+  #[test]
+  fn response_shapes() {
+    let s = serde_json::to_string(&Response::Ok(Reply::Ok)).unwrap();
+    assert_eq!(s, r#"{"ok":{"reply":"ok"}}"#);
+    let lease = LeaseView {
+      id: 7,
+      resource: ResourceName::new("gpu0").unwrap(),
+      mode: LockMode::Exclusive,
+      holder: "bench/detector".parse().unwrap(),
+      state: LeaseState::Queued { position: 2 },
+      priority: 0,
+      note: None,
+      requested: "2026-11-23T10:00:00Z".parse().unwrap(),
+      expires: None,
+    };
+    let s = serde_json::to_string(&Update::Lease(lease.clone())).unwrap();
+    assert!(s.contains(r#""update":"lease""#) && s.contains(r#""state":{"state":"queued","position":2}"#), "{s}");
+    let back: Update = serde_json::from_str(&s).unwrap();
+    assert_eq!(back, Update::Lease(lease));
+  }
 }

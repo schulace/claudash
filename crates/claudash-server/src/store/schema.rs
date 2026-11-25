@@ -5,12 +5,12 @@ use super::Dialect;
 
 /// The DDL of each migration, for a dialect.
 pub fn migrations(d: &dyn Dialect) -> Vec<String> {
-    let doc = d.doc_type();
-    let float = d.float_type();
-    let wr = d.without_rowid();
-    vec![
-        format!(
-        r#"
+  let doc = d.doc_type();
+  let float = d.float_type();
+  let wr = d.without_rowid();
+  vec![
+    format!(
+      r#"
 CREATE TABLE runs (
     id BIGINT PRIMARY KEY,
     source TEXT NOT NULL,
@@ -119,20 +119,20 @@ CREATE TABLE relay_hwm (
     seq BIGINT NOT NULL
 );
 "#
-        ),
-        // 2: RunFilter.last_seen_after
-        "CREATE INDEX runs_last ON runs (last_seen_us);".to_owned(),
-        // 3: projects (§7a)
-        format!(
-            "ALTER TABLE runs ADD COLUMN project TEXT;\n\
+    ),
+    // 2: RunFilter.last_seen_after
+    "CREATE INDEX runs_last ON runs (last_seen_us);".to_owned(),
+    // 3: projects (§7a)
+    format!(
+      "ALTER TABLE runs ADD COLUMN project TEXT;\n\
              CREATE INDEX runs_project ON runs (project);\n\
              CREATE TABLE projects (id TEXT PRIMARY KEY, doc {doc} NOT NULL);"
-        ),
-        // 4: archive (§7b), and the tail of the cross-run event log
-        "ALTER TABLE runs ADD COLUMN archived SMALLINT NOT NULL DEFAULT 0;\n\
+    ),
+    // 4: archive (§7b), and the tail of the cross-run event log
+    "ALTER TABLE runs ADD COLUMN archived SMALLINT NOT NULL DEFAULT 0;\n\
          CREATE INDEX runs_archived ON runs (archived);\n\
          CREATE INDEX runs_project_archived ON runs (project, archived);\n\
          CREATE INDEX events_ts ON events (ts_us);"
-            .to_owned(),
-    ]
+      .to_owned(),
+  ]
 }

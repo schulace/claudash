@@ -18,76 +18,76 @@ pub use jiff::Timestamp;
 pub struct Duration(pub std::time::Duration);
 
 impl Duration {
-    pub const fn from_secs(s: u64) -> Self {
-        Self(std::time::Duration::from_secs(s))
-    }
-    pub const fn from_millis(ms: u64) -> Self {
-        Self(std::time::Duration::from_millis(ms))
-    }
-    pub const fn as_std(self) -> std::time::Duration {
-        self.0
-    }
+  pub const fn from_secs(s: u64) -> Self {
+    Self(std::time::Duration::from_secs(s))
+  }
+  pub const fn from_millis(ms: u64) -> Self {
+    Self(std::time::Duration::from_millis(ms))
+  }
+  pub const fn as_std(self) -> std::time::Duration {
+    self.0
+  }
 }
 
 impl From<std::time::Duration> for Duration {
-    fn from(d: std::time::Duration) -> Self {
-        Self(d)
-    }
+  fn from(d: std::time::Duration) -> Self {
+    Self(d)
+  }
 }
 
 impl FromStr for Duration {
-    type Err = humantime::DurationError;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        humantime::parse_duration(s.trim()).map(Self)
-    }
+  type Err = humantime::DurationError;
+  fn from_str(s: &str) -> Result<Self, Self::Err> {
+    humantime::parse_duration(s.trim()).map(Self)
+  }
 }
 
 impl TryFrom<String> for Duration {
-    type Error = humantime::DurationError;
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        s.parse()
-    }
+  type Error = humantime::DurationError;
+  fn try_from(s: String) -> Result<Self, Self::Error> {
+    s.parse()
+  }
 }
 
 impl From<Duration> for String {
-    fn from(d: Duration) -> String {
-        d.to_string()
-    }
+  fn from(d: Duration) -> String {
+    d.to_string()
+  }
 }
 
 impl fmt::Display for Duration {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", humantime::format_duration(self.0))
-    }
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "{}", humantime::format_duration(self.0))
+  }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+  use super::*;
 
-    #[test]
-    fn duration_round_trip() {
-        let d: Duration = serde_json::from_str(r#""1h 30m""#).unwrap();
-        assert_eq!(d, Duration::from_secs(5400));
-        assert_eq!(serde_json::to_string(&d).unwrap(), r#""1h 30m""#);
-        let d: Duration = serde_json::from_str(r#""250ms""#).unwrap();
-        assert_eq!(d, Duration::from_millis(250));
-    }
+  #[test]
+  fn duration_round_trip() {
+    let d: Duration = serde_json::from_str(r#""1h 30m""#).unwrap();
+    assert_eq!(d, Duration::from_secs(5400));
+    assert_eq!(serde_json::to_string(&d).unwrap(), r#""1h 30m""#);
+    let d: Duration = serde_json::from_str(r#""250ms""#).unwrap();
+    assert_eq!(d, Duration::from_millis(250));
+  }
 
-    #[test]
-    fn duration_rejects_numbers() {
-        assert!(serde_json::from_str::<Duration>("30").is_err());
-        assert!(serde_json::from_str::<Duration>(r#""30""#).is_err());
-    }
+  #[test]
+  fn duration_rejects_numbers() {
+    assert!(serde_json::from_str::<Duration>("30").is_err());
+    assert!(serde_json::from_str::<Duration>(r#""30""#).is_err());
+  }
 
-    #[test]
-    fn timestamp_requires_rfc3339_string() {
-        let t: Timestamp = serde_json::from_str(r#""2026-11-23T10:00:00.123Z""#).unwrap();
-        assert_eq!(t.as_millisecond(), 1_795_428_000_123);
-        let t2: Timestamp = serde_json::from_str(r#""2026-11-23T11:00:00.123+01:00""#).unwrap();
-        assert_eq!(t, t2);
-        assert!(serde_json::from_str::<Timestamp>("1763892000").is_err());
-        // no offset: ambiguous, rejected
-        assert!(serde_json::from_str::<Timestamp>(r#""2026-11-23T10:00:00""#).is_err());
-    }
+  #[test]
+  fn timestamp_requires_rfc3339_string() {
+    let t: Timestamp = serde_json::from_str(r#""2026-11-23T10:00:00.123Z""#).unwrap();
+    assert_eq!(t.as_millisecond(), 1_795_428_000_123);
+    let t2: Timestamp = serde_json::from_str(r#""2026-11-23T11:00:00.123+01:00""#).unwrap();
+    assert_eq!(t, t2);
+    assert!(serde_json::from_str::<Timestamp>("1763892000").is_err());
+    // no offset: ambiguous, rejected
+    assert!(serde_json::from_str::<Timestamp>(r#""2026-11-23T10:00:00""#).is_err());
+  }
 }
