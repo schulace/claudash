@@ -1060,6 +1060,42 @@ async fn an_agent_keeps_waiting_while_its_job_is_queued_for_the_gpu() {
     s.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_keeps_waiting_while_its_job_is_silent_but_not_once_it_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::new("2026-11-25T10:00:00Z".parse().unwrap()));
+    let mut cfg = config(dir.path());
+    cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+    let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+    let c = Client::new(&s);
+    let status = |name: &'static str| {
+        let c = &c;
+        async move { c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == name).unwrap().status }
+    };
+    let beat = || line(json!({"kind": "heartbeat", "run": "train/needed", "level": "trace", "alive": true}));
+    c.ingest(&line(json!({"kind": "run", "run": "claude-code/s", "level": "info", "attrs": {"claude_turn_ended": true}}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "claude-code/s", "level": "info", "state": "idle"}))).await;
+    c.ingest(&line(json!({"kind": "run", "run": "train/needed", "owner": "claude-code/s", "level": "info", "attrs": {"awaited": true}})))
+        .await;
+    c.ingest(&line(json!({"kind": "heartbeat", "run": "train/needed", "level": "trace", "expect": "30s", "alive": true}))).await;
+    c.ingest(&line(json!({"kind": "state", "run": "train/needed", "level": "info", "state": "running"}))).await;
+    assert_eq!(status("claude-code/s").await, RunStatus::Waiting);
+    // Alive but quiet for over 5 min: the job is silent, and the agent still waits on it.
+    for _ in 0..16 {
+        clock.advance(Duration::from_secs(20));
+        c.ingest(&beat()).await;
+        s.engine.tick().await;
+    }
+    assert_eq!(status("train/needed").await, RunStatus::Silent);
+    assert_eq!(status("claude-code/s").await, RunStatus::Waiting, "a quiet job is still going");
+    // No more heartbeats: the job is lost, and the agent needs you again.
+    clock.advance(Duration::from_secs(120));
+    s.engine.tick().await;
+    assert_eq!(status("train/needed").await, RunStatus::Lost);
+    assert_eq!(status("claude-code/s").await, RunStatus::Idle);
+    s.stop().await;
+}
+
 #[tokio::test]
 async fn a_repeated_done_keeps_a_run_archived() {
     let dir = tempfile::tempdir().unwrap();

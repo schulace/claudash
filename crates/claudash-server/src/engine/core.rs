@@ -28,11 +28,12 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use tokio::sync::{mpsc, oneshot};
 
 /// An awaited child in this status keeps its agent `waiting`: it goes on
-/// by itself (running, queued behind a lock, or waiting on its own job).
+/// by itself (running, queued behind a lock, waiting on its own job, or
+/// silent: alive but quiet, which the child alerts for itself).
 fn busy(status: RunStatus) -> bool {
     match status {
-        RunStatus::Running | RunStatus::Queued | RunStatus::Waiting => true,
-        RunStatus::Idle | RunStatus::NeedsInput | RunStatus::Error | RunStatus::Done | RunStatus::Silent | RunStatus::Lost => false,
+        RunStatus::Running | RunStatus::Queued | RunStatus::Waiting | RunStatus::Silent => true,
+        RunStatus::Idle | RunStatus::NeedsInput | RunStatus::Error | RunStatus::Done | RunStatus::Lost => false,
     }
 }
 
@@ -1197,9 +1198,10 @@ impl Core {
     /// An idle agent with an awaited child (`attrs.awaited`) still busy is
     /// `waiting`: work out `waiting_on` for every run that changed, and for
     /// the owners of runs that changed, and re-settle those whose answer moved.
-    /// Busy is running, queued behind a lock, or itself waiting on its own
-    /// job: the child will go on by itself. A child that is silent, lost,
-    /// idle or needs input needs a person, so its agent doesn't wait on it.
+    /// Busy is running, queued behind a lock, itself waiting on its own job,
+    /// or silent (alive, just quiet: the child alerts for that itself). A
+    /// child that is lost, idle or needs input needs a person, so its agent
+    /// doesn't wait on it.
     fn settle_waiting(&mut self, tx: &mut Tx, now: Timestamp) {
         let mut owners = BTreeSet::new();
         for id in &tx.dirty_runs {

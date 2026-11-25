@@ -282,3 +282,9 @@ After the first build (2026-11-23):
   `error` after `done`) got a `reopened` event and lost the user's archive.
   Now only `running`, `idle` or `needs_input` reopens. A late `done` or
   `error` updates the status and leaves the run finished and archived.
+- **2026-11-25: An agent keeps waiting on a job that goes silent.** A
+  quiet job (alive, no output for 5 min) dropped its agent back to `idle`,
+  as if the agent needed the user, though the job was still going. A silent
+  child now counts as busy. The child alerts as quiet on its own, so
+  nothing is missed. A `lost` child (no heartbeat: the job died) still ends
+  the wait.

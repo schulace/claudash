@@ -670,11 +670,13 @@ the server:
   from the grant, not from before the wait. The separate "stuck waiting for
   a lock" rule (20 min) still fires.
 - `waiting`: an idle agent with an awaited child (`attrs.awaited = true`)
-  that is still busy: `running`, `queued` behind a lock, or itself
-  `waiting` on its own job. It isn't in "Needs you" and doesn't alert. It
-  shows "waiting on <child>" (`RunSummary.waiting_on`), and is back to
-  `idle`, and so needing you, when the child ends. Silent or lost children
-  don't count (they need you themselves), nor do `needs_input` or `error`.
+  that is still busy: `running`, `silent` (alive, just quiet), `queued`
+  behind a lock, or itself `waiting` on its own job. It isn't in "Needs
+  you" and doesn't alert. It shows "waiting on <child>"
+  (`RunSummary.waiting_on`), and is back to `idle`, and so needing you,
+  when the child ends. A silent child alerts as quiet on its own, so its
+  agent keeps waiting. Lost children don't count (the job died), nor do
+  `idle`, `needs_input` or `error`.
   **Awaited** is decided when the job starts: `relay run` / `relay lock` set
   it when the Claude Code session whose shell runs them recorded a
   background command (`run_in_background`, seen by PreToolUse) mentioning

@@ -40,7 +40,7 @@ export const STATUS_MEANING: { [S in RunStatus]: string } = {
     "Needs input: the run reported needs_input. A Claude Code session is waiting on a permission prompt or a question (e.g. an MCP elicitation).",
   idle: "Idle: the run reported idle. A Claude Code session finished its turn (or just started) and waits for your next prompt.",
   waiting:
-    "Waiting on its job: the agent reported idle, but a job it is waiting on (a child run it awaits) is still running. Nothing for you to do yet; it goes back to idle when the job ends.",
+    "Waiting on its job: the agent reported idle, but a job it is waiting on (a child run it awaits) is still running, even if it has gone quiet. Nothing for you to do yet; it goes back to idle when the job ends.",
   queued:
     "Queued: the run is waiting in a lock's queue (e.g. the GPU) and can't go on yet. It starts by itself when the lock is free.",
   error:
