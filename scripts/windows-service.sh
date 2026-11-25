@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run the claudash server natively on Windows as a logon task: no Docker,
-# no WSL networking. Works from WSL or Git Bash.
+# Run the claudash server natively on Windows as a scheduled task that starts
+# at boot (and at logon): no Docker, no WSL networking. Works from WSL or Git Bash.
 #
 #   scripts/windows-service.sh install    build, install, create the boot/logon task, start it
 #   scripts/windows-service.sh update     rebuild, swap the binary, restart (keeps data)
@@ -37,7 +37,7 @@ W_BIN="$W_PROFILE\\.cargo\\bin\\claudash.exe"
 W_CONF="$W_ROAMING\\claudash\\claudash.toml"
 W_RELAY="$W_ROAMING\\claudash\\relay.toml"
 W_DATA="$W_HOME\\data"
-W_LAUNCHER="$W_HOME\\run-server.cmd"
+W_LOG="$W_HOME\\server.log"
 HOME_DIR=$(unix "$W_HOME")
 BIN=$(unix "$W_BIN")
 CONF=$(unix "$W_CONF")
@@ -99,30 +99,25 @@ EOF
     say "wrote $W_CONF"
 }
 
-write_launcher() {
-    mkdir -p "$HOME_DIR"
-    # CRLF: it's a .cmd file.
-    printf '%s\r\n' \
-        '@echo off' \
-        'rem Started by the claudash logon task. Keeps the previous log as server.log.1.' \
-        "cd /d \"$W_HOME\"" \
-        'if exist server.log move /y server.log server.log.1 >nul' \
-        "\"$W_BIN\" serve --config \"$W_CONF\" >> server.log 2>&1" \
-        >"$(unix "$W_LAUNCHER")"
-}
-
 register_task() {
     # Starts at boot (and at logon, in case it was stopped), whether or not
     # anyone is logged on. S4U: runs as this user without a stored password,
     # so %APPDATA%/%LOCALAPPDATA% are the same; it only lacks network
     # credentials (shares), which the server doesn't use. Registering an S4U
     # task needs admin, hence the elevated PowerShell (one UAC prompt).
-    # conhost --headless: a console program with no window. No time limit, restart on failure.
+    # The task runs the server itself, which writes its own log (--log-file),
+    # so Stop-ScheduledTask stops it: a normal shell can't Stop-Process an
+    # S4U task's processes. No time limit, restart on failure.
+    # Elevated, it also stops a server left from an older task layout.
     local script
+    mkdir -p "$HOME_DIR"
     script=$(mktemp --suffix=.ps1)
     cat >"$script" <<EOF
+Stop-ScheduledTask -TaskName '$TASK' -ErrorAction SilentlyContinue
+Get-NetTCPConnection -LocalPort $PORT -State Listen -ErrorAction SilentlyContinue |
+    ForEach-Object { Stop-Process -Id \$_.OwningProcess -Force -ErrorAction SilentlyContinue }
 \$u = "\$env:USERDOMAIN\\\$env:USERNAME"
-\$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd.exe /c "$W_LAUNCHER"'
+\$a = New-ScheduledTaskAction -Execute '$W_BIN' -Argument 'serve --config "$W_CONF" --log-file "$W_LOG"' -WorkingDirectory '$W_HOME'
 \$t = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User \$u))
 \$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -StartWhenAvailable
 \$p = New-ScheduledTaskPrincipal -UserId \$u -LogonType S4U -RunLevel Limited
@@ -130,8 +125,7 @@ Register-ScheduledTask -TaskName '$TASK' -Action \$a -Trigger \$t -Settings \$s 
 EOF
     ps "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$(win "$script")'"
     rm -f "$script"
-    ps "(Get-ScheduledTask -TaskName '$TASK').Principal.LogonType" | grep -q S4U ||
-        { say "registering the task failed (UAC declined?)"; return 1; }
+    task_current || { say "registering the task failed (UAC declined?)"; return 1; }
     say "task '$TASK' registered: starts at boot and at logon"
 }
 
@@ -155,17 +149,22 @@ start() {
     wait_healthy
 }
 
+# Is the task the current layout: S4U, running the server binary itself?
+task_current() {
+    [ "$(ps "\$t = Get-ScheduledTask -TaskName '$TASK' -ErrorAction SilentlyContinue; \"\$(\$t.Principal.LogonType) \$(\$t.Actions[0].Execute)\"")" = "S4U $W_BIN" ]
+}
+
+# Stopping the task stops the server (the task's own process). Fails if
+# something still answers on the port: a server this shell can't stop.
 stop() {
     ps "Stop-ScheduledTask -TaskName '$TASK'" || true
-    # Stopping the task ends conhost; make sure the server under it is gone too
-    # (only `serve` processes of the installed binary).
-    ps "Get-CimInstance Win32_Process -Filter \"Name='claudash.exe'\" |
-        Where-Object { \$_.ExecutablePath -in @('$W_BIN', '$W_BIN.old') -and \$_.CommandLine -match '\sserve\s' } |
-        ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" || true
     for _ in $(seq 20); do
         healthy || return 0
         sleep 0.5
     done
+    say "still answering on port $PORT after stopping the task"
+    task_current || say "the task is an older layout: run 'scripts/windows-service.sh install' once (one UAC prompt)"
+    return 1
 }
 
 # The relay config: this machine's server and its ingest token, once.
@@ -194,8 +193,8 @@ install)
     stop 2>/dev/null || true
     install_binary
     write_config
-    write_launcher
     register_task
+    rm -f "$HOME_DIR/run-server.cmd"  # the old launcher
     start
     write_relay_config
     say "dashboard: http://127.0.0.1:$PORT   log in with the ui = … line of $W_DATA\\tokens.toml"
@@ -203,7 +202,6 @@ install)
 update)
     build
     install_binary
-    write_launcher
     stop
     start
     ;;

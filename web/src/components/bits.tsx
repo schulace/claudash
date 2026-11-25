@@ -4,7 +4,12 @@ import { Link } from "react-router-dom";
 import type { RunStatus } from "../gen/RunStatus";
 import type { Level } from "../gen/Level";
 import type { RunRef } from "../gen/RunRef";
-import { STATUS_COLOR, STATUS_FILLED, STATUS_LABEL } from "../lib/status";
+import {
+  STATUS_COLOR,
+  STATUS_FILLED,
+  STATUS_LABEL,
+  STATUS_MEANING,
+} from "../lib/status";
 import { formatDuration, parseTs } from "../lib/time";
 import { useNow } from "../lib/hooks";
 import { splitRunRef } from "../lib/glob";
@@ -32,7 +37,7 @@ export function StatusBadge({
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-semibold whitespace-nowrap ${className}`}
       style={style}
-      title={STATUS_LABEL[status]}
+      title={STATUS_MEANING[status]}
     >
       {!filled && (
         <span

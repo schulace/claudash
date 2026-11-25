@@ -51,6 +51,11 @@ pub struct ServeArgs {
     /// Path to claudash.toml (default: ./claudash.toml if it exists).
     #[arg(long, env = "CLAUDASH_CONFIG")]
     pub config: Option<PathBuf>,
+    /// Write the log to this file instead of stderr; the previous run's log
+    /// is kept as `<file>.1`. For a server started by a scheduled task with
+    /// no console (scripts/windows-service.sh).
+    #[arg(long)]
+    pub log_file: Option<PathBuf>,
 }
 
 #[derive(Args)]
