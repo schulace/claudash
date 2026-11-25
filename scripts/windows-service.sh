@@ -2,7 +2,7 @@
 # Run the claudash server natively on Windows as a logon task: no Docker,
 # no WSL networking. Works from WSL or Git Bash.
 #
-#   scripts/windows-service.sh install    build, install, create the logon task, start it
+#   scripts/windows-service.sh install    build, install, create the boot/logon task, start it
 #   scripts/windows-service.sh update     rebuild, swap the binary, restart (keeps data)
 #   scripts/windows-service.sh start|stop|restart|status
 #   scripts/windows-service.sh logs       follow the server log (Ctrl-C to stop)
@@ -112,15 +112,27 @@ write_launcher() {
 }
 
 register_task() {
+    # Starts at boot (and at logon, in case it was stopped), whether or not
+    # anyone is logged on. S4U: runs as this user without a stored password,
+    # so %APPDATA%/%LOCALAPPDATA% are the same; it only lacks network
+    # credentials (shares), which the server doesn't use. Registering an S4U
+    # task needs admin, hence the elevated PowerShell (one UAC prompt).
     # conhost --headless: a console program with no window. No time limit, restart on failure.
-    ps "
-\$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd.exe /c \"$W_LAUNCHER\"'
-\$t = New-ScheduledTaskTrigger -AtLogOn -User \$env:USERNAME
-\$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-\$p = New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType Interactive -RunLevel Limited
-Register-ScheduledTask -TaskName '$TASK' -Action \$a -Trigger \$t -Settings \$s -Principal \$p -Description 'claudash dashboard server' -Force | Out-Null
-" >/dev/null
-    say "logon task '$TASK' registered"
+    local script
+    script=$(mktemp --suffix=.ps1)
+    cat >"$script" <<EOF
+\$u = "\$env:USERDOMAIN\\\$env:USERNAME"
+\$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '--headless cmd.exe /c "$W_LAUNCHER"'
+\$t = @((New-ScheduledTaskTrigger -AtStartup), (New-ScheduledTaskTrigger -AtLogOn -User \$u))
+\$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -StartWhenAvailable
+\$p = New-ScheduledTaskPrincipal -UserId \$u -LogonType S4U -RunLevel Limited
+Register-ScheduledTask -TaskName '$TASK' -Action \$a -Trigger \$t -Settings \$s -Principal \$p -Description 'claudash dashboard server (boot + logon)' -Force | Out-Null
+EOF
+    ps "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','$(win "$script")'"
+    rm -f "$script"
+    ps "(Get-ScheduledTask -TaskName '$TASK').Principal.LogonType" | grep -q S4U ||
+        { say "registering the task failed (UAC declined?)"; return 1; }
+    say "task '$TASK' registered: starts at boot and at logon"
 }
 
 healthy() { "$BIN" health --url "http://127.0.0.1:$PORT" >/dev/null 2>&1; }
