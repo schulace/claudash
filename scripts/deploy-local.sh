@@ -12,6 +12,9 @@
 # logs to %LOCALAPPDATA%\claudash\deploy.log. Deploys queue on the exclusive
 # "deploy-local" lock, so pushes in a row deploy one after another.
 set -euo pipefail
+# Git hands hooks GIT_DIR (relative, ".git") and friends; they'd point every
+# `git -C <worktree>` below back at the wrong repository.
+unset $(git rev-parse --local-env-vars)
 
 PORT=7700
 TASK=claudash
