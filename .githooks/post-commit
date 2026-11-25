@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# After every commit on a branch with an upstream, push it. The push runs
+# .githooks/pre-push, which redeploys the local claudash server.
+# Enabled per clone with: git config core.hooksPath .githooks
+# Skip once with CLAUDASH_NO_AUTOPUSH=1 git commit ...
+set -u
+[ -n "${CLAUDASH_NO_AUTOPUSH:-}" ] && exit 0
+
+gitdir=$(git rev-parse --git-dir)
+# Mid-rebase or mid-sequence (cherry-pick/revert of several commits): push
+# once at the end, by hand.
+for d in rebase-merge rebase-apply sequencer; do
+    [ -d "$gitdir/$d" ] && exit 0
+done
+branch=$(git symbolic-ref -q --short HEAD) || exit 0
+if ! git rev-parse -q --verify '@{upstream}' >/dev/null; then
+    echo "post-commit: $branch has no upstream; not pushing (git push -u origin $branch)"
+    exit 0
+fi
+echo "post-commit: pushing $branch"
+git push || echo "post-commit: push failed; push by hand" >&2
+exit 0

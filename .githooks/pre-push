@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Pushing master redeploys the local claudash server (if it's running) from
+# the pushed commit, in the background: scripts/deploy-local.sh.
+# Skip once with CLAUDASH_NO_DEPLOY=1 git push (or git push --no-verify).
+set -u
+sha=
+zero=0000000000000000000000000000000000000000
+while read -r local_ref local_sha _remote_ref _remote_sha; do
+    if [ "$local_ref" = refs/heads/master ] && [ "$local_sha" != "$zero" ]; then
+        sha=$local_sha
+    fi
+done
+[ -n "$sha" ] && [ -z "${CLAUDASH_NO_DEPLOY:-}" ] || exit 0
+"$(git rev-parse --show-toplevel)/scripts/deploy-local.sh" launch "$sha" || echo "pre-push: couldn't start the redeploy" >&2
+exit 0

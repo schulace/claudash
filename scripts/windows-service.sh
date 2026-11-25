@@ -2,7 +2,8 @@
 # Run the claudash server natively on Windows as a scheduled task that starts
 # at boot (and at logon): no Docker, no WSL networking. Works from WSL or Git Bash.
 #
-#   scripts/windows-service.sh install    build, install, create the boot/logon task, start it
+#   scripts/windows-service.sh install    build, install, create the boot/logon task, start it,
+#                                         turn on .githooks (commit pushes, push of master redeploys)
 #   scripts/windows-service.sh update     rebuild, swap the binary, restart (keeps data)
 #   scripts/windows-service.sh start|stop|restart|status
 #   scripts/windows-service.sh logs       follow the server log (Ctrl-C to stop)
@@ -197,6 +198,8 @@ install)
     rm -f "$HOME_DIR/run-server.cmd"  # the old launcher
     start
     write_relay_config
+    # Commits push, and pushes of master redeploy this server (.githooks).
+    git -C "$REPO" config core.hooksPath .githooks
     say "dashboard: http://127.0.0.1:$PORT   log in with the ui = … line of $W_DATA\\tokens.toml"
     ;;
 update)
@@ -216,7 +219,7 @@ uninstall)
     say "task removed; data, config and binary are kept ($W_HOME, $W_ROAMING\\claudash)"
     ;;
 *)
-    sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
