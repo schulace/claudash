@@ -199,7 +199,7 @@ between. The transports have no data logic:
 | `POST /api/v1/rpc` | body `Request`, answer `Response`. Curl-friendly. |
 | `GET /api/v1/ws` | frames per `ws.rs`: `call` (a `Request` → `reply`), `watch` (a `Query` → `reply`, then `update`s), `cancel` (→ `ended`), `ping`. |
 | `POST /api/v1/ingest` | NDJSON of messages, decoded into `Command::Ingest`. |
-| `GET /api/health` | `{app, version, instance_id, data_dir}`. No auth; for Docker, the single-instance check and the relay. |
+| `GET /api/health` | `{app, version, instance_id, data_dir}`. No auth; for Docker, the single-instance check and the relay. `data_dir` only for direct loopback callers (not through a proxy). |
 | `POST /v1/metrics`, `/v1/logs` | OTLP/HTTP (M5), decoded into `Command::Ingest`. |
 
 ```text
@@ -885,7 +885,11 @@ memory (state machine, timers), so the overview never waits on disk.
   that a login page swaps for an HttpOnly cookie. With `auth.disabled =
   true`, no auth on loopback only; on any other bind, including Docker,
   auth is mandatory, and tokens are generated and printed on first start if
-  missing. No built-in TLS: use a reverse proxy or Tailscale.
+  missing. No built-in TLS: use a reverse proxy or Tailscale. The session
+  cookie gets `Secure` when the proxy sends `X-Forwarded-Proto: https` (or
+  `Forwarded: proto=https`) or `public_url` is `https://`. Sessions expire on
+  the server after 30 days, not just in the browser. Tokens set in config
+  must be at least 24 characters.
 
 ---
 

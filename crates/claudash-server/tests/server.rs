@@ -210,6 +210,9 @@ async fn auth_tokens_cookie_and_health() {
   let h: J = http.get(format!("{base}/api/health")).send().await.unwrap().json().await.unwrap();
   assert_eq!(h["app"], "claudash");
   assert!(dir.path().join("tokens.toml").exists());
+  assert!(h["data_dir"].is_string(), "a direct loopback caller sees the data dir");
+  let h: J = http.get(format!("{base}/api/health")).header("X-Forwarded-For", "203.0.113.9").send().await.unwrap().json().await.unwrap();
+  assert!(h.get("data_dir").is_none(), "through a proxy it's hidden: {h}");
 
   let r = http.post(format!("{base}/api/v1/rpc")).json(&json!({"query": {"q": "server"}})).send().await.unwrap();
   assert_eq!(r.status(), 401);
@@ -225,6 +228,15 @@ async fn auth_tokens_cookie_and_health() {
   assert_eq!(r.status(), 204);
   let cookie = r.headers()["set-cookie"].to_str().unwrap().to_owned();
   assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+  assert!(!cookie.contains("Secure"), "plain HTTP: the browser would drop a Secure cookie");
+  let r = http
+    .post(format!("{base}/api/v1/login"))
+    .header("X-Forwarded-Proto", "https")
+    .json(&json!({"token": s.tokens.ui}))
+    .send()
+    .await
+    .unwrap();
+  assert!(r.headers()["set-cookie"].to_str().unwrap().contains("; Secure"), "behind a TLS proxy the cookie is Secure");
   let pair = cookie.split(';').next().unwrap().to_owned();
   let r = http.post(format!("{base}/api/v1/rpc")).header("Cookie", &pair).json(&json!({"query": {"q": "runs"}})).send().await.unwrap();
   assert_eq!(r.status(), 200);

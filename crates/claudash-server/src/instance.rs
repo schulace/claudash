@@ -25,7 +25,9 @@ pub struct Health {
   pub app: String,
   pub version: String,
   pub instance_id: String,
-  pub data_dir: String,
+  /// Only sent to callers on this machine.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub data_dir: Option<String>,
 }
 
 /// Held for as long as the server runs.

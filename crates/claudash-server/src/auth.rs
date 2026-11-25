@@ -8,13 +8,40 @@ use crate::config::Config;
 use crate::glob::Glob;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const COOKIE: &str = "claudash_session";
 /// Session cookie lifetime.
 pub const SESSION_MAX_AGE_S: u64 = 30 * 86_400;
+/// Tokens set in config must be at least this long (generated ones are 48
+/// hex digits plus a prefix), so a guessable one can't be exposed.
+pub const MIN_TOKEN_LEN: usize = 24;
+
+fn now_s() -> u64 {
+  std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Session id → when it was created (Unix seconds). The cookie's `Max-Age`
+/// only asks the browser to forget it; this makes the server forget it too,
+/// so a copied cookie stops working.
+type Sessions = HashMap<String, u64>;
+
+fn live(created: u64, now: u64) -> bool {
+  now.saturating_sub(created) < SESSION_MAX_AGE_S
+}
+
+/// `sessions.json`: `{id: created}`, or the older list of ids (counted as
+/// created now).
+fn parse_sessions(text: &str, now: u64) -> Sessions {
+  serde_json::from_str::<Sessions>(text)
+    .or_else(|_| serde_json::from_str::<HashSet<String>>(text).map(|ids| ids.into_iter().map(|id| (id, now)).collect()))
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|(_, created)| live(*created, now))
+    .collect()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestToken {
@@ -98,7 +125,7 @@ pub struct Auth {
   ui: String,
   ingest: Vec<(String, Vec<Glob>)>,
   agent: Vec<String>,
-  sessions: Mutex<HashSet<String>>,
+  sessions: Mutex<Sessions>,
   sessions_path: PathBuf,
 }
 
@@ -147,8 +174,7 @@ impl Auth {
       tokens.agent.push(AgentToken { token: t.token.expose().to_owned() });
     }
     let sessions_path = cfg.data_dir.join("sessions.json");
-    let sessions: HashSet<String> =
-      std::fs::read_to_string(&sessions_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let sessions = std::fs::read_to_string(&sessions_path).map(|s| parse_sessions(&s, now_s())).unwrap_or_default();
     let auth = Auth {
       disabled: cfg.auth.disabled,
       ui: tokens.ui.clone(),
@@ -182,7 +208,16 @@ impl Auth {
       return None;
     }
     let session = cookie.and_then(session_from_cookie_header)?;
-    self.sessions.lock().unwrap().contains(session).then_some((Access::Full, Via::UiCookie))
+    let mut s = self.sessions.lock().unwrap();
+    match s.get(session) {
+      Some(&created) if live(created, now_s()) => Some((Access::Full, Via::UiCookie)),
+      Some(_) => {
+        s.remove(session);
+        self.save(&s);
+        None
+      }
+      None => None,
+    }
   }
 
   /// `/mcp`: the agent token or the UI token, as a bearer token only.
@@ -203,8 +238,10 @@ impl Auth {
       return None;
     }
     let id = random_token("");
+    let now = now_s();
     let mut s = self.sessions.lock().unwrap();
-    s.insert(id.clone());
+    s.retain(|_, created| live(*created, now));
+    s.insert(id.clone(), now);
     self.save(&s);
     Some(id)
   }
@@ -212,13 +249,13 @@ impl Auth {
   pub fn logout(&self, cookie: Option<&str>) {
     if let Some(id) = cookie.and_then(session_from_cookie_header) {
       let mut s = self.sessions.lock().unwrap();
-      if s.remove(id) {
+      if s.remove(id).is_some() {
         self.save(&s);
       }
     }
   }
 
-  fn save(&self, s: &HashSet<String>) {
+  fn save(&self, s: &Sessions) {
     let text = serde_json::to_string(s).expect("sessions serialize");
     if let Err(e) = write_private(&self.sessions_path, &text) {
       tracing::warn!("saving sessions: {e}");
@@ -231,12 +268,16 @@ pub fn session_from_cookie_header(header: &str) -> Option<&str> {
   header.split(';').map(str::trim).find_map(|kv| kv.strip_prefix(COOKIE)?.strip_prefix('='))
 }
 
-pub fn set_cookie(id: &str) -> String {
-  format!("{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_MAX_AGE_S}")
+/// `secure`: the browser reached us over HTTPS (through a TLS proxy), so the
+/// cookie must never be sent over plain HTTP.
+pub fn set_cookie(id: &str, secure: bool) -> String {
+  let secure = if secure { "; Secure" } else { "" };
+  format!("{COOKIE}={id}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_MAX_AGE_S}{secure}")
 }
 
-pub fn clear_cookie() -> String {
-  format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+pub fn clear_cookie(secure: bool) -> String {
+  let secure = if secure { "; Secure" } else { "" };
+  format!("{COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{secure}")
 }
 
 #[cfg(test)]
@@ -278,6 +319,24 @@ mod tests {
     assert_eq!(b.check(None, Some(&header)), Some((Access::Full, Via::UiCookie)));
     b.logout(Some(&header));
     assert_eq!(b.check(None, Some(&header)), None);
+  }
+
+  #[test]
+  fn sessions_expire_on_the_server() {
+    let now = 10 * SESSION_MAX_AGE_S;
+    let fresh = now - 60;
+    let old = now - SESSION_MAX_AGE_S;
+    let s = parse_sessions(&format!("{{\"a\": {fresh}, \"b\": {old}}}"), now);
+    assert_eq!(s.keys().collect::<Vec<_>>(), ["a"]);
+    let legacy = parse_sessions("[\"x\", \"y\"]", now);
+    assert_eq!(legacy.len(), 2);
+    assert!(legacy.values().all(|&c| c == now));
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("sessions.json"), "{\"stale\": 1}").unwrap();
+    let a = Auth::load_or_create(&cfg(dir.path())).unwrap().auth;
+    assert_eq!(a.check(None, Some(&format!("{COOKIE}=stale"))), None, "a 30-day-old cookie is refused");
+    assert!(set_cookie("i", true).ends_with("; Secure") && !set_cookie("i", false).contains("Secure"));
   }
 
   #[test]

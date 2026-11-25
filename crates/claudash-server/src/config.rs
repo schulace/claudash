@@ -269,6 +269,17 @@ impl Config {
         tokens = self.data_dir.join("tokens.toml").display(),
       );
     }
+    let min = crate::auth::MIN_TOKEN_LEN;
+    let tokens = (self.auth.ui_token.iter().map(|t| ("auth.ui_token", t)))
+      .chain(self.auth.ingest_tokens.iter().map(|t| ("auth.ingest_tokens", &t.token)))
+      .chain(self.auth.agent_tokens.iter().map(|t| ("auth.agent_tokens", &t.token)));
+    for (key, t) in tokens {
+      anyhow::ensure!(
+        t.expose().len() >= min,
+        "{key}: a token set in config must be at least {min} characters, so it can't be guessed; \
+                 remove it to use the generated one in tokens.toml"
+      );
+    }
     for name in self.channels.keys() {
       anyhow::ensure!(name != "browser", "channel name \"browser\" is built in");
     }
@@ -355,6 +366,11 @@ mod tests {
 
   #[test]
   fn secrets() {
+    let mut c = Config::default();
+    c.auth.ui_token = Some(Secret("short".into()));
+    assert!(c.check().unwrap_err().to_string().contains("auth.ui_token"));
+    c.auth.ui_token = Some(Secret("x".repeat(crate::auth::MIN_TOKEN_LEN)));
+    c.check().unwrap();
     assert_eq!(Secret::resolve("plain").unwrap().expose(), "plain");
     // PATH exists everywhere.
     assert!(Secret::resolve("env:PATH").is_ok());

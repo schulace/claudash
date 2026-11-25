@@ -3,7 +3,7 @@
 //!
 //! | Route | |
 //! |---|---|
-//! | `GET /api/health` | no auth |
+//! | `GET /api/health` | no auth; `data_dir` only for direct loopback callers |
 //! | `POST /api/v1/rpc` | `Request` → `Response` |
 //! | `POST /api/v1/ingest` | NDJSON messages → `Command::Ingest` |
 //! | `GET /api/v1/ws` | WebSocket |
@@ -89,8 +89,32 @@ fn authenticate(st: &AppState, h: &HeaderMap, remote: &Remote) -> Result<Caller,
     .ok_or_else(|| Box::new(error(ErrorCode::Unauthorized, "missing or wrong token; send Authorization: Bearer <token>")))
 }
 
-async fn health(State(st): St) -> Response {
-  axum::Json(st.health.clone()).into_response()
+/// Came through a reverse proxy (which may be serving the internet).
+fn forwarded(h: &HeaderMap) -> bool {
+  ["forwarded", "x-forwarded-for", "x-forwarded-proto", "x-real-ip"].iter().any(|n| h.contains_key(*n))
+}
+
+/// The server's folder is for this machine only (the CLI's health check and
+/// the second-instance probe); anyone else just learns it's a claudash.
+async fn health(State(st): St, remote: Remote, h: HeaderMap) -> Response {
+  let local = remote.is_some_and(|Extension(ConnectInfo(a))| a.ip().is_loopback()) && !forwarded(&h);
+  let mut health = st.health.clone();
+  if !local {
+    health.data_dir = None;
+  }
+  axum::Json(health).into_response()
+}
+
+/// The browser reached us over HTTPS: a TLS proxy says so, or `public_url`
+/// is `https://`. claudash itself only speaks HTTP. A client faking the
+/// header over plain HTTP only gets a cookie its browser won't send back.
+fn https(st: &AppState, h: &HeaderMap) -> bool {
+  let proto = header_str(h, header::HeaderName::from_static("x-forwarded-proto"))
+    .and_then(|v| v.split(',').next())
+    .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"));
+  let fwd = header_str(h, header::FORWARDED).is_some_and(|v| v.to_ascii_lowercase().contains("proto=https"));
+  let public = st.public_url.as_deref().is_some_and(|u| u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")));
+  proto || fwd || public
 }
 
 async fn rpc(State(st): St, remote: Remote, h: HeaderMap, body: Bytes) -> Response {
@@ -216,19 +240,19 @@ struct Login {
   token: String,
 }
 
-async fn login(State(st): St, body: Bytes) -> Response {
+async fn login(State(st): St, h: HeaderMap, body: Bytes) -> Response {
   let Ok(l) = serde_json::from_slice::<Login>(&body) else {
     return error(ErrorCode::BadRequest, "expected {\"token\": \"...\"}");
   };
   match st.auth.login(&l.token) {
-    Some(id) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, auth::set_cookie(&id))]).into_response(),
+    Some(id) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, auth::set_cookie(&id, https(&st, &h)))]).into_response(),
     None => error(ErrorCode::Unauthorized, "wrong token"),
   }
 }
 
 async fn logout(State(st): St, h: HeaderMap) -> Response {
   st.auth.logout(header_str(&h, header::COOKIE));
-  (StatusCode::NO_CONTENT, [(header::SET_COOKIE, auth::clear_cookie())]).into_response()
+  (StatusCode::NO_CONTENT, [(header::SET_COOKIE, auth::clear_cookie(https(&st, &h)))]).into_response()
 }
 
 async fn session(State(st): St, h: HeaderMap) -> Response {

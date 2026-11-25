@@ -92,7 +92,8 @@ async fn health(url: &str) -> anyhow::Result<()> {
   anyhow::ensure!(resp.status().is_success(), "{url}: HTTP {}", resp.status());
   let h: Health = resp.json().await.with_context(|| format!("{url} is not a claudash"))?;
   anyhow::ensure!(h.app == "claudash", "{url} is not a claudash");
-  println!("ok: claudash {} (instance {}) at {}", h.version, h.instance_id, h.data_dir);
+  let at = h.data_dir.map(|d| format!(" at {d}")).unwrap_or_default();
+  println!("ok: claudash {} (instance {}){at}", h.version, h.instance_id);
   Ok(())
 }
 
@@ -101,7 +102,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
   let tokens_path = cfg.data_dir.join("tokens.toml");
   let auth_disabled = cfg.auth.disabled;
   let server = Server::start(cfg, Arc::new(SystemClock)).await?;
-  eprintln!("claudash: listening on {} (data in {})", server.addr, server.health.data_dir);
+  eprintln!("claudash: listening on {} (data in {})", server.addr, server.health.data_dir.as_deref().unwrap_or("?"));
   let urls = reachable_urls(server.addr);
   eprintln!("claudash: open the dashboard at:");
   for (url, note) in &urls {
@@ -298,7 +299,7 @@ impl Server {
       anyhow::bail!(
         "another claudash (instance {}, data dir {}) is already serving {}; stop it or choose another bind",
         h.instance_id,
-        h.data_dir,
+        h.data_dir.as_deref().unwrap_or("not shown to other machines"),
         cfg.bind
       );
     }
@@ -328,7 +329,7 @@ impl Server {
       version: engine.info().version.clone(),
       instance_id: engine.info().instance_id.clone(),
       // Windows' canonical paths start with `\\?\`, which nobody wants to read.
-      data_dir: data_dir.display().to_string().trim_start_matches(r"\\?\").to_owned(),
+      data_dir: Some(data_dir.display().to_string().trim_start_matches(r"\\?\").to_owned()),
     };
     if let Some(t) = &loaded.new_agent
       && loaded.created.is_none()
