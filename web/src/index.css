@@ -68,6 +68,15 @@
   .btn-primary:hover {
     background: rgb(var(--ctp-blue) / 0.85);
   }
+  .tooltip {
+    background: rgb(var(--ctp-crust));
+    color: rgb(var(--ctp-text));
+    border: 1px solid rgb(var(--ctp-surface1));
+  }
+  .tooltip-arrow {
+    fill: rgb(var(--ctp-crust));
+    stroke: rgb(var(--ctp-surface1));
+  }
 }
 
 /* uPlot, themed. */

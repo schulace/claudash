@@ -13,6 +13,7 @@ import {
 import { formatDuration, parseTs } from "../lib/time";
 import { useNow } from "../lib/hooks";
 import { splitRunRef } from "../lib/glob";
+import { Tooltip } from "./Tooltip";
 
 export function runPath(ref: RunRef): string {
   return `/run?r=${encodeURIComponent(ref)}`;
@@ -34,19 +35,20 @@ export function StatusBadge({
         color: "rgb(var(--ctp-text))",
       };
   return (
-    <span
-      className={`inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-semibold whitespace-nowrap ${className}`}
-      style={style}
-      title={STATUS_MEANING[status]}
-    >
-      {!filled && (
-        <span
-          className="inline-block size-2 rounded-full"
-          style={{ background: `rgb(var(--ctp-${c}))` }}
-        />
-      )}
-      {STATUS_LABEL[status]}
-    </span>
+    <Tooltip content={STATUS_MEANING[status]}>
+      <span
+        className={`inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-semibold whitespace-nowrap ${className}`}
+        style={style}
+      >
+        {!filled && (
+          <span
+            className="inline-block size-2 rounded-full"
+            style={{ background: `rgb(var(--ctp-${c}))` }}
+          />
+        )}
+        {STATUS_LABEL[status]}
+      </span>
+    </Tooltip>
   );
 }
 
