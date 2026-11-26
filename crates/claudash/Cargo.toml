@@ -16,6 +16,7 @@ tokio.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 tracing-subscriber.workspace = true
+dirs = "6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }

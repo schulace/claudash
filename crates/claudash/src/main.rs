@@ -1,6 +1,8 @@
 //! The `claudash` binary: only argument parsing and dispatch. Server commands
 //! live in `claudash-server`, relay commands in `claudash-relay`.
 
+mod configure;
+
 use anyhow::Context;
 use clap::{Parser, Subcommand};
 use std::fs::{self, File};
@@ -22,6 +24,8 @@ enum Cmd {
   Server(claudash_server::ServerCmd),
   /// Relay: move lines from scripts, files and agents to the dashboard.
   Relay(claudash_relay::RelayArgs),
+  /// Open the relay or server config file in $EDITOR.
+  Configure(configure::ConfigureArgs),
 }
 
 /// Opens a fresh log file, keeping the previous one as `<file>.1`.
@@ -83,5 +87,6 @@ async fn main() -> anyhow::Result<()> {
   match cli.cmd {
     Cmd::Server(cmd) => claudash_server::run(cmd).await,
     Cmd::Relay(args) => claudash_relay::run(args).await,
+    Cmd::Configure(args) => configure::run(args),
   }
 }

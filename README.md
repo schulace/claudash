@@ -12,6 +12,7 @@ claudash serve     # the dashboard server
 claudash relay …   # the client: run, send, lock, watch, hooks, daemon
 claudash health    # check that a server answers
 claudash backup    # snapshot the database
+claudash configure relay|server   # open relay.toml / claudash.toml in $EDITOR
 ```
 
 For depth: [docs/claude-code.md](docs/claude-code.md) (setting up Claude
@@ -54,6 +55,9 @@ sets up the boot task (see below).
 | relay state (queue, spools) | `%LOCALAPPDATA%\claudash\relay` | `~/Library/Application Support/claudash/relay` | `~/.local/share/claudash/relay` |
 | Claude Code hooks (`install-hooks --user`) | `%USERPROFILE%\.claude\settings.json` | `~/.claude/settings.json` | `~/.claude/settings.json` |
 
+- `claudash configure relay` / `claudash configure server` opens the file
+  in `$VISUAL` or `$EDITOR` (else notepad on Windows, vi elsewhere),
+  creating its folder if needed. `--config <file>` edits another one.
 - Linux honours `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME`.
 - `CLAUDASH_RELAY_CONFIG` or `--config` picks another `relay.toml`, and
   `CLAUDASH_RELAY_STATE` or `--state-dir` another state dir.
