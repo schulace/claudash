@@ -66,6 +66,16 @@ server = "http://127.0.0.1:7700"   # or http://192.168.1.16:7700 from another ma
 token  = "claudash_in_..."             # an ingest token (see below)
 ```
 
+`server` can also be a bare host or `host:port`, e.g. a Tailscale name:
+`server = "enclave.mahi-morpho.ts.net"` means
+`http://enclave.mahi-morpho.ts.net:7700`. `CLAUDASH_URL` or `--server`
+override it for one shell or one command. On the Windows server machine,
+`scripts/windows-service.sh relay-url <url>` rewrites the line for you, and
+`CLAUDASH_URL=<url> scripts/windows-service.sh install` writes it on first
+install. Restart a running `claudash relay daemon` after changing it. The
+plugin's MCP server also reads `CLAUDASH_URL` but needs a full URL there
+(`http://host:7700`).
+
 **The ingest token** is the `token = …` line under `[[ingest]]` in the
 server's `<data_dir>/tokens.toml`. The server prints it on first start.
 With the Docker image, read the file from the volume:

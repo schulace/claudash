@@ -44,7 +44,8 @@ fn parse_duration(s: &str) -> Result<Duration, String> {
 /// Options for every relay command.
 #[derive(Args, Clone, Debug, Default)]
 pub struct GlobalOpts {
-  /// Server URL. Default: $CLAUDASH_URL, then `server` in relay.toml, then http://127.0.0.1:7700.
+  /// Server URL, or a bare host[:port] (http, port 7700). Default: $CLAUDASH_URL,
+  /// then `server` in relay.toml, then http://127.0.0.1:7700.
   #[arg(long, global = true, value_name = "URL")]
   pub server: Option<String>,
   /// relay.toml to read. Default: $CLAUDASH_RELAY_CONFIG, then <config dir>/claudash/relay.toml.

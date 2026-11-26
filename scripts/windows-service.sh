@@ -7,12 +7,15 @@
 #   scripts/windows-service.sh update     rebuild, swap the binary, restart (keeps data)
 #   scripts/windows-service.sh start|stop|restart|status
 #   scripts/windows-service.sh logs       follow the server log (Ctrl-C to stop)
+#   scripts/windows-service.sh relay-url URL   point this machine's relay at URL, e.g. a tailnet
+#                                         name: enclave.mahi-morpho.ts.net (bare host: http, port 7700)
 #   scripts/windows-service.sh uninstall  remove the task (keeps data, config, binary)
 #
 # Layout (Windows paths):
 #   binary  %USERPROFILE%\.cargo\bin\claudash.exe     (on PATH; hooks use it too)
 #   config  %APPDATA%\claudash\claudash.toml           (written once, then yours)
-#   relay   %APPDATA%\claudash\relay.toml              (written once, with the ingest token)
+#   relay   %APPDATA%\claudash\relay.toml              (written once, with the ingest token;
+#                                                    server = $CLAUDASH_URL, else this machine)
 #   data    %LOCALAPPDATA%\claudash\data               (database, tokens.toml)
 #   log     %LOCALAPPDATA%\claudash\server.log         (previous run: server.log.1)
 set -euo pipefail
@@ -168,7 +171,7 @@ stop() {
     return 1
 }
 
-# The relay config: this machine's server and its ingest token, once.
+# The relay config: the server ($CLAUDASH_URL, else this machine) and its ingest token, once.
 write_relay_config() {
     if [ -e "$RELAY" ]; then
         say "keeping $W_RELAY"
@@ -178,8 +181,18 @@ write_relay_config() {
     tok=$(awk '/^\[\[ingest\]\]/{f=1;next} f&&/^token/{gsub(/.*= *"|"/,"");print;exit}' "$tokens")
     [ -n "$tok" ] || { say "no ingest token in $tokens"; return 1; }
     mkdir -p "$(dirname "$RELAY")"
-    printf 'server = "http://127.0.0.1:%s"\ntoken  = "%s"\n' "$PORT" "$tok" >"$RELAY"
+    printf 'server = "%s"\ntoken  = "%s"\n' "${CLAUDASH_URL:-http://127.0.0.1:$PORT}" "$tok" >"$RELAY"
     say "wrote $W_RELAY (ingest token from $W_DATA\\tokens.toml)"
+}
+
+# Replaces (or adds) the relay's server line; the rest of relay.toml is kept.
+relay_url() {
+    [ -n "${1:-}" ] || { echo "usage: $0 relay-url URL" >&2; exit 2; }
+    [ -e "$RELAY" ] || { say "no $W_RELAY yet: run install first"; return 1; }
+    local rest
+    rest=$(grep -v '^[[:space:]]*server[[:space:]]*=' "$RELAY" || true)
+    printf 'server = "%s"\n%s\n' "$1" "$rest" >"$RELAY"
+    say "relay server: $1 (in $W_RELAY; restart a running relay daemon to pick it up)"
 }
 
 status() {
@@ -213,13 +226,14 @@ stop) stop ;;
 restart) stop && start ;;
 status) status ;;
 logs) tail -n 50 -F "$LOG" ;;
+relay-url) relay_url "${2:-}" ;;
 uninstall)
     stop
     ps "Unregister-ScheduledTask -TaskName '$TASK' -Confirm:\$false"
     say "task removed; data, config and binary are kept ($W_HOME, $W_ROAMING\\claudash)"
     ;;
 *)
-    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

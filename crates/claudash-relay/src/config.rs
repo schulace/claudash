@@ -73,7 +73,8 @@ pub struct ExtractConfig {
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct RelayConfig {
-  /// Server URL. Overridden by `CLAUDASH_URL` and `--server`.
+  /// Server URL, or a bare `host[:port]` (http, port 7700).
+  /// Overridden by `CLAUDASH_URL` and `--server`.
   #[serde(default)]
   pub server: Option<String>,
   /// Bearer token: the token itself, `env:NAME`, or `file:PATH`.
@@ -152,7 +153,19 @@ pub fn state_dir(flag: Option<&Path>, env: &dyn Env, cfg: &RelayConfig) -> PathB
 /// `--server` > `CLAUDASH_URL` > config > default. No trailing slash.
 pub fn server_url(flag: Option<&str>, env: &dyn Env, cfg: &RelayConfig) -> String {
   let s = flag.map(str::to_owned).or_else(|| env.var("CLAUDASH_URL")).or_else(|| cfg.server.clone());
-  s.unwrap_or_else(|| DEFAULT_SERVER.to_owned()).trim_end_matches('/').to_owned()
+  normalize_server(&s.unwrap_or_else(|| DEFAULT_SERVER.to_owned()))
+}
+
+/// A URL is kept as given; a bare `host` or `host:port` (e.g. a tailnet
+/// name) becomes `http://host:port`, port 7700 if none.
+fn normalize_server(s: &str) -> String {
+  let s = s.trim().trim_end_matches('/');
+  if s.contains("://") {
+    return s.to_owned();
+  }
+  let (authority, path) = s.find('/').map_or((s, ""), |i| s.split_at(i));
+  let port = if authority.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok()) { "" } else { ":7700" };
+  format!("http://{authority}{port}{path}")
 }
 
 /// Resolves `env:NAME` and `file:PATH` secrets.
@@ -265,6 +278,10 @@ pub mod tests {
     assert_eq!(server_url(None, &env, &cfg), "http://env:2");
     assert_eq!(server_url(None, &MapEnv::new(&[]), &cfg), "http://cfg:1");
     assert_eq!(server_url(None, &MapEnv::new(&[]), &RelayConfig::default()), DEFAULT_SERVER);
+    assert_eq!(server_url(Some("enclave.mahi-morpho.ts.net"), &env, &cfg), "http://enclave.mahi-morpho.ts.net:7700");
+    assert_eq!(server_url(Some("box:8000/"), &env, &cfg), "http://box:8000");
+    assert_eq!(server_url(Some("[fd00::5]"), &env, &cfg), "http://[fd00::5]:7700");
+    assert_eq!(server_url(Some("https://dash.example.ts.net"), &env, &cfg), "https://dash.example.ts.net");
     assert_eq!(token(&env, &cfg).unwrap().as_deref(), Some("secret"));
     assert_eq!(token(&MapEnv::new(&[("CLAUDASH_TOKEN", "t")]), &cfg).unwrap().as_deref(), Some("t"));
     assert!(token(&MapEnv::new(&[]), &cfg).is_err());
