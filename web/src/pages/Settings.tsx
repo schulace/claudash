@@ -17,6 +17,37 @@ import { setTheme, useThemeChoice, type ThemeChoice } from "../lib/theme";
 import { formatDateTime, parseTs } from "../lib/time";
 import { notifyEnabled, setNotifyEnabled } from "../components/Notifier";
 import { Card, ErrorNote, Section } from "../components/bits";
+import { needsYouMaxAge } from "../api/needs";
+import { DEFAULT_NEEDS_YOU_MAX_AGE_H } from "../lib/status";
+
+/** Choices for how long errors stay in "Needs you". At most the overview's
+ * 48 h window of finished runs, so a project's list and its chip agree. */
+const NEEDS_YOU_HOURS = [1, 2, 3, 6, 12, 24, 48];
+
+function NeedsYouCard() {
+  const hours = needsYouMaxAge.use();
+  return (
+    <Card>
+      <div className="mb-1 font-semibold">Needs you</div>
+      <div className="mb-2 text-xs text-muted">
+        How long a failed or lost run stays in "Needs you" and the counts. Runs
+        waiting for input stay until they're answered.
+      </div>
+      <select
+        className="field text-sm"
+        value={hours}
+        onChange={(e) => needsYouMaxAge.set(Number(e.target.value))}
+        aria-label="needs you: how long errors stay"
+      >
+        {NEEDS_YOU_HOURS.map((h) => (
+          <option key={h} value={h}>
+            {h} h{h === DEFAULT_NEEDS_YOU_MAX_AGE_H ? " (default)" : ""}
+          </option>
+        ))}
+      </select>
+    </Card>
+  );
+}
 
 /** `opt.lr` or `["opt","lr"]` → path. */
 export function parseAttrPath(s: string): string[] | null {
@@ -261,6 +292,7 @@ export function SettingsPage() {
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <ThemeCard />
         <NotifyCard />
+        <NeedsYouCard />
         <DeviceCard />
         <ServerCard />
         <AttrIndexCard />

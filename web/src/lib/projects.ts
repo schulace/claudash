@@ -166,11 +166,14 @@ export function needsYouSorted(
   now = Date.now(),
   includeHidden = false,
   alerted: ReadonlySet<string> = new Set(),
+  maxAgeMs?: number,
 ): RunSummary[] {
   return runs
     .filter(
       (r) =>
-        (wantsYou(r, now) || alerted.has(r.run)) && !r.archived && !r.dismissed,
+        (wantsYou(r, now, maxAgeMs) || alerted.has(r.run)) &&
+        !r.archived &&
+        !r.dismissed,
     )
     .filter((r) => includeHidden || prio(r.project) !== "hidden")
     .sort(

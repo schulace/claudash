@@ -37,10 +37,13 @@ test("idle wants you only for an agent whose turn ended", () => {
   expect(wantsYou(run("idle", { run: "train/a" }), T0)).toBe(false);
 });
 
-test("errors and lost runs drop out after a day", () => {
-  expect(wantsYou(run("error"), T0 + DAY - 1)).toBe(true);
-  expect(wantsYou(run("lost"), T0 + DAY)).toBe(false);
-  expect(wantsYou(run("needs_input"), T0 + 10 * DAY)).toBe(true);
+test("errors and lost runs drop out after the age limit (3 h unless set)", () => {
+  const H = 3_600_000;
+  expect(wantsYou(run("error"), T0 + 3 * H - 1)).toBe(true);
+  expect(wantsYou(run("lost"), T0 + 3 * H)).toBe(false);
+  expect(wantsYou(run("error"), T0 + 3 * H, DAY)).toBe(true);
+  expect(wantsYou(run("error"), T0 + DAY, DAY)).toBe(false);
+  expect(wantsYou(run("needs_input"), T0 + 10 * DAY, H)).toBe(true);
 });
 
 test("done and error are final", () => {

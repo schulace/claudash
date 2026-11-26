@@ -105,8 +105,10 @@ export const NEEDS_YOU: readonly RunStatus[] = [
   "silent",
   "lost",
 ];
-/** Errors and lost runs older than this drop out of "Needs you". */
-export const NEEDS_YOU_MAX_AGE_MS = 24 * 3_600_000;
+/** Errors and lost runs older than this drop out of "Needs you", unless
+ * Settings says otherwise (`needsYouMaxAge`). */
+export const DEFAULT_NEEDS_YOU_MAX_AGE_H = 3;
+const DEFAULT_MAX_AGE_MS = DEFAULT_NEEDS_YOU_MAX_AGE_H * 3_600_000;
 /** Sources whose `idle` means "an agent finished its turn and waits for you" (as the server counts). */
 export const AGENT_SOURCES: readonly string[] = ["claude-code"];
 
@@ -121,15 +123,15 @@ export function isSystemRun(r: Pick<RunSummary, "run">): boolean {
 
 const always = () => true;
 const never = () => false;
-const recent = (r: RunSummary, now: number) =>
-  now - parseTs(r.status_since) < NEEDS_YOU_MAX_AGE_MS;
+const recent = (r: RunSummary, now: number, maxAgeMs: number) =>
+  now - parseTs(r.status_since) < maxAgeMs;
 
 /**
  * Per status: does a run in it want a person? The states in `NEEDS_YOU`
  * can; the rest never do.
  */
 export const WANTS_YOU: {
-  [S in RunStatus]: (r: RunSummary, now: number) => boolean;
+  [S in RunStatus]: (r: RunSummary, now: number, maxAgeMs: number) => boolean;
 } = {
   needs_input: always,
   silent: always,
@@ -146,17 +148,25 @@ export const WANTS_YOU: {
   queued: never,
 };
 
-/** Does this run want a person? Same rule as the server's `needs_you` count. */
-export function wantsYou(r: RunSummary, now = Date.now()): boolean {
-  return WANTS_YOU[r.status](r, now);
+/**
+ * Does this run want a person? The server's `needs_you` count has no age
+ * limit, so the UI counts from its own list instead.
+ */
+export function wantsYou(
+  r: RunSummary,
+  now = Date.now(),
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
+): boolean {
+  return WANTS_YOU[r.status](r, now, maxAgeMs);
 }
 
 /** Runs that need a person, oldest first. */
 export function needsYou(
   runs: readonly RunSummary[],
   now = Date.now(),
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
 ): RunSummary[] {
   return runs
-    .filter((r) => wantsYou(r, now))
+    .filter((r) => wantsYou(r, now, maxAgeMs))
     .sort((a, b) => parseTs(a.status_since) - parseTs(b.status_since));
 }

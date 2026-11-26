@@ -11,7 +11,12 @@ import { Link, useSearchParams } from "react-router-dom";
 import type { RunSummary } from "../gen/RunSummary";
 import type { ProjectInfo } from "../gen/ProjectInfo";
 import { useCommand, useWatch } from "../api/hooks";
-import { alertedRuns, useNeedsYou } from "../api/needs";
+import {
+  alertedRuns,
+  countByProject,
+  useNeedsYou,
+  useNeedsYouMaxAgeMs,
+} from "../api/needs";
 import { touches, useViewPrefs } from "../lib/viewprefs";
 import { isFinal, isSystemRun, STATUS_COLOR } from "../lib/status";
 import { buildTree, countTree, type RunNode } from "../lib/tree";
@@ -377,7 +382,15 @@ function GroupHeader({
   project?: ProjectInfo;
 }) {
   const active = runs.filter((r) => !isFinal(r.status)).length;
-  const needs = needsYouSorted(runs, prio, Date.now(), true).length;
+  const maxAgeMs = useNeedsYouMaxAgeMs();
+  const needs = needsYouSorted(
+    runs,
+    prio,
+    Date.now(),
+    true,
+    undefined,
+    maxAgeMs,
+  ).length;
   return (
     <div className="mb-1 flex flex-wrap items-baseline gap-2 border-b border-surface1 pb-1">
       <h3
@@ -526,7 +539,8 @@ function FocusBar({
   );
 }
 
-function ProjectHeader({ p }: { p: ProjectInfo }) {
+/** `needs`: the "Needs you" count shown below it (not the server's, which has no age limit). */
+function ProjectHeader({ p, needs }: { p: ProjectInfo; needs: number }) {
   const [edit, setEdit] = useState(false);
   return (
     <div className="mb-4 rounded-lg border border-surface0 bg-mantle p-3">
@@ -542,8 +556,7 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
         </h1>
         {p.archived && <ArchivedBadge />}
         <span className="text-xs text-muted">
-          {p.priority} · {p.active} active · {p.runs} runs · {p.needs_you} need
-          you
+          {p.priority} · {p.active} active · {p.runs} runs · {needs} need you
         </span>
         <Link to={logsHref({ project: p.id })} className="text-xs">
           logs
@@ -618,6 +631,7 @@ export function Overview() {
   });
   // App-wide "Needs you" (also the "All" / "No project" badges and the nav).
   const allNeedsYou = useNeedsYou();
+  const maxAgeMs = useNeedsYouMaxAgeMs();
   const openAlerts = useWatch({ q: "alerts", open_only: true });
   const alerted = alertedRuns(openAlerts.data?.alerts ?? []);
   const focusW = useWatch(state.under ? { q: "run", run: state.under } : null);
@@ -663,10 +677,14 @@ export function Overview() {
         now,
         showHidden || state.under !== null,
         alerted,
+        maxAgeMs,
       )
     : allNeedsYou.runs;
   const allNeeds = allNeedsYou.runs.length;
-  const noneNeeds = allNeedsYou.runs.filter((r) => r.project === null).length;
+  const needsBy = useMemo(
+    () => countByProject(allNeedsYou.runs),
+    [allNeedsYou.runs],
+  );
   // Outside a hidden project's own view, its runs are folded at the bottom.
   const foldHidden = !showHidden && state.under === null;
   const visibleRuns = foldHidden
@@ -684,9 +702,11 @@ export function Overview() {
         selected={state.project}
         onSelect={selectProject}
         allNeeds={allNeeds}
-        noneNeeds={noneNeeds}
+        needsBy={needsBy}
       />
-      {selectedProject && <ProjectHeader p={selectedProject} />}
+      {selectedProject && (
+        <ProjectHeader p={selectedProject} needs={needs.length} />
+      )}
       <FocusBar
         state={state}
         set={set}

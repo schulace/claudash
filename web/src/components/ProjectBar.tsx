@@ -227,13 +227,14 @@ export function ProjectBar({
   selected,
   onSelect,
   allNeeds,
-  noneNeeds,
+  needsBy,
 }: {
   projects: readonly ProjectInfo[];
   selected: string | null;
   onSelect: (id: string | null) => void;
   allNeeds: number;
-  noneNeeds: number;
+  /** "Needs you" per project (`null`: no project), from the app-wide list. */
+  needsBy: ReadonlyMap<string | null, number>;
 }) {
   const [menu, setMenu] = useState<string | null>(null);
   const menuProject = projects.find((p) => p.id === menu);
@@ -263,7 +264,7 @@ export function ProjectBar({
             {p.archived && (
               <span className="text-[10px] uppercase text-muted">archived</span>
             )}
-            <NeedsBadge n={p.priority === "hidden" ? 0 : p.needs_you} />
+            <NeedsBadge n={needsBy.get(p.id) ?? 0} />
           </Chip>
         ))}
         <Chip
@@ -272,7 +273,7 @@ export function ProjectBar({
           title="runs without a project"
         >
           <span className="text-muted">No project</span>{" "}
-          <NeedsBadge n={noneNeeds} />
+          <NeedsBadge n={needsBy.get(null) ?? 0} />
         </Chip>
       </div>
       {menuProject && (
@@ -307,7 +308,7 @@ export function ProjectBar({
 
 /** What the bar shows of a project; `last_seen`-only updates don't re-render it. */
 function barKey(p: ProjectInfo): string {
-  return `${p.id}\u0000${p.name}\u0000${p.priority}\u0000${p.label ?? ""}\u0000${p.needs_you}\u0000${p.active}\u0000${p.runs}\u0000${p.archived}`;
+  return `${p.id}\u0000${p.name}\u0000${p.priority}\u0000${p.label ?? ""}\u0000${p.active}\u0000${p.runs}\u0000${p.archived}`;
 }
 
 type BarProps = Parameters<typeof ProjectBar>[0];
@@ -318,7 +319,8 @@ export const ProjectBarMemo = memo(
   (a: BarProps, b: BarProps) =>
     a.selected === b.selected &&
     a.allNeeds === b.allNeeds &&
-    a.noneNeeds === b.noneNeeds &&
+    a.needsBy.size === b.needsBy.size &&
+    [...a.needsBy].every(([id, n]) => b.needsBy.get(id) === n) &&
     a.onSelect === b.onSelect &&
     a.projects.length === b.projects.length &&
     a.projects.every((p, i) => barKey(p) === barKey(b.projects[i]!)),

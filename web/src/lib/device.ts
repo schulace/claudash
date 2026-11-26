@@ -1,48 +1,24 @@
 // Which machine this browser is on, so "Open in Claude app" (a claude://
 // link, which only opens in the desktop app on the session's own machine)
 // shows only where it can work. Remembered per browser (not a secret).
-import { useSyncExternalStore } from "react";
 import type { JsonValue } from "../gen/serde_json/JsonValue";
 import { attrText } from "./attrs";
 import { useCall } from "../api/hooks";
+import { stored } from "./stored";
 
-const KEY = "claudash.device";
 const LOOPBACK = ["localhost", "127.0.0.1", "[::1]", "::1"];
 
-const listeners = new Set<() => void>();
-
-function load(): string | null {
-  try {
-    return localStorage.getItem(KEY);
-  } catch {
-    return null;
-  }
-}
-
-let saved: string | null = typeof window === "undefined" ? null : load();
+const saved = stored<string | null>(
+  "claudash.device",
+  (raw) => raw,
+  (v) => v,
+);
 
 /** Set this browser's machine (`null`: work it out). */
-export function setThisDevice(host: string | null): void {
-  saved = host;
-  try {
-    if (host === null) localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, host);
-  } catch {
-    /* private mode etc.: just don't remember */
-  }
-  listeners.forEach((fn) => fn());
-}
+export const setThisDevice = saved.set;
 
 /** The machine set in Settings, or null for automatic. */
-export function useSavedDevice(): string | null {
-  return useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    () => saved,
-  );
-}
+export const useSavedDevice = saved.use;
 
 /**
  * This browser's machine: the one set in Settings, else the server's own

@@ -1,47 +1,25 @@
 // Theme: auto (follows prefers-color-scheme) / Frappé (dark) / Latte (light).
 // The choice is remembered in localStorage (not a secret).
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { cycleNext } from "./exhaustive";
+import { stored } from "./stored";
 
 export type ThemeChoice = "auto" | "frappe" | "latte";
 export type Flavor = "frappe" | "latte";
-const KEY = "claudash.theme";
-
-const listeners = new Set<() => void>();
-
-export function loadTheme(): ThemeChoice {
-  try {
-    const v = localStorage.getItem(KEY);
-    return v === "frappe" || v === "latte" ? v : "auto";
-  } catch {
-    return "auto";
-  }
-}
-
-let current: ThemeChoice = typeof window === "undefined" ? "auto" : loadTheme();
+const choice = stored<ThemeChoice>(
+  "claudash.theme",
+  (raw) => (raw === "frappe" || raw === "latte" ? raw : "auto"),
+  (t) => (t === "auto" ? null : t),
+);
 
 export function setTheme(t: ThemeChoice): void {
-  current = t;
-  try {
-    if (t === "auto") localStorage.removeItem(KEY);
-    else localStorage.setItem(KEY, t);
-  } catch {
-    /* private mode etc.: just don't remember */
-  }
+  choice.set(t);
+  // index.html applies the saved one before first paint.
   if (t === "auto") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = t;
-  listeners.forEach((fn) => fn());
 }
 
-export function useThemeChoice(): ThemeChoice {
-  return useSyncExternalStore(
-    (fn) => {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    () => current,
-  );
-}
+export const useThemeChoice = choice.use;
 
 /** Theme choices in the order the toolbar button cycles through them. */
 const THEME_CYCLE: [ThemeChoice, ...ThemeChoice[]] = [
