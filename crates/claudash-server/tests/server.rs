@@ -1746,3 +1746,62 @@ async fn expired_leases_are_audited_renewals_are_not() {
   assert_eq!(a[0].event.attrs["was"], "granted");
   s.stop().await;
 }
+
+/// A stand-in for Vite: `/` says who it is (and the Host it saw), `/hmr`
+/// echoes on a `vite-hmr` WebSocket.
+async fn fake_vite() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+  use axum::extract::ws::{Message as AxMsg, WebSocketUpgrade};
+  let app = axum::Router::new()
+    .route("/", axum::routing::get(|h: axum::http::HeaderMap| async move { format!("vite page, host {}", h["host"].to_str().unwrap()) }))
+    .route(
+      "/hmr",
+      axum::routing::get(|u: WebSocketUpgrade| async move {
+        u.protocols(["vite-hmr"]).on_upgrade(|mut ws| async move {
+          while let Some(Ok(AxMsg::Text(t))) = ws.next().await {
+            let _ = ws.send(AxMsg::text(format!("echo {}", t.as_str()))).await;
+          }
+        })
+      }),
+    );
+  let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let addr = l.local_addr().unwrap();
+  (addr, tokio::spawn(async move { axum::serve(l, app).await.unwrap() }))
+}
+
+#[tokio::test]
+async fn ui_dev_serves_the_dev_server_to_logged_in_browsers_while_it_runs() {
+  let (vite, vite_task) = fake_vite().await;
+  let dir = tempfile::tempdir().unwrap();
+  let mut cfg = config(dir.path());
+  cfg.ui_dev = Some(format!("http://{vite}"));
+  let s = Server::start(cfg, Arc::new(SystemClock)).await.unwrap();
+  let (http, base) = (reqwest::Client::new(), format!("http://{}", s.addr));
+  let page = |cookie: Option<String>| {
+    let r = http.get(format!("{base}/"));
+    let r = match cookie {
+      Some(c) => r.header("Cookie", c),
+      None => r,
+    };
+    async move { r.send().await.unwrap().text().await.unwrap() }
+  };
+
+  assert!(!page(None).await.contains("vite page"), "logged out: the embedded UI (and its login)");
+  let r = http.post(format!("{base}/api/v1/login")).json(&json!({"token": s.tokens.ui})).send().await.unwrap();
+  let pair = r.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_owned();
+  assert_eq!(page(Some(pair.clone())).await, format!("vite page, host {vite}"), "logged in: the dev server, with its own Host");
+
+  // The HMR socket goes through, subprotocol and all.
+  let mut req = format!("ws://{}/hmr", s.addr).into_client_request().unwrap();
+  req.headers_mut().insert("Cookie", pair.parse().unwrap());
+  req.headers_mut().insert("Sec-WebSocket-Protocol", "vite-hmr".parse().unwrap());
+  let (mut ws, resp) = tokio_tungstenite::connect_async(req).await.unwrap();
+  assert_eq!(resp.headers()["sec-websocket-protocol"], "vite-hmr");
+  ws.send(Message::text("ping")).await.unwrap();
+  let m = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+  assert_eq!(m.into_text().unwrap().as_str(), "echo ping");
+
+  // Dev server stopped: back to the embedded UI.
+  vite_task.abort();
+  let _ = vite_task.await;
+  assert!(!page(Some(pair)).await.contains("vite page"));
+}

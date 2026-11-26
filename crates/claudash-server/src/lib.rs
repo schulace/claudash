@@ -18,6 +18,7 @@ pub mod projects;
 pub mod runstate;
 pub mod store;
 pub mod ui;
+pub mod uidev;
 pub mod ws;
 
 use anyhow::Context;
@@ -344,6 +345,7 @@ impl Server {
       auth: Arc::new(loaded.auth),
       health: health.clone(),
       public_url: cfg.public_url.clone(),
+      ui_dev: cfg.ui_dev.as_deref().map(uidev::UiDev::new).transpose()?,
     });
     let (stop, stopped) = oneshot::channel::<()>();
     let app = http::router(state);

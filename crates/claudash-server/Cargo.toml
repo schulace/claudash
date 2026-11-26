@@ -28,6 +28,7 @@ rust-embed = "8"
 mime_guess = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 getrandom = "0.3"
+tokio-tungstenite = "0.29"
 
 [dev-dependencies]
 figment = { version = "0.10", features = ["toml", "env", "test"] }

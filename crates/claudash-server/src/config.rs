@@ -196,6 +196,9 @@ pub struct Config {
   pub data_dir: PathBuf,
   /// Base URL of the dashboard, for links in notifications.
   pub public_url: Option<String>,
+  /// A Vite dev server (`bun run dev` in web/, e.g. `http://127.0.0.1:5173`)
+  /// to serve instead of the embedded UI to logged-in browsers while it runs.
+  pub ui_dev: Option<String>,
   pub auth: AuthConfig,
   pub runs: RunsConfig,
   pub retention: RetentionConfig,
@@ -210,6 +213,7 @@ impl Default for Config {
       bind: SocketAddr::from(([127, 0, 0, 1], 7700)),
       data_dir: PathBuf::from("./data"),
       public_url: None,
+      ui_dev: None,
       auth: AuthConfig::default(),
       runs: RunsConfig::default(),
       retention: RetentionConfig::default(),

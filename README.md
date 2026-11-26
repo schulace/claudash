@@ -297,10 +297,27 @@ cargo build -p claudash
 cargo run -q -p claudash -- --help
 ```
 
-UI development: `bun run dev` in `web/` serves the UI with hot reload on
-`127.0.0.1:5173` and proxies `/api` to `http://127.0.0.1:7700` (set
-`CLAUDASH_API` to change it); `bun run dev:mock` runs it against a mock
+### UI development (live reload, React DevTools, component names)
+
+`bun run dev` in `web/` serves a dev build of the UI with hot reload on
+`127.0.0.1:5173`, and proxies `/api` to `http://127.0.0.1:7700` (set
+`CLAUDASH_API` to change it). `bun run dev:mock` runs it against a mock
 server instead.
+
+To see that dev build at the server's own address from any device (phone,
+laptop over Tailscale), without a new firewall rule, set in `claudash.toml`
+(`claudash configure server`) and restart the server:
+
+```toml
+ui_dev = "http://127.0.0.1:5173"
+```
+
+While `bun run dev` runs, the server forwards the UI (and Vite's HMR
+socket) to it for browsers that are logged in, so edits show up live at
+e.g. `http://enclave.mahi-morpho.ts.net:7700`. Stop Vite and the same URL
+serves the embedded UI again. Browsers that aren't logged in always get the
+embedded UI: a dev server serves your source and isn't meant to face a
+network.
 
 Tests and checks:
 

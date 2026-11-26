@@ -11,7 +11,7 @@
 //! | `POST /api/v1/logout` | clears the cookie |
 //! | `GET /api/v1/session` | `{"authenticated", "auth_disabled"}`, no auth |
 //! | `/mcp` | MCP for agents (claudash-mcp), agent or UI bearer token |
-//! | anything else | the UI |
+//! | anything else | the UI (the `ui_dev` Vite server for a logged-in browser, if set and running) |
 
 use crate::api::{self, Access, Caller, Transport};
 use crate::auth::{self, Auth, Via};
@@ -38,6 +38,8 @@ pub struct AppState {
   /// `public_url` from config, for MCP links.
   pub public_url: Option<String>,
   pub health: Health,
+  /// `ui_dev` from config: the Vite dev server to serve the UI from.
+  pub ui_dev: Option<crate::uidev::UiDev>,
 }
 
 type St = State<Arc<AppState>>;
@@ -287,6 +289,19 @@ impl claudash_mcp::ApiHandle for McpApi {
   }
 }
 
+/// The UI: the `ui_dev` server for a logged-in browser while it runs, else
+/// the embedded one.
+async fn ui(State(st): St, req: axum::extract::Request) -> Response {
+  let uri = req.uri().clone();
+  let logged_in = st.auth.check(None, header_str(req.headers(), header::COOKIE)).is_some();
+  if let Some(dev) = st.ui_dev.as_ref().filter(|_| logged_in)
+    && let Some(r) = dev.forward(req).await
+  {
+    return r;
+  }
+  crate::ui::serve(uri).await
+}
+
 /// `/mcp`: the agent token or the UI token, else 401 with `WWW-Authenticate`.
 async fn require_agent_token(State(st): St, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
   if st.auth.check_mcp(header_str(req.headers(), header::AUTHORIZATION)).is_some() {
@@ -308,7 +323,7 @@ pub fn router(state: Arc<AppState>) -> Router {
     .route("/api/v1/login", post(login))
     .route("/api/v1/logout", post(logout))
     .route("/api/v1/session", get(session))
-    .fallback(get(crate::ui::serve))
+    .fallback(get(ui))
     .layer(DefaultBodyLimit::max(BODY_LIMIT))
     .with_state(state)
     .merge(mcp)
