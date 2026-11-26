@@ -18,6 +18,52 @@ For depth: [docs/claude-code.md](docs/claude-code.md) (setting up Claude
 Code, step by step, plus troubleshooting) and [docs/design.md](docs/design.md)
 (how everything works).
 
+## Install
+
+With a Rust toolchain, on Windows, macOS or Linux:
+
+```bash
+git clone git@github.com:schulace/claudash.git
+cd claudash
+cargo install --locked --path crates/claudash
+```
+
+This puts `claudash` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on
+Windows), which rustup already adds to PATH. Run the same `cargo install`
+again after a `git pull` to update. In WSL, install inside WSL to get a
+Linux binary.
+
+That is all a machine that only reports (relay, hooks) needs. A machine
+that also runs the **server** needs the web UI built into the binary,
+which takes [bun](https://bun.sh) as well; without it the server works but
+serves a placeholder page instead of the dashboard:
+
+```bash
+(cd web && bun install && bun run build)
+cargo install --locked --path crates/claudash
+```
+
+On a Windows server, `scripts/windows-service.sh install` does both and
+sets up the boot task (see below).
+
+### Where the files live
+
+| | Windows | macOS | Linux / WSL |
+|---|---|---|---|
+| relay config `relay.toml` | `%APPDATA%\claudash\relay.toml` | `~/Library/Application Support/claudash/relay.toml` | `~/.config/claudash/relay.toml` |
+| relay state (queue, spools) | `%LOCALAPPDATA%\claudash\relay` | `~/Library/Application Support/claudash/relay` | `~/.local/share/claudash/relay` |
+| Claude Code hooks (`install-hooks --user`) | `%USERPROFILE%\.claude\settings.json` | `~/.claude/settings.json` | `~/.claude/settings.json` |
+
+- Linux honours `$XDG_CONFIG_HOME` and `$XDG_DATA_HOME`.
+- `CLAUDASH_RELAY_CONFIG` or `--config` picks another `relay.toml`, and
+  `CLAUDASH_RELAY_STATE` or `--state-dir` another state dir.
+- The **server** has no per-user default location. `claudash serve` reads
+  `--config <file>` (or `CLAUDASH_CONFIG`), else `./claudash.toml` in the
+  directory it starts in. Its data (database, `tokens.toml`) goes in
+  `data_dir`, default `./data`. The Windows boot task uses
+  `%APPDATA%\claudash\claudash.toml` and `%LOCALAPPDATA%\claudash\data`;
+  Docker uses the `/data` volume.
+
 ## 1. Run the server
 
 ### Docker
@@ -101,24 +147,9 @@ editing (`scripts/windows-service.sh restart`).
 
 ## 2. Point a machine's relay at the server
 
-Install the binary on every machine that reports (on the Windows server,
-`install` already did). Build the web UI first only if this machine also
-serves the dashboard; otherwise the server shows a placeholder page.
-
-```bash
-cargo install --path crates/claudash      # → ~/.cargo/bin/claudash(.exe)
-claudash --version
-```
-
-In WSL, build inside WSL to get a Linux binary.
-
-Create `relay.toml`:
-
-| OS | path |
-|---|---|
-| Windows | `%APPDATA%\claudash\relay.toml` |
-| Linux / WSL | `~/.config/claudash/relay.toml` |
-| macOS | `~/Library/Application Support/claudash/relay.toml` |
+[Install](#install) the binary first; on the Windows server, `install`
+already wrote this file. Then create `relay.toml` (paths in
+[Where the files live](#where-the-files-live)):
 
 ```toml
 server = "http://192.168.1.16:7700"
