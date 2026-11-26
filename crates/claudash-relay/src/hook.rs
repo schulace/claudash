@@ -178,6 +178,14 @@ pub struct SessionState {
   /// when the task moved on). `None` for states from before this existed.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub goal: Option<String>,
+  /// When the goal was last set (unix ms). `None` for states from before
+  /// this existed: the reminder then leaves out how old it is.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub goal_at_ms: Option<u64>,
+  /// The user's prompts since the goal was last set. Shown in the
+  /// reminder: a goal unchanged for many prompts is likely stale.
+  #[serde(default)]
+  pub prompts_since_goal: u32,
   /// Commands the session started in the background lately (newest last),
   /// for `relay run` to tell whether the agent awaits it.
   #[serde(default)]
@@ -257,10 +265,18 @@ impl SessionState {
     }
   }
 
-  /// `relay describe --goal` ran: Unset or Set → Set(goal).
-  fn set_goal(&mut self, goal: &str) {
+  /// `relay describe --goal` ran at `now`: Unset or Set → Set(goal), and
+  /// its age starts over.
+  fn set_goal(&mut self, goal: &str, now: u64) {
     self.goal_set = true;
     self.goal = Some(goal.to_owned());
+    self.goal_at_ms = Some(now);
+    self.prompts_since_goal = 0;
+  }
+
+  /// A prompt from the user (not a subagent's): one more since the goal.
+  pub fn note_user_prompt(&mut self) {
+    self.prompts_since_goal = self.prompts_since_goal.saturating_add(1);
   }
 }
 
@@ -473,22 +489,50 @@ pub fn describe_prompt(exe: &str) -> String {
 /// Longest goal shown back to the agent.
 const GOAL_SHOWN_LEN: usize = 200;
 
-/// Shows the agent its current goal and asks it to update a stale one. A new
-/// message from the user is when the task tends to change.
-fn goal_check(exe: &str, goal: Option<&str>) -> String {
+/// "3 min", "2 h 5 min", "4 days": how long ago, for the goal reminder.
+fn ago(ms: u64) -> String {
+  let min = ms / 60_000;
+  match min {
+    0 => "under a minute".to_owned(),
+    1..60 => format!("{min} min"),
+    60..1440 if min.is_multiple_of(60) => format!("{} h", min / 60),
+    60..1440 => format!("{} h {} min", min / 60, min % 60),
+    1440..2880 => "1 day".to_owned(),
+    _ => format!("{} days", min / 1440),
+  }
+}
+
+/// How old the goal is: "set 2 h 5 min ago; 6 user messages since". The
+/// count makes a stale goal hard to miss; a state from before goal ages
+/// were kept has no time.
+fn goal_age(st: &SessionState, now: u64) -> String {
+  let n = st.prompts_since_goal;
+  let msgs = format!("{n} user message{} since", if n == 1 { "" } else { "s" });
+  match st.goal_at_ms {
+    Some(at) => format!("set {} ago; {msgs}", ago(now.saturating_sub(at))),
+    None => msgs,
+  }
+}
+
+/// Shows the agent its current goal, how long it has gone unchanged, and
+/// asks it to update a stale one. A new message from the user is when the
+/// task tends to change.
+fn goal_check(exe: &str, st: &SessionState, goal: Option<&str>, now: u64) -> String {
   let current = goal.map_or_else(|| "set earlier".to_owned(), |g| format!("\"{}\"", truncate(g, GOAL_SHOWN_LEN)));
+  let age = goal_age(st, now);
   format!(
-    "This session's claudash goal: {current}. If this changes what you're working towards, update it \
+    "This session's claudash goal ({age}): {current}. If the task has moved on since then, update it \
          (it takes no time): \"{exe}\" relay describe --goal \"<one sentence>\". Otherwise ignore this."
   )
 }
 
 /// UserPromptSubmit's stdout: asks for a goal while there is none, and
 /// otherwise shows the current one so the agent updates it when the task
-/// moves on.
-pub fn goal_reminder_output(exe: &str, st: &SessionState) -> String {
+/// moves on. The hook counts the prompt ([`SessionState::note_user_prompt`])
+/// before calling this, so the count includes it.
+pub fn goal_reminder_output(exe: &str, st: &SessionState, now: u64) -> String {
   let text = match st.goal_state() {
-    Goal::Set(goal) => goal_check(exe, goal),
+    Goal::Set(goal) => goal_check(exe, st, goal, now),
     Goal::Unset => format!(
       "This session has no goal on the claudash dashboard yet. Set one now (one sentence, what you're working towards):\n\
              \"{exe}\" relay describe --goal \"<one sentence>\"\n\
@@ -501,11 +545,11 @@ pub fn goal_reminder_output(exe: &str, st: &SessionState) -> String {
 /// SessionStart's stdout: `additionalContext` for the agent. A session that
 /// already has a goal (resumed, or compacted) is also shown it: after a
 /// compaction the agent has lost track of what it said.
-pub fn session_start_output(exe: &str, st: &SessionState) -> String {
+pub fn session_start_output(exe: &str, st: &SessionState, now: u64) -> String {
   let mut text = describe_prompt(exe);
   if let Goal::Set(goal) = st.goal_state() {
     text.push('\n');
-    text.push_str(&goal_check(exe, goal));
+    text.push_str(&goal_check(exe, st, goal, now));
   }
   serde_json::json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}).to_string()
 }
@@ -1174,7 +1218,7 @@ pub fn mark_described(state_dir: &Path, session: &str, title: bool, goal: Option
   with_session_state(state_dir, session, |st| {
     st.titled |= title;
     if let Some(g) = goal {
-      st.set_goal(g);
+      st.set_goal(g, now_ms());
     }
   })
 }
@@ -1299,8 +1343,11 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     // The session itself (not a subagent): ask for a goal, or show it
     // its goal so it notices when the task moved on.
     let reply = match HookEvent::parse(&event) {
-      Some(HookEvent::SessionStart) => Some(session_start_output(&exe(), st)),
-      Some(HookEvent::UserPromptSubmit) if s(&payload, "agent_id").is_none() => Some(goal_reminder_output(&exe(), st)),
+      Some(HookEvent::SessionStart) => Some(session_start_output(&exe(), st, now_ms())),
+      Some(HookEvent::UserPromptSubmit) if s(&payload, "agent_id").is_none() => {
+        st.note_user_prompt();
+        Some(goal_reminder_output(&exe(), st, now_ms()))
+      }
       _ => None,
     };
     (out, reply)
@@ -1425,8 +1472,44 @@ mod tests {
     assert_eq!(st.goal_state(), Goal::Unset);
     st.goal_set = true;
     assert_eq!(st.goal_state(), Goal::Set(None), "set before the text was kept");
-    st.set_goal("ship it");
+    st.note_user_prompt();
+    st.set_goal("ship it", 5_000);
     assert_eq!(st.goal_state(), Goal::Set(Some("ship it")));
+    assert_eq!((st.goal_at_ms, st.prompts_since_goal), (Some(5_000), 0), "setting it restarts its age");
+  }
+
+  #[test]
+  fn goal_ages_read_naturally() {
+    assert_eq!(ago(30_000), "under a minute");
+    assert_eq!(ago(3 * 60_000), "3 min");
+    assert_eq!(ago(120 * 60_000), "2 h");
+    assert_eq!(ago(125 * 60_000), "2 h 5 min");
+    assert_eq!(ago(30 * 3_600_000), "1 day");
+    assert_eq!(ago(4 * 86_400_000), "4 days");
+  }
+
+  #[test]
+  fn the_reminder_says_how_long_the_goal_went_unchanged() {
+    let context = |st: &SessionState, now: u64| {
+      let out: Value = serde_json::from_str(&goal_reminder_output("C:/bin/claudash.exe", st, now)).unwrap();
+      out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned()
+    };
+    let mut st = SessionState::default();
+    st.set_goal("Move Windows to the NVMe", 0);
+    st.note_user_prompt();
+    let ctx = context(&st, 25 * 60_000);
+    assert!(ctx.contains("claudash goal (set 25 min ago; 1 user message since): \"Move Windows to the NVMe\""), "{ctx}");
+    for _ in 0..5 {
+      st.note_user_prompt();
+    }
+    let ctx = context(&st, 125 * 60_000);
+    assert!(ctx.contains("(set 2 h 5 min ago; 6 user messages since)"), "{ctx}");
+    // Kept from before goal ages existed: only the count.
+    let old = SessionState { goal_set: true, goal: Some("x".into()), prompts_since_goal: 2, ..Default::default() };
+    assert!(context(&old, 9).contains("claudash goal (2 user messages since): \"x\""), "{}", context(&old, 9));
+    // Resumed or compacted: SessionStart shows the age too, without counting a prompt.
+    let out: Value = serde_json::from_str(&session_start_output("C:/bin/claudash.exe", &st, 125 * 60_000)).unwrap();
+    assert!(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().contains("6 user messages since"));
   }
 
   fn todo(out: &HookOutput) -> Option<(f64, f64, f64, String)> {
@@ -1711,7 +1794,7 @@ mod tests {
   #[test]
   fn session_start_asks_for_a_title_and_goal() {
     let context = |st: &SessionState| {
-      let out: Value = serde_json::from_str(&session_start_output("C:/bin/claudash.exe", st)).unwrap();
+      let out: Value = serde_json::from_str(&session_start_output("C:/bin/claudash.exe", st, 0)).unwrap();
       assert_eq!(out["hookSpecificOutput"]["hookEventName"], "SessionStart");
       out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned()
     };
@@ -1722,13 +1805,13 @@ mod tests {
     assert!(!ctx.contains("claudash goal:"), "no goal yet: {ctx}");
     // Resumed or compacted with a goal: it's shown, to check it still holds.
     let st = SessionState { goal_set: true, goal: Some("Ship the dismiss menu".into()), ..Default::default() };
-    assert!(context(&st).contains("claudash goal: \"Ship the dismiss menu\""), "{}", context(&st));
+    assert!(context(&st).contains("): \"Ship the dismiss menu\""), "{}", context(&st));
   }
 
   #[test]
   fn every_prompt_asks_for_a_goal_or_shows_the_current_one() {
     let context = |st: &SessionState| {
-      let out: Value = serde_json::from_str(&goal_reminder_output("C:/bin/claudash.exe", st)).unwrap();
+      let out: Value = serde_json::from_str(&goal_reminder_output("C:/bin/claudash.exe", st, 0)).unwrap();
       assert_eq!(out["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
       out["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned()
     };
@@ -1741,7 +1824,7 @@ mod tests {
     assert!(st.goal_set && !st.titled);
     // Later prompts show it, with how to change it.
     let ctx = context(&st);
-    assert!(ctx.contains("claudash goal: \"Fix the duplicate events\"") && ctx.contains("relay describe --goal"), "{ctx}");
+    assert!(ctx.contains("0 user messages since): \"Fix the duplicate events\"") && ctx.contains("relay describe --goal"), "{ctx}");
     assert!(!ctx.contains("has no goal"));
     // A title-only describe keeps the goal.
     mark_described(d.path(), "s1", true, None).unwrap();
@@ -1749,7 +1832,7 @@ mod tests {
     assert_eq!(st.goal.as_deref(), Some("Fix the duplicate events"));
     // Set before goals were stored: still asked to update, without the text.
     let old = SessionState { goal_set: true, ..Default::default() };
-    assert!(context(&old).contains("claudash goal: set earlier"));
+    assert!(context(&old).contains("claudash goal (0 user messages since): set earlier"), "{}", context(&old));
   }
 
   #[test]
