@@ -115,6 +115,24 @@ function Nav() {
   );
 }
 
+/** A dot in the bottom-right corner on dev builds (`bun run dev`, also via
+ * `ui_dev`). Vite turns `import.meta.env.DEV` into `false` in release
+ * builds, so the embedded UI has none of this. */
+function DevDot() {
+  if (!import.meta.env.DEV) return null;
+  return (
+    <div
+      className="pointer-events-none fixed z-50 size-2.5 rounded-full"
+      style={{
+        right: "max(0.5rem, env(safe-area-inset-right))",
+        bottom: "max(0.5rem, env(safe-area-inset-bottom))",
+        background: "rgb(var(--ctp-peach))",
+      }}
+      aria-label="dev build"
+    />
+  );
+}
+
 export function App() {
   const state = useConnState();
   const client = useClient();
@@ -125,6 +143,7 @@ export function App() {
       <Nav />
       <Notifier />
       <TooltipLayer />
+      <DevDot />
       <main className="mx-auto max-w-[1600px] px-4 py-4">
         <Routes>
           <Route path="/" element={<Overview />} />
