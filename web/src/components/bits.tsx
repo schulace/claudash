@@ -102,7 +102,7 @@ export function RunLink({
   return (
     <Link
       to={runPath(run)}
-      className={`min-w-0 no-underline hover:underline ${className}`}
+      className={`min-w-0 no-underline select-text hover:underline ${className}`}
       style={{ color: "inherit" }}
       data-tip={title ? `${title}\n${run}` : run}
     >
@@ -166,7 +166,7 @@ export function ErrorNote({ error }: { error: Error | null | undefined }) {
   if (!error) return null;
   return (
     <div
-      className="my-2 rounded border border-red/40 bg-red/10 px-3 py-2 text-sm"
+      className="my-2 rounded border border-red/40 bg-red/10 px-3 py-2 text-sm select-text"
       role="alert"
     >
       {error.message}

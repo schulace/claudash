@@ -175,7 +175,9 @@ export function AlertsPage() {
                     <Channels notify={a.notify} />
                   )}
                 </div>
-                <div className="text-sm text-subtext1">{a.message}</div>
+                <div className="text-sm text-subtext1 select-text">
+                  {a.message}
+                </div>
                 {a.state !== "resolved" && (
                   <div className="flex flex-wrap items-center gap-2">
                     {!a.acked && (
@@ -289,7 +291,7 @@ function RulesSection() {
         {rules.map((x) => (
           <li key={x.name} className="border-b border-surface0 py-1.5">
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <span className="font-medium">{x.name}</span>
+              <span className="font-medium select-text">{x.name}</span>
               {x.priority && (
                 <span className="rounded bg-surface0 px-1 text-xs">
                   {x.priority}

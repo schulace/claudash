@@ -138,10 +138,12 @@ function Header({ d }: { d: RunDetail }) {
         {claude && <SurfaceBadge l={claude} />}
       </div>
       {goal && (
-        <div className="mt-0.5 text-sm break-words text-muted">{goal}</div>
+        <div className="mt-0.5 text-sm break-words text-muted select-text">
+          {goal}
+        </div>
       )}
       <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
-        {r.title && <span className="break-all">{r.run}</span>}
+        {r.title && <span className="break-all select-text">{r.run}</span>}
         <span>
           {STATUS_LABEL[r.status]} for <Since ts={r.status_since} />
         </span>
@@ -714,7 +716,7 @@ function EventRow({ e, now }: { e: EventView; now: number }) {
       <LevelBadge level={e.level} />
       {d.tag && <span className="font-mono text-xs text-mauve">{d.tag}</span>}
       {d.status && <StatusBadge status={d.status} />}
-      <span className="min-w-0 flex-1 break-words">{d.text}</span>
+      <span className="min-w-0 flex-1 break-words select-text">{d.text}</span>
       {d.block && (
         <pre className="m-0 mt-1 max-h-60 w-full overflow-auto whitespace-pre-wrap break-all rounded bg-crust/40 p-2 font-mono text-xs">
           {d.block}
@@ -744,7 +746,7 @@ function ProjectLink({ id }: { id: string | null }) {
       <Link
         to={overviewHref({ project: id })}
         data-tip={tip}
-        className="font-medium"
+        className="font-medium select-text"
       >
         {p?.name ?? projectName(id, undefined)}
       </Link>

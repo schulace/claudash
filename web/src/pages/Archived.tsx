@@ -41,7 +41,9 @@ function Row({ r }: { r: RunSummary }) {
         )}
       </span>
       {r.project && (
-        <span className="truncate text-xs text-muted">{r.project}</span>
+        <span className="truncate text-xs text-muted select-text">
+          {r.project}
+        </span>
       )}
       <ArchiveRunButton r={r} />
     </div>

@@ -23,6 +23,11 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") client.reconnectNow();
 });
 
+// Links are never dragged anywhere.
+document.addEventListener("dragstart", (e) => {
+  if ((e.target as Element).closest?.("a[href]")) e.preventDefault();
+});
+
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 10_000 },

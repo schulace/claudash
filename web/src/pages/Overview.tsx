@@ -77,7 +77,7 @@ function ProjectTag({
   const p = projects.find((x) => x.id === id);
   return (
     <span
-      className="max-w-[10rem] truncate rounded bg-surface0 px-1 text-[11px] text-subtext1"
+      className="max-w-[10rem] truncate rounded bg-surface0 px-1 text-[11px] text-subtext1 select-text"
       data-tip={id}
     >
       {p?.name ?? id.split("/").pop()}
@@ -164,7 +164,7 @@ function Goal({ attrs }: { attrs: RunSummary["attrs"] }) {
   const goal = runGoal(attrs);
   if (!goal) return null;
   return (
-    <div className="truncate text-xs text-muted" data-tip={goal}>
+    <div className="truncate text-xs text-muted select-text" data-tip={goal}>
       {goal}
     </div>
   );
@@ -224,7 +224,9 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
           )}
         </div>
         <Goal attrs={r.attrs} />
-        {r.title && <div className="truncate text-xs text-muted">{r.run}</div>}
+        {r.title && (
+          <div className="truncate text-xs text-muted select-text">{r.run}</div>
+        )}
         <WaitingOn r={r} />
         {r.reason && !isFinal(r.status) && (
           <div className="truncate text-xs text-subtext1">{r.reason}</div>
@@ -527,7 +529,7 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
     <div className="mb-4 rounded-lg border border-surface0 bg-mantle p-3">
       <div className="flex flex-wrap items-baseline gap-2">
         <h1
-          className="m-0 min-w-0 truncate text-lg font-semibold"
+          className="m-0 min-w-0 truncate text-lg font-semibold select-text"
           data-tip={p.id}
         >
           {PRIORITY_MARK[p.priority] && (

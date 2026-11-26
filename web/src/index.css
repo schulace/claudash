@@ -5,6 +5,19 @@
   html {
     -webkit-text-size-adjust: 100%;
   }
+  /* Text isn't selectable unless it's worth copying: those elements opt in
+     with select-text. Fields and code always are. */
+  body {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  input,
+  textarea,
+  pre,
+  code {
+    -webkit-user-select: text;
+    user-select: text;
+  }
   html,
   body {
     background: rgb(var(--ctp-base));
@@ -80,10 +93,11 @@
   /* Touch: a long press shows the tooltip, not the iOS link callout or a
      text selection. */
   @media (pointer: coarse) {
+    /* !important in this layer beats the select-text opt-ins (utilities). */
     [data-tip] {
       -webkit-touch-callout: none;
-      -webkit-user-select: none;
-      user-select: none;
+      -webkit-user-select: none !important;
+      user-select: none !important;
     }
   }
 }

@@ -196,7 +196,7 @@ const Row = memo(function Row({
         <span className="col-span-3 flex min-w-0 items-baseline gap-1 sm:col-span-1">
           {d.status && <StatusBadge status={d.status} />}
           <span
-            className={`min-w-0 ${open ? "whitespace-pre-wrap break-words" : "truncate"}`}
+            className={`min-w-0 select-text ${open ? "whitespace-pre-wrap break-words" : "truncate"}`}
           >
             {d.text}
           </span>

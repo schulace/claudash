@@ -109,7 +109,7 @@ export function RunTitle({
   return (
     <div className={`flex min-w-0 flex-1 items-center gap-2 ${className}`}>
       <h1
-        className="m-0 min-w-0 truncate text-lg font-semibold"
+        className="m-0 min-w-0 truncate text-lg font-semibold select-text"
         data-tip={r.title ? `${r.title}\n${r.run}` : r.run}
       >
         {r.title ?? r.run}

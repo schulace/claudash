@@ -81,7 +81,9 @@ function ResourceCard({ r, now }: { r: ResourceView; now: number }) {
   return (
     <Card>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="m-0 font-mono text-[15px] font-semibold">{r.name}</h3>
+        <h3 className="m-0 font-mono text-[15px] font-semibold select-text">
+          {r.name}
+        </h3>
         <span className="text-xs text-muted">
           {exclusive ? "exclusive" : `${used}/${r.capacity} used`} ·{" "}
           {r.queue.length} waiting
