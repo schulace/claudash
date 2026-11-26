@@ -115,7 +115,7 @@ The plugin in `plugin/` bundles everything Claude Code needs:
 Install it from the folder, which is its own one-plugin marketplace:
 
 ```bash
-claude plugin marketplace add ~/prog/claudash/plugin
+claude plugin marketplace add ~/prog/dash/plugin
 claude plugin install claudash@claudash
 ```
 

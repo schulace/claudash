@@ -1,0 +1,293 @@
+# claudash
+
+A self-hosted dashboard for long-running jobs and Claude Code sessions. The
+server (`claudash serve`, port 7700) shows runs, their logs, progress,
+process stats, resource locks and alerts. The client, `claudash relay`,
+wraps your commands and Claude Code's hooks and reports to the server.
+
+One binary, `claudash`, does both:
+
+```bash
+claudash serve     # the dashboard server
+claudash relay …   # the client: run, send, lock, watch, hooks, daemon
+claudash health    # check that a server answers
+claudash backup    # snapshot the database
+```
+
+For depth: [docs/claude-code.md](docs/claude-code.md) (setting up Claude
+Code, step by step, plus troubleshooting) and [docs/design.md](docs/design.md)
+(how everything works).
+
+## 1. Run the server
+
+### Docker
+
+```bash
+docker compose up -d
+docker compose logs claudash    # first start prints the tokens
+```
+
+Open `http://<this machine>:7700` and log in with the UI token. Data lives
+in the `claudash-data` volume, mounted at `/data`. To read the tokens later:
+
+```bash
+docker run --rm -v claudash_claudash-data:/v:ro alpine cat /v/tokens.toml
+```
+
+(The volume name follows the folder you ran `docker compose` in.)
+Machine-specific settings go in `./claudash.env` (not committed), e.g.
+`CLAUDASH_PUBLIC_URL=http://192.168.1.10:7700`. `docker compose --profile ntfy up -d`
+also starts a self-hosted ntfy server for push notifications.
+
+### Native Windows (boot task, no Docker)
+
+From WSL or Git Bash, in the repo (needs `bun` and `cargo`):
+
+```bash
+scripts/windows-service.sh install          # build, install, register the task, start (one UAC prompt)
+scripts/windows-service.sh update           # rebuild, swap the binary, restart (keeps data)
+scripts/windows-service.sh restart          # also: start, stop
+scripts/windows-service.sh status
+scripts/windows-service.sh logs             # follow the server log
+scripts/windows-service.sh relay-url URL    # point this machine's relay at URL
+scripts/windows-service.sh uninstall        # remove the task (keeps data, config, binary)
+```
+
+`install` runs the server as a scheduled task named `claudash` that starts
+at boot and at logon. It also writes this machine's `relay.toml` with the
+ingest token, and turns on the repo's git hooks (see Development).
+
+| | |
+|---|---|
+| binary | `%USERPROFILE%\.cargo\bin\claudash.exe` |
+| config | `%APPDATA%\claudash\claudash.toml` (written once, then yours) |
+| relay config | `%APPDATA%\claudash\relay.toml` |
+| data | `%LOCALAPPDATA%\claudash\data` (database, `tokens.toml`) |
+| log | `%LOCALAPPDATA%\claudash\server.log` (previous run: `server.log.1`) |
+
+Other machines reach it at `http://<this PC>:7700` once Windows Firewall
+allows `claudash.exe` inbound on port 7700.
+
+### Tokens
+
+On first start the server generates `<data_dir>/tokens.toml` and prints it.
+It holds three kinds of token:
+
+| line in `tokens.toml` | prefix | used by |
+|---|---|---|
+| `ui = …` | `claudash_ui_` | logging in to the web UI |
+| `token = …` under `[[ingest]]` | `claudash_in_` | the relay (`token` in `relay.toml`) |
+| `token = …` under `[[agent]]` | `claudash_ag_` | the MCP server (`CLAUDASH_AGENT_TOKEN`) |
+
+They are not interchangeable. Keep `tokens.toml` and `relay.toml` readable
+only by you.
+
+### Server config (`claudash.toml`)
+
+`claudash serve --config <path>` (or `CLAUDASH_CONFIG`); without it the
+server reads `./claudash.toml` if present. Every key can also be set as
+`CLAUDASH_<KEY>` (nested keys with `__`, e.g. `CLAUDASH_AUTH__UI_TOKEN`).
+
+```toml
+bind = "0.0.0.0:7700"                     # default 127.0.0.1:7700 (this machine only)
+data_dir = '/path/to/data'                # default ./data
+public_url = "http://192.168.1.16:7700"   # base URL for links in notifications and MCP replies
+```
+
+To accept relays from other machines (or from WSL to a Windows server),
+`bind` must not be loopback. The Windows install writes `0.0.0.0:7700`; the
+Docker image sets `CLAUDASH_BIND=0.0.0.0:7700`. Restart the server after
+editing (`scripts/windows-service.sh restart`).
+
+## 2. Point a machine's relay at the server
+
+Install the binary on every machine that reports (on the Windows server,
+`install` already did). Build the web UI first only if this machine also
+serves the dashboard; otherwise the server shows a placeholder page.
+
+```bash
+cargo install --path crates/claudash      # → ~/.cargo/bin/claudash(.exe)
+claudash --version
+```
+
+In WSL, build inside WSL to get a Linux binary.
+
+Create `relay.toml`:
+
+| OS | path |
+|---|---|
+| Windows | `%APPDATA%\claudash\relay.toml` |
+| Linux / WSL | `~/.config/claudash/relay.toml` |
+| macOS | `~/Library/Application Support/claudash/relay.toml` |
+
+```toml
+server = "http://192.168.1.16:7700"
+token  = "claudash_in_..."      # the [[ingest]] token
+```
+
+- `server` is a full URL or a bare `host[:port]`. A bare host means http
+  on port 7700: `server = "enclave.mahi-morpho.ts.net"` is
+  `http://enclave.mahi-morpho.ts.net:7700`.
+- `token` can also be `env:NAME` or `file:PATH` instead of the token itself.
+- Overrides, highest first: `--server` on the command line, then
+  `CLAUDASH_URL`, then `server` in `relay.toml`, then
+  `http://127.0.0.1:7700`. `CLAUDASH_TOKEN` overrides `token`.
+- `--config <file>` (or `CLAUDASH_RELAY_CONFIG`) reads a different
+  `relay.toml`.
+
+Check it:
+
+```bash
+claudash health --url http://192.168.1.16:7700
+claudash relay send --run test/hello msg="hello from $(hostname)"
+```
+
+A run `test/hello` should appear on the dashboard.
+
+## 3. Connect Claude Code
+
+Each session then shows up as a run under its project (the git repo it
+works in), with live status, its task list as a progress bar, and an alert
+when it waits on you. Jobs it starts through `claudash relay run` nest under
+it.
+
+Pick **one** of these, not both (or every event is reported twice).
+
+**The plugin (recommended):** hooks, a `claudash` skill that teaches the
+agent to use the relay, and the MCP server.
+
+```bash
+claude plugin marketplace add ~/prog/dash/plugin
+claude plugin install claudash@claudash
+```
+
+**Hooks only, without the plugin:**
+
+```bash
+claudash relay install-hooks --user          # shows the diff
+claudash relay install-hooks --user --yes    # writes ~/.claude/settings.json (keeps a .bak)
+```
+
+`--project <repo>` writes one project's `.claude/settings.json` instead.
+Switching to the plugin later: `claudash relay install-hooks --user --remove --yes`.
+Re-run `install-hooks` if you move or rebuild the binary elsewhere.
+
+The hooks call `claudash relay hook <Event>`, so `claudash` must be on
+PATH. **Restart your Claude Code sessions** afterwards: hooks and plugins
+are read at session start.
+
+**MCP server** (plugin only): it connects to `$CLAUDASH_URL/mcp` (default
+`http://127.0.0.1:7700`) with `CLAUDASH_AGENT_TOKEN`, the `[[agent]]` token.
+Set both in the environment Claude Code starts from. Here `CLAUDASH_URL`
+must be a full URL (`http://host:7700`), not a bare host. Without the token
+the MCP server fails to connect; hooks still work.
+
+Check which project a directory maps to:
+
+```bash
+claudash relay project
+```
+
+See [docs/claude-code.md](docs/claude-code.md) for what each hook event
+does and for troubleshooting.
+
+## 4. The relay daemon (optional)
+
+```bash
+claudash relay daemon
+```
+
+Hooks and `relay run` work without it: they send directly and queue to
+disk when the server is unreachable. The daemon adds:
+
+- **the hook queue, drained every 250 ms.** Without it, queued events wait
+  for the next hook that reaches the server.
+- **leftover `relay run` spools**: output a job couldn't deliver before it
+  ended (server down) is sent later instead of sitting on disk.
+- **watched files** from `[[watch]]` in `relay.toml`, for programs you
+  didn't start with `relay run`.
+- **UDP input on `127.0.0.1:7701` and HTTP on `127.0.0.1:7702`**, for
+  scripts that send JSON or `key=value` lines without calling `claudash`.
+- **host stats**: CPU, memory and GPU every 30 s, as the run
+  `claudash-relay/<host>`.
+
+Worth running when the server is on another machine (e.g. over Tailscale)
+or you want per-machine stats. One per machine; a second one refuses to
+start. Restart it after changing `server` in `relay.toml`.
+
+## 5. Everyday commands
+
+| Command | What it does |
+|---|---|
+| `claudash relay run --title "Train v2" --goal "Reach 0.9 val acc" -- python train.py` | Run a command, pass its output through, report status, logs, progress and process stats (CPU, memory, GPU) |
+| `claudash relay describe --title "Fix login" --goal "Make SSO logins survive a restart"` | Set the current Claude Code session's title and goal |
+| `claudash relay send step=10 loss=0.3 msg="saved ckpt"` | Send one record (`--run source/run`, default `$CLAUDASH_RUN`) |
+| `claudash relay lock gpu0 --exclusive -- python bench.py` | Wait for an exclusive lease on `gpu0`, run, release. `--timeout` (default 30m), `--fail-open` to run anyway if the server is unreachable |
+| `claudash relay acquire` / `renew` / `release` | The same lease as separate steps |
+| `claudash relay watch 'logs/*.log'` | Follow files in the foreground (globs pick up new files) |
+| `claudash relay project [dir]` | Show the project detected for a directory |
+| `claudash health --url http://host:7700` | Check a server answers |
+| `claudash backup <dest>` | Consistent snapshot of the database |
+
+Useful `relay run` flags: `--service` for long-lived things (dev servers,
+watchers), `--awaited` when a detached job blocks the agent that started
+it, `--format` to force a parser, `--no-stats` to skip process metrics.
+
+A `relay run` started inside another one (or inside a Claude Code session,
+via `CLAUDASH_OWNER`) nests under it. So a script that chains steps can run
+under one `relay run`, with each step its own `relay run`.
+
+### Progress the dashboard picks up
+
+With the default `--format auto`, each output line is parsed as:
+
+```text
+epoch=3 epoch_total=30 loss=0.21          logfmt (key=value)
+{"step": 100, "loss": 0.42}               JSON
+{'loss': 0.42, 'epoch': 1.0}              Python dict (HF Trainer and similar)
+ 45%|████▌     | 450/1000 [00:10<00:12]    tqdm bars
+Epoch 3/30 - loss: 0.21                   counters and key: number (Keras and similar)
+anything else                             plain text log line
+```
+
+From a shell script, `echo "epoch=$e epoch_total=30 loss=$loss"` is enough.
+
+## 6. Development
+
+The server embeds `web/dist` at compile time, so build the UI first:
+
+```bash
+cd web && bun install && bun run build && cd ..
+cargo build -p claudash
+cargo run -q -p claudash -- --help
+```
+
+UI development: `bun run dev` in `web/` serves the UI with hot reload on
+`127.0.0.1:5173` and proxies `/api` to `http://127.0.0.1:7700` (set
+`CLAUDASH_API` to change it); `bun run dev:mock` runs it against a mock
+server instead.
+
+Tests and checks:
+
+```bash
+cargo test
+cd web && bun test && bun run typecheck && bun run fmt:check
+```
+
+`cargo test -p claudash-proto --features ts` regenerates the TypeScript
+types in `web/src/gen`.
+
+### Git hooks
+
+`scripts/windows-service.sh install` sets `git config core.hooksPath .githooks`.
+With that on:
+
+- every commit on a branch with an upstream is pushed (`.githooks/post-commit`).
+  Skip once with `CLAUDASH_NO_AUTOPUSH=1 git commit …`.
+- a push of `master` redeploys the local server in the background from the
+  pushed commit, built in its own worktree (`.githooks/pre-push` →
+  `scripts/deploy-local.sh launch <sha>`). It shows on the dashboard as
+  "deploy claudash <sha>" and logs to `%LOCALAPPDATA%\claudash\deploy.log`.
+  Skip once with `CLAUDASH_NO_DEPLOY=1 git push` (or `git push --no-verify`).
+
+`scripts/deploy-local.sh run <rev>` deploys in the foreground.
