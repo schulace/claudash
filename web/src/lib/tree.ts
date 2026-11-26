@@ -1,12 +1,15 @@
 import type { RunSummary } from "../gen/RunSummary";
 import type { RunRef } from "../gen/RunRef";
 import { parseTs } from "./time";
+import { runHost, sameHost } from "./device";
 
 export interface RunNode {
   run: RunSummary;
   children: RunNode[];
   /** The owner exists but isn't in this set (finished, or filtered out). */
   orphanOf: RunRef | null;
+  /** The run's machine, unless it's the same as its parent's (shown once per subtree). */
+  host: string | null;
 }
 
 /**
@@ -18,7 +21,7 @@ export function buildTree(runs: readonly RunSummary[]): RunNode[] {
   const byRef = new Map(
     runs.map((r): [RunRef, RunNode] => [
       r.run,
-      { run: r, children: [], orphanOf: null },
+      { run: r, children: [], orphanOf: null, host: null },
     ]),
   );
   // Is `target` above `node` (its owner, its owner's owner…)? `seen` stops at a cycle.
@@ -47,14 +50,17 @@ export function buildTree(runs: readonly RunSummary[]): RunNode[] {
       node.orphanOf = node.run.owner && !owner ? node.run.owner : null;
       return node;
     });
-  const newestFirst = (ns: RunNode[]): RunNode[] =>
+  // A run without a host is on its parent's machine as far as we know.
+  const newestFirst = (ns: RunNode[], parentHost: string | null): RunNode[] =>
     ns
       .map((n) => {
-        n.children = newestFirst(n.children);
+        const own = runHost(n.run.attrs);
+        n.host = sameHost(own, parentHost) ? null : own;
+        n.children = newestFirst(n.children, own ?? parentHost);
         return n;
       })
       .sort((a, b) => parseTs(b.run.first_seen) - parseTs(a.run.first_seen));
-  return newestFirst(roots);
+  return newestFirst(roots, null);
 }
 
 export function countTree(nodes: readonly RunNode[]): number {

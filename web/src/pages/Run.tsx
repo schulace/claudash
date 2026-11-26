@@ -12,6 +12,7 @@ import type { LeaseView } from "../gen/LeaseView";
 import { describeEvent } from "../lib/events";
 import { overviewHref, projectName } from "../lib/projects";
 import { logsHref } from "../lib/logs";
+import { runHost } from "../lib/device";
 import { useViewPrefs, withLogsChildren } from "../lib/viewprefs";
 import { claudeLink } from "../lib/claude";
 import { runGoal } from "../lib/attrs";
@@ -43,6 +44,7 @@ import {
   Card,
   Empty,
   ErrorNote,
+  HostTag,
   LevelBadge,
   Loading,
   RunLink,
@@ -134,6 +136,7 @@ function Header({ d }: { d: RunDetail }) {
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge status={r.status} />
         <RunTitle r={r} />
+        <HostTag host={runHost(r.attrs)} />
         {r.archived && <ArchivedBadge />}
         {claude && <SurfaceBadge l={claude} />}
       </div>

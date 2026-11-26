@@ -96,6 +96,26 @@ async fn send(ws: &mut Ws, frame: J) {
 }
 
 #[tokio::test]
+async fn runs_get_the_sending_relays_host() {
+  let dir = tempfile::tempdir().unwrap();
+  let s = start(dir.path()).await;
+  let c = Client::new(&s);
+  c.ingest(
+    "{\"origin\":{\"relay\":\"r-2\",\"host\":\"laptop\"}}\n\
+     {\"kind\":\"record\",\"run\":\"watch/a\",\"level\":\"info\",\"fields\":{\"step\":1}}\n\
+     {\"kind\":\"run\",\"run\":\"wrap/b\",\"level\":\"info\",\"attrs\":{\"host\":\"wsl-box\"}}\n",
+  )
+  .await;
+  c.ingest("{\"kind\":\"record\",\"run\":\"send/c\",\"level\":\"info\",\"fields\":{\"x\":1}}\n").await;
+  let host =
+    |runs: &[claudash_proto::api::RunSummary], r: &str| runs.iter().find(|x| x.run.to_string() == r).unwrap().attrs.get("host").cloned();
+  let runs = c.runs(json!({})).await;
+  assert_eq!(host(&runs, "watch/a"), Some(json!("laptop")), "from the batch origin");
+  assert_eq!(host(&runs, "wrap/b"), Some(json!("wsl-box")), "a run's own host attr wins");
+  assert_eq!(host(&runs, "send/c"), None, "no origin, no host");
+}
+
+#[tokio::test]
 async fn ingest_query_and_watch_series() {
   let dir = tempfile::tempdir().unwrap();
   let s = start(dir.path()).await;

@@ -208,6 +208,24 @@ describe("tree and needs-you", () => {
     expect(t[0]!.orphanOf).toBe("cc/gone");
     expect(t[1]!.children[0]!.children[0]!.run.run).toBe("s/y");
   });
+  test("host: shown on roots, and on children only when it changes", () => {
+    const on = (r: ReturnType<typeof run>, host: string) => ({
+      ...r,
+      attrs: { host },
+    });
+    const t = buildTree([
+      on(run(1, "cc/a", null), "PC"),
+      on(run(2, "s/x", "cc/a"), "pc"),
+      run(3, "s/y", "s/x"),
+      on(run(4, "s/z", "s/x"), "laptop"),
+    ]);
+    const a = t[0]!;
+    const x = a.children[0]!;
+    expect(a.host).toBe("PC");
+    expect(x.host).toBeNull(); // same machine, any case
+    const kids = Object.fromEntries(x.children.map((n) => [n.run.run, n.host]));
+    expect(kids).toEqual({ "s/y": null, "s/z": "laptop" });
+  });
   test("owner cycles don't hang or drop runs", () => {
     const t = buildTree([run(1, "a/a", "b/b"), run(2, "b/b", "a/a")]);
     expect(t.length + t.reduce((s, n) => s + n.children.length, 0)).toBe(2);

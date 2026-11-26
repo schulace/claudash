@@ -601,7 +601,9 @@ impl Core {
     }
   }
 
-  fn ingest_message(&mut self, tx: &mut Tx, msg: Message, now: Timestamp) {
+  /// `host`: the sending relay's machine (the batch origin), recorded as
+  /// the run's `host` attr unless the run already has one.
+  fn ingest_message(&mut self, tx: &mut Tx, msg: Message, host: Option<&str>, now: Timestamp) {
     let ts = msg.ts.unwrap_or(now);
     let touch = match &msg.body {
       Body::Heartbeat(_) => Touch::Heartbeat,
@@ -611,6 +613,11 @@ impl Core {
       _ => Touch::Activity,
     };
     let id = self.ensure_run(tx, &msg.run, ts, now, false);
+    if let Some(h) = host
+      && !self.runs[&id].doc.attrs.contains_key("host")
+    {
+      self.run_mut(tx, id).doc.attrs.insert("host".into(), h.into());
+    }
     self.set_owner(tx, id, msg.owner.as_ref(), ts, now);
     self.touch(tx, id, touch, now);
     match msg.body {
@@ -676,6 +683,7 @@ impl Core {
   fn ingest(&mut self, tx: &mut Tx, batch: Batch, scope: Option<&[Glob]>) -> ApiResult {
     let now = self.clock.now();
     let relay = batch.origin.as_ref().map(|o| o.relay.clone());
+    let host = batch.origin.as_ref().map(|o| o.host.clone()).filter(|h| !h.trim().is_empty());
     let (mut accepted, mut duplicates, mut rejected) = (0u32, 0u32, Vec::new());
     for (i, msg) in batch.messages.into_iter().enumerate() {
       if let Some(scope) = scope
@@ -702,7 +710,7 @@ impl Core {
           }
         }
       }
-      self.ingest_message(tx, msg, now);
+      self.ingest_message(tx, msg, host.as_deref(), now);
       accepted += 1;
     }
     Ok(Reply::Ingested { accepted, duplicates, rejected })

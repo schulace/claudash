@@ -118,6 +118,19 @@ export function RunLink({
   );
 }
 
+/** The machine a run is on, as a small tag. */
+export function HostTag({ host }: { host: string | null }) {
+  if (!host) return null;
+  return (
+    <span
+      className="max-w-[10rem] truncate rounded bg-surface0 px-1 font-mono text-[11px] text-subtext1 select-text"
+      data-tip={`host: ${host}`}
+    >
+      {host}
+    </span>
+  );
+}
+
 export function Card({
   children,
   className = "",

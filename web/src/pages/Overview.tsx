@@ -39,6 +39,7 @@ import {
   Empty,
   ErrorNote,
   Guess,
+  HostTag,
   Loading,
   RunLink,
   Section,
@@ -201,6 +202,7 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
           )}
           <StatusBadge status={r.status} />
           <RunLink run={r.run} title={r.title} className="truncate" />
+          <HostTag host={n.host} />
           <span className="text-xs text-muted">
             <Since ts={r.status_since} />
           </span>
@@ -315,6 +317,7 @@ function FinishedRow({ n, depth }: { n: RunNode; depth: number }) {
       >
         <StatusBadge status={r.status} />
         <RunLink run={r.run} title={r.title} className="truncate" />
+        <HostTag host={n.host} />
         {r.archived && <ArchivedBadge />}
         <span className="text-xs text-muted">
           <Since ts={r.status_since} suffix=" ago" />
