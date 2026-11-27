@@ -34,7 +34,7 @@ export interface ViewPrefs {
 }
 
 export const DEFAULT_PREFS: ViewPrefs = {
-  overview: { group: false, archived: false },
+  overview: { group: true, archived: false },
   logs: { level: null, source: null, children: false, name: null, text: null },
 };
 

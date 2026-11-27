@@ -324,7 +324,7 @@ Drops are reported later. The relay reports its own stats as the run
 | `UserPromptSubmit` | `state: running` |
 | `PreToolUse` / `PostToolUse` | `event` `tool_use` (tool name, a short input summary, duration); a record with `tools.calls`; `state: running` |
 | **Task list updates** (`PostToolUse` for the todo or task tool) | record with `todo.total`, `todo.done`, `todo.in_progress`, and `todo.current` (the active item's text → attr). The default `claude-code` view turns this into a progress bar: "step 3 of 7: Write the migration" (§7) |
-| `PermissionRequest`, `Notification` (permission) | `state: needs_input`, reason = the message, level `warn` |
+| `PermissionRequest`, `Elicitation` | `state: needs_input`, reason = the tool or message, level `warn` (the permission `Notification` is only an event: it names no subagent and can arrive after the answer) |
 | `Notification` (idle), `Stop` | `state: idle` |
 | `SubagentStart` / `SubagentStop` | a child run (owner = the session), `running` → `done` |
 | `SessionEnd` | `state: done` |

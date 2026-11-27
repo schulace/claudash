@@ -180,13 +180,13 @@ describe("URL state", () => {
     expect(overviewSearch(options)).toBe("");
     expect(
       parseOverviewState(new URLSearchParams("group=project&archived=1")),
-    ).toMatchObject({ group: false, archived: false });
+    ).toMatchObject({ group: true, archived: false });
     expect(overviewHref({})).toBe("/");
     expect(overviewHref({ project: A })).toBe("/?project=github.com%2Fyou%2Fa");
     expect(parseOverviewState(new URLSearchParams("project=&under="))).toEqual({
       project: null,
       under: null,
-      group: false,
+      group: true,
       archived: false,
     });
   });

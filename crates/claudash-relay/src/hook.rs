@@ -788,9 +788,11 @@ pub fn state_report(ev: HookEvent, p: &Value) -> Option<StateReport> {
     HookEvent::Notification => {
       let reason = s(p, "message").map(str::to_owned);
       match notification_kind(p).as_str() {
-        "permission_prompt" | "elicitation_dialog" | "elicitation_url_dialog" | "agent_needs_input" => {
-          report(StateTo::Session, Level::Warn, R::NeedsInput, reason)
-        }
+        // Permission prompts and elicitations aren't states here:
+        // PermissionRequest and Elicitation report them to the run that
+        // asked, and the tool hooks clear them. This one names no run and
+        // can land after the answer, leaving the session stuck on it.
+        "agent_needs_input" => report(StateTo::Session, Level::Warn, R::NeedsInput, reason),
         "idle_prompt" => report(StateTo::Session, Level::Info, R::Idle, reason),
         _ => None,
       }
@@ -1440,7 +1442,9 @@ mod tests {
     assert_eq!(perm, Some((Here, R::NeedsInput, Level::Warn, Some("Permission: Bash(ls)".into()))));
     assert_eq!(row(HookEvent::Elicitation, none.clone()).map(|r| (r.0, r.1)), Some((Here, R::NeedsInput)));
     let note = |kind: &str| row(HookEvent::Notification, json!({"notification_type": kind, "message": "m"}));
-    assert_eq!(note("permission_prompt"), Some((Session, R::NeedsInput, Level::Warn, Some("m".into()))));
+    assert_eq!(note("agent_needs_input"), Some((Session, R::NeedsInput, Level::Warn, Some("m".into()))));
+    assert_eq!(note("permission_prompt"), None, "PermissionRequest reports it, to the run that asked");
+    assert_eq!(note("elicitation_dialog"), None, "Elicitation reports it");
     assert_eq!(note("idle_prompt"), Some((Session, R::Idle, Level::Info, Some("m".into()))));
     assert_eq!(note("auth_success"), None, "other notifications are events");
     let guessed = row(HookEvent::Notification, json!({"message": "Claude is waiting for your input"}));
@@ -1921,7 +1925,7 @@ mod tests {
       vec![("claude-code/s".into(), ReportedState::NeedsInput, Some("Permission: Bash(rm -rf node_modules)".into()), Level::Warn)]
     );
     let n = json!({"session_id":"s","message":"Claude needs your permission","notification_type":"permission_prompt"});
-    assert_eq!(states(&map("Notification", n, &mut st))[0].1, ReportedState::NeedsInput);
+    assert!(states(&map("Notification", n, &mut st)).is_empty(), "the PermissionRequest above reported it");
     let n = json!({"session_id":"s","message":"Claude is waiting for your input","notification_type":"idle_prompt"});
     assert_eq!(states(&map("Notification", n, &mut st))[0].1, ReportedState::Idle);
     let n = json!({"session_id":"s","message":"Claude is waiting for your input"});

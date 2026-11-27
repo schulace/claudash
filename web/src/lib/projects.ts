@@ -7,7 +7,7 @@ import type { RunSummary } from "../gen/RunSummary";
 import type { RunRef } from "../gen/RunRef";
 import { wantsYou } from "./status";
 import { parseTs } from "./time";
-import type { OverviewPrefs } from "./viewprefs";
+import { DEFAULT_PREFS, type OverviewPrefs } from "./viewprefs";
 
 export const PRIORITIES: readonly ProjectPriority[] = [
   "pinned",
@@ -61,7 +61,7 @@ export const OVERVIEW_PREF_KEYS = ["group", "archived"] as const;
  */
 export function parseOverviewState(
   params: URLSearchParams,
-  prefs: OverviewPrefs = { group: false, archived: false },
+  prefs: OverviewPrefs = DEFAULT_PREFS.overview,
 ): OverviewState {
   const project = params.get("project");
   const under = params.get("under");
