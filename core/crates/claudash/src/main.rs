@@ -102,6 +102,28 @@ unsafe extern "C" {
   fn libc_dup2(old: i32, new: i32) -> i32;
 }
 
+/// The server at normal CPU priority. Windows Task Scheduler starts tasks
+/// (the boot task) below normal, so any build or training job took the CPU
+/// first and requests queued for seconds. Never above normal: it shouldn't
+/// slow down the jobs it watches either.
+#[cfg(windows)]
+fn normal_priority() {
+  use windows_sys::Win32::System::Threading::{
+    BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+  };
+  // SAFETY: the pseudo-handle of this process is always valid.
+  unsafe {
+    let me = GetCurrentProcess();
+    let class = GetPriorityClass(me);
+    if (class == BELOW_NORMAL_PRIORITY_CLASS || class == IDLE_PRIORITY_CLASS) && SetPriorityClass(me, NORMAL_PRIORITY_CLASS) != 0 {
+      eprintln!("claudash: raised the server to normal CPU priority (it was started below normal)");
+    }
+  }
+}
+
+#[cfg(not(windows))]
+fn normal_priority() {}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
   let cli = Cli::parse();
@@ -111,6 +133,9 @@ async fn main() -> anyhow::Result<()> {
   };
   if let Some(path) = log_file {
     stderr_to(open_log(path)?)?;
+  }
+  if matches!(cli.cmd, Cmd::Server(claudash_server::ServerCmd::Serve(_))) {
+    normal_priority();
   }
   tracing_subscriber::fmt()
     .with_env_filter(EnvFilter::try_from_env("CLAUDASH_LOG").unwrap_or_else(|_| EnvFilter::new("info")))
