@@ -143,7 +143,9 @@ async fn a_forked_session_adopts_its_parents_open_jobs() {
   body += &state("train/a", Some("claude-code/old"), "running");
   body += &state("train/b", Some("claude-code/old"), "running");
   body += &state("train/b", Some("claude-code/old"), "done");
+  body += &state("train/archived", Some("claude-code/old"), "running");
   ing.ingest(&body).await;
+  c.rpc(json!({"command": {"cmd": "archive_run", "run": "train/archived", "archived": true}})).await;
   let owner = |runs: &[claudash_proto::api::RunSummary], name: &str| {
     runs.iter().find(|r| r.run.to_string() == name).unwrap().owner.as_ref().map(ToString::to_string)
   };
@@ -151,9 +153,10 @@ async fn a_forked_session_adopts_its_parents_open_jobs() {
   // The relay of the fork (ingest token) moves the open job, not the finished one.
   let adopt = json!({"command": {"cmd": "adopt_runs", "from": "claude-code/old", "to": "claude-code/new"}});
   assert_eq!(ing.rpc(adopt.clone()).await, Reply::Adopted { runs: 1 });
-  let runs = c.runs(json!({})).await;
+  let runs = c.runs(json!({"archived": "include"})).await;
   assert_eq!(owner(&runs, "train/a").as_deref(), Some("claude-code/new"));
   assert_eq!(owner(&runs, "train/b").as_deref(), Some("claude-code/old"), "finished: left alone");
+  assert_eq!(owner(&runs, "train/archived").as_deref(), Some("claude-code/old"), "archived: left alone");
 
   // The job keeps naming its old owner: it stays adopted, without conflicts.
   // A new job naming the old session goes to the adopter.

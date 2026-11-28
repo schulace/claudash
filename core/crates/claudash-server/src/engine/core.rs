@@ -884,7 +884,15 @@ impl Core {
         let kids: Vec<RunId> = self
           .runs
           .values()
-          .filter(|c| c.owner_id == Some(from_id) && !is_final(c.doc.status) && !c.doc.implicit && !keep.contains(&c.run))
+          // Live jobs only: finished, lost (dead) or archived ones stay put.
+          .filter(|c| {
+            c.owner_id == Some(from_id)
+              && !is_final(c.doc.status)
+              && c.doc.status != RunStatus::Lost
+              && !c.doc.archived
+              && !c.doc.implicit
+              && !keep.contains(&c.run)
+          })
           .map(|c| c.id)
           .collect();
         for &k in &kids {

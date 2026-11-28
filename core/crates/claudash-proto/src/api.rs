@@ -314,7 +314,7 @@ pub enum Command {
     host: String,
     allowed: bool,
   },
-  /// Move `from`'s open (not done or failed) child runs under `to`, e.g.
+  /// Move `from`'s live child runs (not finished, lost or archived) under `to`, e.g.
   /// when a forked agent session takes over its parent's jobs. The move
   /// sticks: the jobs' later messages naming `from` don't undo it, and new
   /// runs that name `from` as their owner go under `to` too.
