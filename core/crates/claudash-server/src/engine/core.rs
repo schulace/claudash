@@ -1482,7 +1482,13 @@ pub(super) async fn run(mut core: Core, mut rx: mpsc::Receiver<Msg>, bus: Bus, t
       }
       continue;
     }
-    match core.store.commit(ops).await {
+    let (n_ops, n_msgs) = (ops.len(), replies.len() + done.len());
+    let started = std::time::Instant::now();
+    let committed = core.store.commit(ops).await;
+    if started.elapsed() > std::time::Duration::from_millis(500) {
+      tracing::warn!(took_ms = started.elapsed().as_millis() as u64, ops = n_ops, requests = n_msgs, "slow commit");
+    }
+    match committed {
       Ok(version) => {
         for id in purged {
           let _ = core.purge.send(id);

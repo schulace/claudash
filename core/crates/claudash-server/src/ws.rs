@@ -39,12 +39,14 @@ async fn run_watch(engine: Arc<Engine>, id: CallId, query: claudash_proto::api::
     };
     for update in updates {
       if update == Update::Resync {
+        tracing::warn!(watch = id, "watch fell behind the commit stream: resync");
         let _ = out.send(ServerFrame::Update { id, update }).await;
         return;
       }
       match out.try_send(ServerFrame::Update { id, update }) {
         Ok(()) => {}
         Err(TrySendError::Full(_)) => {
+          tracing::warn!(watch = id, "a browser isn't reading its updates fast enough: resync");
           let _ = out.send(ServerFrame::Update { id, update: Update::Resync }).await;
           return;
         }

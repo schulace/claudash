@@ -146,7 +146,34 @@ pub fn with_current_projects(engine: &Engine, mut q: Query) -> Query {
 }
 
 /// Answer a query: the reply and the store version it reflects.
+/// Queries running right now (for the slow-query warning).
+static QUERIES_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A request slower than this is logged.
+const SLOW: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A query or command, short, for the log.
+fn short_json<T: serde::Serialize>(v: &T) -> String {
+  let s = serde_json::to_string(v).unwrap_or_default();
+  if s.len() > 200 { format!("{}…", &s[..s.floor_char_boundary(200)]) } else { s }
+}
+
+/// Answers a query (from `/rpc` or a watch). Logs it if it was slow, with
+/// how many queries were running when it started.
 pub async fn run(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
+  use std::sync::atomic::Ordering;
+  let started = std::time::Instant::now();
+  let others = QUERIES_IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
+  let r = answer(engine, q).await;
+  QUERIES_IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+  let took = started.elapsed();
+  if took > SLOW {
+    tracing::warn!(took_ms = took.as_millis() as u64, others_running = others, query = %short_json(q), "slow query");
+  }
+  r
+}
+
+async fn answer(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
   let q = &with_current_projects(engine, q.clone());
   let store = engine.store();
   let r = match q {
@@ -452,7 +479,14 @@ pub async fn request(engine: &Engine, req: Request, caller: &Caller, transport: 
     Request::Query(q) => run(engine, &q).await.map(|(_, r)| r),
     Request::Command(c) => {
       let audit = audit_of(&c);
+      let started = std::time::Instant::now();
+      let what = (!matches!(c, Command::Ingest(_))).then(|| short_json(&c));
       let r = command(engine, c, access, transport).await;
+      let took = started.elapsed();
+      if took > SLOW {
+        let what = what.unwrap_or_else(|| "ingest".into());
+        tracing::warn!(took_ms = took.as_millis() as u64, via = caller.via.as_str(), mcp = caller.mcp, command = %what, "slow command");
+      }
       if let Some((cmd, target, mut attrs)) = audit {
         attrs.insert("via".into(), caller.via.as_str().into());
         if caller.mcp {
