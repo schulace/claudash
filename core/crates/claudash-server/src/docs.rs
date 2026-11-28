@@ -46,6 +46,14 @@ pub struct RunDoc {
   /// lease ends it (`done`). False for runs stored before this existed.
   #[serde(default)]
   pub lease_only: bool,
+  /// The parent was set by `Command::AdoptRuns`: messages naming another
+  /// owner don't change it, or count as conflicts.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub owner_by_user: bool,
+  /// Its runs were adopted by this run (`Command::AdoptRuns`): a new run
+  /// naming this one as its owner goes under the adopter instead.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub adopted_by: Option<RunRef>,
   /// Owners seen after the parent was set (each recorded once as an event).
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub other_owners: Vec<RunRef>,

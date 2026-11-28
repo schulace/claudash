@@ -649,6 +649,36 @@ async fn daemon_takes_queue_http_udp_and_leftover_spools() {
 }
 
 #[tokio::test]
+async fn adopt_takes_over_another_sessions_jobs() {
+  let fake = Fake::start().await;
+  let d = tempfile::tempdir().unwrap();
+  claudash_relay::testkit::register_fake_agent();
+  let adopted = || -> Vec<(String, String)> {
+    let reqs = fake.state.lock().unwrap().requests.clone();
+    reqs
+      .into_iter()
+      .filter_map(|r| match r {
+        Request::Command(Command::AdoptRuns { from, to }) => Some((from.to_string(), to.to_string())),
+        _ => None,
+      })
+      .collect()
+  };
+  // In the fork's shell: the session it runs in takes the jobs.
+  let env = TestEnv::new(&[("FAKE_AGENT_SESSION", "fork")]);
+  let code = claudash_relay::execute(args(d.path(), &fake.url, &["adopt", "claude-code/old"]), &env).await.unwrap();
+  assert_eq!(code, 0);
+  // --run names the new owner; a bad FROM is an error.
+  let none = TestEnv::new(&[]);
+  claudash_relay::execute(args(d.path(), &fake.url, &["adopt", "claude-code/old", "--run", "claude-code/other"]), &none).await.unwrap();
+  assert!(claudash_relay::execute(args(d.path(), &fake.url, &["adopt", "noslash"]), &env).await.is_err());
+  assert!(
+    claudash_relay::execute(args(d.path(), &fake.url, &["adopt", "claude-code/old"]), &none).await.is_err(),
+    "no session to adopt into"
+  );
+  assert_eq!(adopted(), [("claude-code/old".into(), "fake-agent/fork".into()), ("claude-code/old".into(), "claude-code/other".into())]);
+}
+
+#[tokio::test]
 async fn project_subcommand() {
   let d = tempfile::tempdir().unwrap();
   let dir = d.path().display().to_string();

@@ -71,6 +71,20 @@ start every subagent brief with one:
 Goal: Rewrite the alert engine's states as an explicit transition table.
 ```
 
+## Taking over another session's jobs
+
+When you continue work whose jobs another session started (you're a fork,
+or the user hands you its jobs), adopt them so they show under you, and
+you wait on them, instead of under the old session:
+
+```bash
+claudash relay adopt claude-code/<old session id>
+```
+
+Its open runs move under this session, and jobs it starts later do too.
+The old session's id is in its `claudash relay describe` output
+(`described claude-code/<id>`) or on its jobs' dashboard rows (`owner …`).
+
 ## Asking the dashboard
 
 If the `claudash` MCP server is connected, it answers "what needs me",

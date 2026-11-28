@@ -125,6 +125,55 @@ async fn link_hosts_come_from_the_config_and_the_ui_and_persist() {
 }
 
 #[tokio::test]
+async fn a_forked_session_adopts_its_parents_open_jobs() {
+  let dir = tempfile::tempdir().unwrap();
+  let s = start(dir.path()).await;
+  let c = Client::new(&s);
+  let ing = Client::with_token(&s, &s.tokens.ingest[0].token);
+  let state = |run: &str, owner: Option<&str>, st: &str| {
+    let mut m = json!({"kind": "state", "run": run, "level": "info", "state": st});
+    if let Some(o) = owner {
+      m["owner"] = o.into();
+    }
+    line(m)
+  };
+  let mut body = String::new();
+  body += &state("claude-code/old", None, "idle");
+  body += &state("claude-code/new", None, "running");
+  body += &state("train/a", Some("claude-code/old"), "running");
+  body += &state("train/b", Some("claude-code/old"), "running");
+  body += &state("train/b", Some("claude-code/old"), "done");
+  ing.ingest(&body).await;
+  let owner = |runs: &[claudash_proto::api::RunSummary], name: &str| {
+    runs.iter().find(|r| r.run.to_string() == name).unwrap().owner.as_ref().map(ToString::to_string)
+  };
+
+  // The relay of the fork (ingest token) moves the open job, not the finished one.
+  let adopt = json!({"command": {"cmd": "adopt_runs", "from": "claude-code/old", "to": "claude-code/new"}});
+  assert_eq!(ing.rpc(adopt.clone()).await, Reply::Adopted { runs: 1 });
+  let runs = c.runs(json!({})).await;
+  assert_eq!(owner(&runs, "train/a").as_deref(), Some("claude-code/new"));
+  assert_eq!(owner(&runs, "train/b").as_deref(), Some("claude-code/old"), "finished: left alone");
+
+  // The job keeps naming its old owner: it stays adopted, without conflicts.
+  // A new job naming the old session goes to the adopter.
+  ing.ingest(&(state("train/a", Some("claude-code/old"), "running") + &state("train/c", Some("claude-code/old"), "running"))).await;
+  let runs = c.runs(json!({})).await;
+  assert_eq!(owner(&runs, "train/a").as_deref(), Some("claude-code/new"));
+  assert_eq!(owner(&runs, "train/c").as_deref(), Some("claude-code/new"), "redirected");
+  let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "train/a"}})).await else { panic!() };
+  assert!(events.iter().any(|e| e.event.name.as_deref() == Some("adopted")));
+  assert!(!events.iter().any(|e| e.event.name.as_deref() == Some("owner_conflict")), "{events:#?}");
+
+  // Nothing left to move; bad requests.
+  assert_eq!(ing.rpc(adopt).await, Reply::Adopted { runs: 0 });
+  let (status, _) = c.rpc_raw(json!({"command": {"cmd": "adopt_runs", "from": "claude-code/new", "to": "claude-code/new"}})).await;
+  assert_eq!(status, 400);
+  let (status, _) = c.rpc_raw(json!({"command": {"cmd": "adopt_runs", "from": "claude-code/nope", "to": "claude-code/new"}})).await;
+  assert_eq!(status, 404);
+}
+
+#[tokio::test]
 async fn runs_get_the_sending_relays_host() {
   let dir = tempfile::tempdir().unwrap();
   let s = start(dir.path()).await;

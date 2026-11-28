@@ -97,6 +97,10 @@ claudash relay describe --run codex/s1 --title "Fix login" --goal "…" --agent 
 
 Without `--run`, `describe` falls back to `$CLAUDASH_OWNER`.
 
+A session that takes over another one's jobs (a fork, a handoff) runs
+`claudash relay adopt <source>/<old session id>`: the old session's open
+runs move under it, and runs that name the old session later go there too.
+
 ## Alerts
 
 The default rules match agents by attr, not by source:

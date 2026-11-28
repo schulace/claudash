@@ -314,6 +314,15 @@ pub enum Command {
     host: String,
     allowed: bool,
   },
+  /// Move `from`'s open (not done or failed) child runs under `to`, e.g.
+  /// when a forked agent session takes over its parent's jobs. The move
+  /// sticks: the jobs' later messages naming `from` don't undo it, and new
+  /// runs that name `from` as their owner go under `to` too.
+  /// → [`Reply::Adopted`].
+  AdoptRuns {
+    from: RunRef,
+    to: RunRef,
+  },
   /// Take a run out of "needs you" (and resolve its alerts) until its status
   /// changes, or bring it back with `dismissed: false`. → [`Reply::Ok`].
   DismissRun {
@@ -493,6 +502,10 @@ pub enum Reply {
   },
   /// What a delete removed.
   Deleted {
+    runs: u32,
+  },
+  /// How many runs `AdoptRuns` moved.
+  Adopted {
     runs: u32,
   },
 }
@@ -912,6 +925,8 @@ pub mod events {
   pub const OWNER_CONFLICT: &str = "owner_conflict";
   /// An owner link would have made a cycle; ignored.
   pub const OWNER_CYCLE: &str = "owner_cycle";
+  /// `AdoptRuns` moved the run to a new owner. attrs: `{from, to}`.
+  pub const ADOPTED: &str = "adopted";
   /// Alert transition. attrs: `{alert, rule, state, acked}`.
   pub const ALERT: &str = "alert";
   /// A notification channel failed after retries.

@@ -261,6 +261,16 @@ pub enum RelayCmd {
   Renew { lease: u64 },
   /// Release a lease (or cancel a queued request) by id.
   Release { lease: u64 },
+  /// Take over another session's running jobs (e.g. after forking it): its
+  /// open runs move under this session, and so do jobs it starts later.
+  Adopt {
+    /// The session whose jobs to take (source/run), e.g. claude-code/<id>.
+    #[arg(value_name = "FROM")]
+    from: String,
+    /// The new owner. Default: the agent session this runs in, else $CLAUDASH_OWNER.
+    #[arg(long, value_name = "S/R")]
+    run: Option<String>,
+  },
   /// Show the project detected for a directory (default: the current one).
   Project { dir: Option<PathBuf> },
 }
@@ -540,6 +550,18 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
     }
     RelayCmd::Release { lease } => {
       lock::release(&ctx.client()?, lease).await?;
+      Ok(0)
+    }
+    RelayCmd::Adopt { from, run } => {
+      let from: RunRef = from.parse().with_context(|| format!("run {from:?} is not \"source/run\""))?;
+      let to = describe_target(run, env)?;
+      let cmd = claudash_proto::api::Command::AdoptRuns { from: from.clone(), to: to.clone() };
+      let reply = ctx.client()?.call(&claudash_proto::api::Request::Command(cmd), Duration::from_secs(10)).await?;
+      let n = match reply {
+        claudash_proto::api::Reply::Adopted { runs } => runs,
+        other => bail!("unexpected reply: {other:?}"),
+      };
+      eprintln!("claudash relay: {to} adopted {n} open run(s) from {from}; jobs {from} starts from now on go under {to} too");
       Ok(0)
     }
   }

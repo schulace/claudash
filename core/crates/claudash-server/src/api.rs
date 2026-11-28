@@ -70,6 +70,7 @@ pub fn audit_of(cmd: &Command) -> Option<(String, AuditTarget, serde_json::Map<S
     Command::ArchiveRun { run, .. } | Command::DeleteRun { run } | Command::SetRunTitle { run, .. } | Command::DismissRun { run, .. } => {
       AuditTarget::Run(run.clone())
     }
+    Command::AdoptRuns { to, .. } => AuditTarget::Run(to.clone()),
     Command::Acquire(a) => AuditTarget::Run(a.holder.clone()),
     Command::Release { lease } => AuditTarget::Lease(*lease),
     Command::AckAlert { alert } => AuditTarget::Alert(*alert),
@@ -125,6 +126,8 @@ pub fn check_access(access: &Access, req: &Request) -> Result<(), ApiError> {
     // Archiving (never unarchiving) runs it may write: the relay mirrors a
     // chat archived in the Claude app.
     Request::Command(Command::ArchiveRun { run, archived: true }) => scope_allows(sources, run),
+    // A forked agent session taking over its parent's jobs (`relay adopt`).
+    Request::Command(Command::AdoptRuns { from, to }) => scope_allows(sources, from) && scope_allows(sources, to),
     Request::Query(Query::Lease { .. } | Query::Resources | Query::Server) => true,
     _ => false,
   };
@@ -145,7 +148,6 @@ pub fn with_current_projects(engine: &Engine, mut q: Query) -> Query {
   q
 }
 
-/// Answer a query: the reply and the store version it reflects.
 /// Queries running right now (for the slow-query warning).
 static QUERIES_IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -158,8 +160,9 @@ fn short_json<T: serde::Serialize>(v: &T) -> String {
   if s.len() > 200 { format!("{}…", &s[..s.floor_char_boundary(200)]) } else { s }
 }
 
-/// Answers a query (from `/rpc` or a watch). Logs it if it was slow, with
-/// how many queries were running when it started.
+/// Answers a query (from `/rpc` or a watch): the reply and the store
+/// version it reflects. Logs it if it was slow, with how many queries were
+/// running when it started.
 pub async fn run(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
   use std::sync::atomic::Ordering;
   let started = std::time::Instant::now();

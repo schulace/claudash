@@ -1729,6 +1729,26 @@ export class Store {
         this.emit({ kind: "run", run: r.s });
         return ok;
       }
+      case "adopt_runs": {
+        if (!this.runs.has(c.from) || !this.runs.has(c.to))
+          return err(
+            "not_found",
+            `no run ${this.runs.has(c.from) ? c.to : c.from}`,
+          );
+        // The open children move (the real server also keeps them there).
+        const kids = [...this.runs.values()].filter(
+          (r) =>
+            r.s.owner === c.from &&
+            r.s.run !== c.to &&
+            r.s.status !== "done" &&
+            r.s.status !== "error",
+        );
+        kids.forEach((r) => {
+          r.s = { ...r.s, owner: c.to };
+          this.emit({ kind: "run", run: r.s });
+        });
+        return { ok: { reply: "adopted", runs: kids.length } };
+      }
       case "set_link_host": {
         const host = c.host.trim().toLowerCase();
         const builtin = this.linkHosts.some(

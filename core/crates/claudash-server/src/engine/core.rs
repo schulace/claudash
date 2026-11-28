@@ -340,6 +340,8 @@ impl Core {
       heartbeat_seen: false,
       implicit,
       lease_only: true,
+      owner_by_user: false,
+      adopted_by: None,
       other_owners: vec![],
       project: None,
       archived_self: false,
@@ -401,8 +403,25 @@ impl Core {
     self.event(tx, run_id, ts, level, Event { name: Some(name.to_owned()), msg: Some(msg), attrs });
   }
 
+  /// Where runs naming `owner` go: its adopter (`AdoptRuns`), followed
+  /// a few hops, else `owner`.
+  fn adopter_of(&self, owner: &RunRef) -> RunRef {
+    let mut cur = owner.clone();
+    for _ in 0..8 {
+      match self.by_ref.get(&cur).and_then(|id| self.runs[id].doc.adopted_by.clone()) {
+        Some(next) if next != cur => cur = next,
+        _ => break,
+      }
+    }
+    cur
+  }
+
   fn set_owner(&mut self, tx: &mut Tx, id: RunId, owner: Option<&RunRef>, ts: Timestamp, now: Timestamp) {
     let Some(owner) = owner else { return };
+    if self.runs[&id].doc.owner_by_user {
+      return;
+    }
+    let owner = &self.adopter_of(owner);
     let run = &self.runs[&id];
     if &run.run == owner || run.doc.owner.as_ref() == Some(owner) {
       return;
@@ -852,6 +871,37 @@ impl Core {
           self.run_mut(tx, id).doc.user_title = title;
         }
         Ok(Reply::Ok)
+      }
+      Command::AdoptRuns { from, to } => {
+        let find = |r: &RunRef| self.by_ref.get(r).copied().ok_or_else(|| err(ErrorCode::NotFound, format!("no run {r}")));
+        let (from_id, to_id) = (find(&from)?, find(&to)?);
+        if from_id == to_id {
+          return Err(err(ErrorCode::BadRequest, "a run can't adopt its own runs"));
+        }
+        // `to` and its owners stay where they are (no cycles).
+        let mut keep = self.ancestors(to_id);
+        keep.push(to.clone());
+        let kids: Vec<RunId> = self
+          .runs
+          .values()
+          .filter(|c| c.owner_id == Some(from_id) && !is_final(c.doc.status) && !c.doc.implicit && !keep.contains(&c.run))
+          .map(|c| c.id)
+          .collect();
+        for &k in &kids {
+          let r = self.run_mut(tx, k);
+          r.doc.owner = Some(to.clone());
+          r.owner_id = Some(to_id);
+          r.doc.owner_by_user = true;
+          tx.project_roots.insert(k);
+          let msg = format!("adopted by {to} (was {from})");
+          self.sys_event(tx, k, now, Level::Info, events::ADOPTED, msg, json!({"from": from, "to": to}));
+        }
+        let f = self.run_mut(tx, from_id);
+        f.doc.adopted_by = Some(to.clone());
+        // Both owners' `waiting` is worked out again.
+        tx.dirty_runs.insert(from_id);
+        tx.dirty_runs.insert(to_id);
+        Ok(Reply::Adopted { runs: kids.len() as u32 })
       }
       Command::DismissRun { run, dismissed } => {
         let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;

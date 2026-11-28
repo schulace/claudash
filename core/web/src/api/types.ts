@@ -43,6 +43,7 @@ export const COMMAND_REPLY = {
   set_run_title: "ok",
   dismiss_run: "ok",
   set_link_host: "ok",
+  adopt_runs: "adopted",
   archive_project: "ok",
   delete_project: "deleted",
 } as const satisfies Record<CommandKind, ReplyKind>;

@@ -1038,6 +1038,8 @@ mod tests {
       heartbeat_seen: false,
       implicit: false,
       lease_only: false,
+      owner_by_user: false,
+      adopted_by: None,
       archived_at: None,
       user_title: None,
       dismissed: false,

@@ -192,6 +192,8 @@ async fn rpc(State(f): State<Fake>, body: String) -> HttpResponse {
       f.changed.notify_waiters();
       Response::Ok(Reply::Ok)
     }
+    // Recorded in `requests`; the fake has no runs to move.
+    Request::Command(Command::AdoptRuns { .. }) => Response::Ok(Reply::Adopted { runs: 0 }),
     _ => api_err(ErrorCode::BadRequest, "not in the fake"),
   };
   (StatusCode::OK, axum::Json(resp)).into_response()

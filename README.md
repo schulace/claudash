@@ -347,6 +347,7 @@ start. Restart it after changing `server` in `relay.toml`.
 |---|---|
 | `claudash relay run --title "Train v2" --goal "Reach 0.9 val acc" -- python train.py` | Run a command, pass its output through, report status, logs, progress and process stats (CPU, memory, GPU) |
 | `claudash relay describe --title "Fix login" --goal "Make SSO logins survive a restart"` | Set the current agent session's title and goal (also `--agent <model>`, `--effort <level>`) |
+| `claudash relay adopt claude-code/<old id>` | Take over another session's running jobs (e.g. after forking it): they move under the current session, and so do jobs it starts later |
 | `claudash relay send step=10 loss=0.3 msg="saved ckpt"` | Send one record (`--run source/run`, default `$CLAUDASH_RUN`) |
 | `claudash relay lock gpu0 --exclusive -- python bench.py` | Wait for an exclusive lease on `gpu0`, run, release. `--timeout` (default 30m), `--fail-open` to run anyway if the server is unreachable |
 | `claudash relay acquire` / `renew` / `release` | The same lease as separate steps |
