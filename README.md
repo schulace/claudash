@@ -28,7 +28,31 @@ crates and the web UI), and `adapters/` has one directory per coding agent
 
 ## Install
 
-With a Rust toolchain, on Windows, macOS or Linux:
+### Rust (rustup and cargo)
+
+claudash builds with a current stable Rust, installed with
+[rustup](https://rustup.rs), which brings `cargo`. The bundled SQLite is
+compiled from C, so a C compiler has to be there too.
+
+- **macOS / Linux / WSL:**
+
+  ```bash
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+  ```
+
+  Then open a new shell (or `. "$HOME/.cargo/env"`). A C compiler: on
+  macOS `xcode-select --install`; on Debian/Ubuntu
+  `sudo apt install build-essential`.
+- **Windows:** `winget install Rustlang.Rustup`, or run `rustup-init.exe`
+  from [rustup.rs](https://rustup.rs). It offers to install the Visual
+  Studio C++ build tools it needs; say yes. Then open a new terminal.
+
+Check with `cargo --version`. Already have Rust? `rustup update` brings it
+up to date (the code uses edition 2024).
+
+### claudash
+
+With that, on Windows, macOS or Linux:
 
 ```bash
 git clone git@github.com:schulace/claudash.git
