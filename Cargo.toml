@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/claudash-proto", "crates/claudash-server", "crates/claudash-relay", "crates/claudash-mcp", "crates/claudash"]
+# core/: the agent-neutral dashboard (protocol, server, relay, MCP, the binary).
+# adapters/: one crate per coding agent, linked into the binary.
+members = ["core/crates/*", "adapters/*"]
 
 [workspace.package]
 edition = "2024"
@@ -19,10 +21,11 @@ clap = { version = "4", features = ["derive", "env"] }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-claudash-proto = { path = "crates/claudash-proto" }
-claudash-server = { path = "crates/claudash-server" }
-claudash-relay = { path = "crates/claudash-relay" }
-claudash-mcp = { path = "crates/claudash-mcp" }
+claudash-proto = { path = "core/crates/claudash-proto" }
+claudash-server = { path = "core/crates/claudash-server" }
+claudash-relay = { path = "core/crates/claudash-relay" }
+claudash-mcp = { path = "core/crates/claudash-mcp" }
+claudash-claude-code = { path = "adapters/claude-code" }
 ts-rs = { version = "12", features = ["serde-json-impl", "jiff-impl", "no-serde-warnings"] }
 
 # No debug info in dev and test builds: nothing here uses a debugger, and it

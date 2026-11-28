@@ -11,10 +11,10 @@
     "editor.defaultFormatter": "esbenp.prettier-vscode",
     "editor.formatOnSave": true
   },
-  "tailwindCSS.experimental.configFile": "web/src/index.css",
+  "tailwindCSS.experimental.configFile": "core/web/src/index.css",
 
   "files.eol": "\n",
   "terminal.integrated.defaultProfile.windows": "Git Bash",
-  "search.exclude": { "target": true, "web/dist": true, "web/node_modules": true },
-  "files.watcherExclude": { "**/target/**": true, "**/web/node_modules/**": true }
+  "search.exclude": { "target": true, "core/web/dist": true, "core/web/node_modules": true },
+  "files.watcherExclude": { "**/target/**": true, "**/core/web/node_modules/**": true }
 }

@@ -323,12 +323,30 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "claudash-claude-code",
  "claudash-relay",
  "claudash-server",
  "dirs",
  "tokio",
  "tracing-subscriber",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "claudash-claude-code"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "claudash-proto",
+ "claudash-relay",
+ "dirs",
+ "regex",
+ "serde",
+ "serde_json",
+ "similar",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
@@ -380,7 +398,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "similar",
  "sysinfo",
  "tempfile",
  "tokio",

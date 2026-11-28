@@ -1,0 +1,21 @@
+[package]
+name = "claudash-claude-code"
+description = "claudash adapter for Claude Code: hooks, session links, Claude app archive sync, install-hooks"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+claudash-relay.workspace = true
+claudash-proto.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+dirs = "6"
+similar = "2"
+
+[dev-dependencies]
+tempfile = "3"
+tokio.workspace = true

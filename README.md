@@ -1,9 +1,11 @@
 # claudash
 
-A self-hosted dashboard for long-running jobs and Claude Code sessions. The
+A self-hosted dashboard for long-running jobs and coding-agent sessions. The
 server (`claudash serve`, port 7700) shows runs, their logs, progress,
 process stats, resource locks and alerts. The client, `claudash relay`,
-wraps your commands and Claude Code's hooks and reports to the server.
+wraps your commands and an agent's hooks and reports to the server. Claude
+Code is supported out of the box. The core is agent-neutral, so other agents
+plug in through the same attrs ([adapters/README.md](adapters/README.md)).
 
 One binary, `claudash`, does both:
 
@@ -15,9 +17,14 @@ claudash backup    # snapshot the database
 claudash configure relay|server   # open relay.toml / claudash.toml in $EDITOR
 ```
 
-For depth: [docs/claude-code.md](docs/claude-code.md) (setting up Claude
-Code, step by step, plus troubleshooting) and [docs/design.md](docs/design.md)
-(how everything works).
+For depth: [adapters/claude-code/README.md](adapters/claude-code/README.md)
+(setting up Claude Code, step by step, plus troubleshooting),
+[adapters/README.md](adapters/README.md) (connecting another agent, e.g.
+OpenAI Codex) and [docs/design.md](docs/design.md) (how everything works).
+
+The repo has two halves: `core/` is the agent-neutral dashboard (the Rust
+crates and the web UI), and `adapters/` has one directory per coding agent
+(`adapters/claude-code/` today), each linked into the one `claudash` binary.
 
 ## Install
 
@@ -26,7 +33,7 @@ With a Rust toolchain, on Windows, macOS or Linux:
 ```bash
 git clone git@github.com:schulace/claudash.git
 cd claudash
-cargo install --locked --path crates/claudash
+cargo install --locked --path core/crates/claudash
 ```
 
 This puts `claudash` in `~/.cargo/bin` (`%USERPROFILE%\.cargo\bin` on
@@ -40,8 +47,8 @@ which takes [bun](https://bun.sh) as well; without it the server works but
 serves a placeholder page instead of the dashboard:
 
 ```bash
-(cd web && bun install && bun run build)
-cargo install --locked --path crates/claudash
+(cd core/web && bun install && bun run build)
+cargo install --locked --path core/crates/claudash
 ```
 
 On a Windows server, `scripts/windows-service.sh install` does both and
@@ -142,6 +149,12 @@ server reads `./claudash.toml` if present. Every key can also be set as
 bind = "0.0.0.0:7700"                     # default 127.0.0.1:7700 (this machine only)
 data_dir = '/path/to/data'                # default ./data
 public_url = "http://192.168.1.16:7700"   # base URL for links in notifications and MCP replies
+
+[links]
+# Agent session links on these hosts (and subdomains) open without asking.
+# Default: the major AI providers (claude.ai, chatgpt.com, gemini.google.com, …).
+# Hosts you allow from the UI (Settings, or "Allow and open") come on top.
+allowed_hosts = ["claude.ai", "chatgpt.com", "agents.example.com"]
 ```
 
 To accept relays from other machines (or from WSL to a Windows server),
@@ -181,6 +194,8 @@ A run `test/hello` should appear on the dashboard.
 
 ## 3. Connect Claude Code
 
+(Another agent: see [adapters/README.md](adapters/README.md).)
+
 Each session then shows up as a run under its project (the git repo it
 works in), with live status, its task list as a progress bar, and an alert
 when it waits on you. Jobs it starts through `claudash relay run` nest under
@@ -192,7 +207,7 @@ Pick **one** of these, not both (or every event is reported twice).
 agent to use the relay, and the MCP server.
 
 ```bash
-claude plugin marketplace add ~/prog/dash/plugin
+claude plugin marketplace add ~/prog/dash/adapters/claude-code/plugin
 claude plugin install claudash@claudash
 ```
 
@@ -223,7 +238,7 @@ Check which project a directory maps to:
 claudash relay project
 ```
 
-See [docs/claude-code.md](docs/claude-code.md) for what each hook event
+See [adapters/claude-code/README.md](adapters/claude-code/README.md) for what each hook event
 does and for troubleshooting.
 
 ## 4. The relay daemon (optional)
@@ -255,7 +270,7 @@ start. Restart it after changing `server` in `relay.toml`.
 | Command | What it does |
 |---|---|
 | `claudash relay run --title "Train v2" --goal "Reach 0.9 val acc" -- python train.py` | Run a command, pass its output through, report status, logs, progress and process stats (CPU, memory, GPU) |
-| `claudash relay describe --title "Fix login" --goal "Make SSO logins survive a restart"` | Set the current Claude Code session's title and goal |
+| `claudash relay describe --title "Fix login" --goal "Make SSO logins survive a restart"` | Set the current agent session's title and goal (also `--agent <model>`, `--effort <level>`) |
 | `claudash relay send step=10 loss=0.3 msg="saved ckpt"` | Send one record (`--run source/run`, default `$CLAUDASH_RUN`) |
 | `claudash relay lock gpu0 --exclusive -- python bench.py` | Wait for an exclusive lease on `gpu0`, run, release. `--timeout` (default 30m), `--fail-open` to run anyway if the server is unreachable |
 | `claudash relay acquire` / `renew` / `release` | The same lease as separate steps |
@@ -350,17 +365,17 @@ waiting for your answer never goes `lost`. Entering `done`, `error` or
 
 ## 6. Development
 
-The server embeds `web/dist` at compile time, so build the UI first:
+The server embeds `core/web/dist` at compile time, so build the UI first:
 
 ```bash
-cd web && bun install && bun run build && cd ..
+cd core/web && bun install && bun run build && cd ../..
 cargo build -p claudash
 cargo run -q -p claudash -- --help
 ```
 
 ### UI development (live reload, React DevTools, component names)
 
-`bun run dev` in `web/` serves a dev build of the UI with hot reload on
+`bun run dev` in `core/web/` serves a dev build of the UI with hot reload on
 `127.0.0.1:5173`, and proxies `/api` to `http://127.0.0.1:7700` (set
 `CLAUDASH_API` to change it). `bun run dev:mock` runs it against a mock
 server instead.
@@ -384,11 +399,11 @@ Tests and checks:
 
 ```bash
 cargo test
-cd web && bun test && bun run typecheck && bun run fmt:check
+cd core/web && bun test && bun run typecheck && bun run fmt:check
 ```
 
 `cargo test -p claudash-proto --features ts` regenerates the TypeScript
-types in `web/src/gen`.
+types in `core/web/src/gen`.
 
 ### Git hooks
 

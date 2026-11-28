@@ -29,7 +29,7 @@ for c in "${configs[@]}"; do
     t1=$(date +%s)
     size_mb=$(du -sm "$dir" | cut -f1)
     # An edit-compile loop: touch one engine file, rebuild the tests.
-    touch crates/claudash-server/src/engine/core.rs
+    touch core/crates/claudash-server/src/engine/core.rs
     t2=$(date +%s)
     env "${env_args[@]}" CARGO_TARGET_DIR="$dir" cargo test --workspace --no-run --quiet
     t3=$(date +%s)

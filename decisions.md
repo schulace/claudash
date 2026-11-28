@@ -288,3 +288,30 @@ After the first build (2026-11-23):
   child now counts as busy. The child alerts as quiet on its own, so
   nothing is missed. A `lost` child (no heartbeat: the job died) still ends
   the wait.
+- **2026-11-27: The core is agent-neutral; Claude Code is one adapter.**
+  So another agent (OpenAI Codex first) can plug in without changes to the
+  server, UI or MCP:
+  - A run is an agent session because its `agent` attr is `true` or names
+    the agent (its model), not because its source is `claude-code`.
+    `effort` is optional. Alert rules match with `agent = true`.
+  - `claude_url`, `claude_title`, `claude_resume` and `claude_turn_ended`
+    became `session_url`, `session_title`, `resume` and `turn_ended`.
+    Schema migration 5 renames them in stored runs and marks old
+    `claude-code` runs `agent = true`. `claude_surface` and
+    `claude_app_url` stay: they're Claude-only.
+  - Session links were claude.ai only. Now they're allowed on the hosts in
+    `[links] allowed_hosts` (default: the major providers) plus hosts
+    added from the UI, which are kept in `meta.link_hosts`. Any other https
+    host asks first, with "Allow and open".
+  - Claude Code's attrs for the run page became generic too: `app_url`
+    (a desktop-app deep link, scheme allowed by `[links] app_schemes`),
+    `surface` (the badge label, worked out by the adapter) and `link_hint`.
+    So the web UI has no Claude code at all.
+  - The repo is split in two: `core/` (proto, server, relay, MCP, the
+    binary, web) names no agent; `adapters/claude-code/` is a crate
+    (hooks, links, app sync, install-hooks, tests, the plugin) that the
+    `claudash` binary links in. The relay asks adapters for what only they
+    know through `agents::Adapter` (the session a shell runs in, background
+    launches, app titles, `describe`). The CLI names (`relay hook`,
+    `install-hooks`) stayed, since they're written into settings.json on
+    every machine. Guide: `adapters/README.md`.

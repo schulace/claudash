@@ -7,10 +7,10 @@
 
 # ---- web UI ---------------------------------------------------------------
 FROM oven/bun:1.4 AS web
-WORKDIR /src/web
-COPY web/package.json web/bun.lock ./
+WORKDIR /src/core/web
+COPY core/web/package.json core/web/bun.lock ./
 RUN bun install --frozen-lockfile
-COPY web/ ./
+COPY core/web/ ./
 RUN bun run build
 
 # ---- binary (static, musl) ------------------------------------------------
@@ -20,9 +20,10 @@ RUN apk add --no-cache musl-dev build-base
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY .cargo .cargo
-COPY crates crates
-# rust-embed bakes web/dist into the release binary.
-COPY --from=web /src/web/dist web/dist
+COPY core/crates core/crates
+COPY adapters adapters
+# rust-embed bakes core/web/dist into the release binary.
+COPY --from=web /src/core/web/dist core/web/dist
 RUN cargo build --release --locked -p claudash \
  && cp target/release/claudash /claudash
 RUN mkdir /data

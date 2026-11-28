@@ -1,19 +1,19 @@
 // Golden cases for the Rust port of the progress/ETA math (claudash-mcp).
 //
-// Runs the browser's implementation (web/src/lib/progress.ts) on ~30 varied
+// Runs the browser's implementation (core/web/src/lib/progress.ts) on ~30 varied
 // inputs and writes inputs plus outputs to
-// crates/claudash-mcp/tests/progress_cases.json. The Rust test
-// `crates/claudash-mcp/tests/progress_golden.rs` checks its port against it, so
+// core/crates/claudash-mcp/tests/progress_cases.json. The Rust test
+// `core/crates/claudash-mcp/tests/progress_golden.rs` checks its port against it, so
 // the dashboard and agents agree on fractions and ETAs.
 //
-// Rerun after changing web/src/lib/progress.ts (deterministic: same output
+// Rerun after changing core/web/src/lib/progress.ts (deterministic: same output
 // every time), then `cargo test -p claudash-mcp`:
 //
 //   bun tools/progress-fixtures.ts
 //
 // Encoding: series values are numbers or "NaN" / "Inf" / "-Inf" (JSON has no
 // non-finite numbers); a missing estimate is null.
-import type { ProgressDef } from "../web/src/gen/ProgressDef";
+import type { ProgressDef } from "../core/web/src/gen/ProgressDef";
 import {
   chainFrom,
   chainValues,
@@ -23,7 +23,7 @@ import {
   topBars,
   type Cols,
   type FracPoint,
-} from "../web/src/lib/progress";
+} from "../core/web/src/lib/progress";
 
 type Num = number | "NaN" | "Inf" | "-Inf";
 const enc = (x: number): Num => (Number.isNaN(x) ? "NaN" : x === Infinity ? "Inf" : x === -Infinity ? "-Inf" : x);
@@ -249,12 +249,12 @@ const pipelineOut = pipeline.map((c) => {
 });
 
 const out = {
-  generated_by: "tools/progress-fixtures.ts from web/src/lib/progress.ts",
+  generated_by: "tools/progress-fixtures.ts from core/web/src/lib/progress.ts",
   pipeline: pipelineOut,
   estimate: estimateCases.map((c) => ({ name: c.name, input: c, expected: encEstimate(estimate(c.points, c.now)) })),
   suggest: suggestCases.map((c) => ({ name: c.name, input: c.names, expected: suggestProgress(c.names) })),
 };
 
-const path = `${import.meta.dir}/../crates/claudash-mcp/tests/progress_cases.json`;
+const path = `${import.meta.dir}/../core/crates/claudash-mcp/tests/progress_cases.json`;
 await Bun.write(path, JSON.stringify(out, null, 1) + "\n");
 console.log(`wrote ${out.pipeline.length + out.estimate.length + out.suggest.length} cases to ${path}`);

@@ -1,6 +1,6 @@
 target
 data
-web/node_modules
-web/dist
+core/web/node_modules
+core/web/dist
 .git
 .claude

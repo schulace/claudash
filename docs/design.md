@@ -8,7 +8,7 @@ and alerts a human when something needs attention: an agent waiting for
 input or done with its turn, a run that went silent, a loss that turned NaN.
 
 Status: draft v0.3, 2026-11-23.
-**Wire types: `crates/claudash-proto` is the source of truth.** This document
+**Wire types: `core/crates/claudash-proto` is the source of truth.** This document
 summarizes them and must follow the code.
 
 ---
@@ -70,7 +70,7 @@ so no cardinality blow-up.
 
 ## 3. Ingest messages
 
-Types: [`claudash-proto/src/ingest.rs`](../crates/claudash-proto/src/ingest.rs).
+Types: [`claudash-proto/src/ingest.rs`](../core/crates/claudash-proto/src/ingest.rs).
 Encoding is JSON. RON was considered for its types, but it has no date or
 duration type either and almost nothing outside Rust can write it.
 
@@ -175,8 +175,8 @@ repeat as a duplicate.
 
 ## 4. API: one request type, two transports
 
-Types: [`claudash-proto/src/api.rs`](../crates/claudash-proto/src/api.rs) and
-[`ws.rs`](../crates/claudash-proto/src/ws.rs).
+Types: [`claudash-proto/src/api.rs`](../core/crates/claudash-proto/src/api.rs) and
+[`ws.rs`](../core/crates/claudash-proto/src/ws.rs).
 
 ```rust
 enum Request { Query(Query), Command(Command) }
@@ -231,7 +231,7 @@ built into GraphQL. jsonrpsee was the runner-up.
 
 ### 5.1 Ingest rules (server-side, new data only)
 
-Types: [`claudash-proto/src/rules.rs`](../crates/claudash-proto/src/rules.rs) (`IngestRules`).
+Types: [`claudash-proto/src/rules.rs`](../core/crates/claudash-proto/src/rules.rs) (`IngestRules`).
 One document per source maps field names to a use:
 
 | use | effect |
@@ -320,7 +320,7 @@ Drops are reported later. The relay reports its own stats as the run
 
 | Hook event | Messages |
 |---|---|
-| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: cwd, model, transcript path), `state: running`; writes `CLAUDASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `CLAUDASH_OWNER` if Claude Code was started under another run. |
+| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: `agent` = the model (else `true`), cwd, transcript path), `state: running`; writes `CLAUDASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `CLAUDASH_OWNER` if Claude Code was started under another run. |
 | `UserPromptSubmit` | `state: running` |
 | `PreToolUse` / `PostToolUse` | `event` `tool_use` (tool name, a short input summary, duration); a record with `tools.calls`; `state: running` |
 | **Task list updates** (`PostToolUse` for the todo or task tool) | record with `todo.total`, `todo.done`, `todo.in_progress`, and `todo.current` (the active item's text → attr). The default `claude-code` view turns this into a progress bar: "step 3 of 7: Write the migration" (§7) |
@@ -335,11 +335,11 @@ else (the environment also holds the user's email, account ids and
 tokens):
 - `CLAUDE_CODE_REMOTE_SESSION_ID` (cloud; `cse_` becomes `session_`) and
   `CLAUDE_CODE_BRIDGE_SESSION_ID` (Remote Control, only while connected)
-  give `claude_url = https://claude.ai/code/session_…`. Both are documented.
+  give `session_url = https://claude.ai/code/session_…`. Both are documented.
 - `CLAUDE_CODE_ENTRYPOINT` is undocumented and read best-effort only for
   `claude_surface`.
-- `session_title` from the SessionStart payload gives `claude_title`.
-- `claude_resume = claude --resume <session_id>` is always set.
+- `session_title` from the SessionStart payload gives `session_title`.
+- `resume = claude --resume <session_id>` is always set.
 - Desktop sessions with Remote Control on don't get
   `CLAUDE_CODE_BRIDGE_SESSION_ID`. The CLI's live registry entry
   `~/.claude/sessions/$CLAUDE_PID.json` (undocumented, about 700 bytes, read on
@@ -347,7 +347,7 @@ tokens):
   disconnected). The relay reads only that field and `sessionId`, which must
   match the hook's session; if the pid's entry doesn't match it scans
   `sessions/*.json`, never the `*.key` files. The id must match
-  `(session_|cse_)[A-Za-z0-9_]{1,64}`. It gives the same `claude_url`, which
+  `(session_|cse_)[A-Za-z0-9_]{1,64}`. It gives the same `session_url`, which
   opens from any device signed into the account.
 - `CLAUDE_CODE_HOST_SESSION_ID` (undocumented, set by the desktop app:
   `local_…`) gives `claude_app_url = claude://code/continue?session=local_…`,
@@ -495,7 +495,7 @@ Alerting on progress uses ordinary series rules (`flat_for` on `epoch`).
 The user unblocks work in the order *they* care about, so the dashboard
 can be narrowed and sorted by project and by owner.
 
-**Project identity** ([`claudash-proto/src/project.rs`](../crates/claudash-proto/src/project.rs)):
+**Project identity** ([`claudash-proto/src/project.rs`](../core/crates/claudash-proto/src/project.rs)):
 the checkout's git remote `origin`, normalized
 (`git@github.com:You/Claudash.git` → `github.com/you/claudash`), so the same repo in
 WSL, on Windows and on another machine is one project. Without a remote it's
@@ -514,7 +514,7 @@ shares the Windows host name). Display name = the repo or folder name.
   filesystem roots. `relay run` and file watches outside git set no project
   and inherit their owner's.
 - **Projects continue when their id changes**
-  ([`project_map.rs`](../crates/claudash-server/src/project_map.rs)). The server
+  ([`project_map.rs`](../core/crates/claudash-server/src/project_map.rs)). The server
   maps each location to one project. When a location reports a different
   id, because the folder got `git init` and a remote or the remote was
   renamed, the old project is **merged** into the new one:
@@ -728,7 +728,7 @@ Other lifecycles are tables in the same way: leases (`locks::lease_step`,
 §8), alerts (`alerts::engine::alert_step`, §10), the hook event → reported
 state map (`hook::state_report`, §6.4), how a wrapped command's ending is
 reported (`wrap::Ending`), and the web client's connection state
-(`nextConnState` in `web/src/api/ws.ts`).
+(`nextConnState` in `core/web/src/api/ws.ts`).
 
 ---
 
@@ -740,7 +740,7 @@ in the UI. Defaults shipped:
 ```toml
 [[rules]]
 name = "agent needs me"
-match = { source = "claude-code" }     # glob on source; also run = "...", attrs.key = "value"
+match = { agent = true }     # agent sessions; also source = "glob", run = "...", attrs.key = "value"
 when  = { state = ["needs_input"] }
 for   = "30s"                          # debounce: answer within 30 s and there's no ping
 notify = ["phone", "browser"]
@@ -748,7 +748,7 @@ priority = "high"
 
 [[rules]]
 name = "agent finished its turn"
-match = { source = "claude-code", attrs.claude_turn_ended = true }   # not a session just opened or resumed
+match = { agent = true, attrs.turn_ended = true }   # not a session just opened or resumed
 when  = { state = ["idle"] }
 for   = "30s"
 notify = ["phone", "browser"]
@@ -953,9 +953,9 @@ structured content, not raw data.
   `project` (id or name) also works. Tool descriptions tell agents to
   always pass `cwd`.
 - **Progress and ETA** are computed in Rust in claudash-mcp: a port of
-  `web/src/lib/progress.ts`, including the view rules and suggested
+  `core/web/src/lib/progress.ts`, including the view rules and suggested
   defaults. Both are checked against shared golden cases
-  (`tools/progress-fixtures.ts` writes `crates/claudash-mcp/tests/progress_cases.json`
+  (`tools/progress-fixtures.ts` writes `core/crates/claudash-mcp/tests/progress_cases.json`
   from the TS implementation), so the dashboard and agents agree.
 - **Links** use `public_url` from config, else the request's `Host`.
 
@@ -990,16 +990,17 @@ lease ttl 5 min by default, renewed every ttl/3.
 
 ```
 claudash/
-  Cargo.toml                 # workspace
-  crates/
-    claudash-proto/              # SOURCE OF TRUTH: ingest.rs, api.rs, ws.rs, rules.rs, names.rs, time.rs
-    claudash/                    # the binary (clap)
-      src/serve/             # axum transports (rpc, ws, ingest), query/command handlers, run state,
-                             # timer wheel, interpreter (ingest rules), alerts, locks, channels
-      src/store/             # Store trait, Dialect trait, SQLite implementation, buckets, retention
-      src/relay/             # daemon, run, watch, send, lock, hook, parsers, spool, cursors, shipper
-      src/otlp/              # (M5)
-  web/                       # React app; src/gen/ = TS types generated from claudash-proto (ts-rs)
+  Cargo.toml                 # workspace: core/crates/*, adapters/*
+  core/                      # agent-neutral
+    crates/
+      claudash-proto/        # SOURCE OF TRUTH: ingest.rs, api.rs, ws.rs, rules.rs, names.rs, time.rs
+      claudash-server/       # axum transports, engine (run state, alerts, locks), store, MCP mount
+      claudash-relay/        # run, watch, send, lock, daemon, spool, shipper; agents/ = what adapters share
+      claudash-mcp/          # the MCP tools
+      claudash/              # the binary (clap): links the adapters in and adds their commands
+    web/                     # React app; src/gen/ = TS types generated from claudash-proto (ts-rs)
+  adapters/                  # one per coding agent (see adapters/README.md)
+    claude-code/             # hooks → messages, session links, app archive sync, install-hooks, plugin/
   docs/
   Dockerfile
   docker-compose.yml         # claudash + optional ntfy
@@ -1011,7 +1012,7 @@ regex, sqlx (sqlite; postgres later), clap, figment, fs4, notify, reqwest
 (rustls), tracing, rust-embed, ts-rs, thiserror/anyhow; criterion for
 benchmarks.
 
-Docker: a Node stage builds `web/`, a Rust stage builds a static musl
+Docker: a Node stage builds `core/web/`, a Rust stage builds a static musl
 binary with the UI built in, and the final image is distroless/static,
 running as a non-root user. `VOLUME /data`, `EXPOSE 7700`, a healthcheck,
 amd64 and arm64.
