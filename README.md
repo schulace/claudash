@@ -26,6 +26,58 @@ The repo has two halves: `core/` is the agent-neutral dashboard (the Rust
 crates and the web UI), and `adapters/` has one directory per coding agent
 (`adapters/claude-code/` today), each linked into the one `claudash` binary.
 
+## Security: keep it off the internet
+
+> [!CAUTION]
+> **Do not expose claudash to the internet.** No port forwarding, no
+> public reverse proxy, no `tailscale funnel`. Keep the server on
+> `127.0.0.1` (the default), on a LAN you trust, or on a
+> [Tailscale](https://tailscale.com) tailnet (`tailscale serve` is fine;
+> `funnel` is not). claudash is built for one person's machines, and it
+> isn't hardened for anything else yet.
+
+What's missing, so you know what you're trusting:
+
+- **No TLS.** The server speaks plain HTTP. The UI token (sent once at
+  login), the session cookie, and every relay's ingest token and MCP agent
+  token cross the network in the clear. On a tailnet, WireGuard encrypts the
+  traffic, which is why that's the recommended way to reach it from other
+  machines. On a LAN, anyone on it who can sniff the traffic gets the tokens.
+- **One all-powerful UI token, no rate limit.** Anyone who has it (or a
+  logged-in browser, for 30 days) can see everything and change anything:
+  archive and delete runs, mute alerts, edit the link allowlist. Login
+  attempts aren't throttled, and there are no users or roles.
+- **Secrets on disk in plain text.** `tokens.toml` and `sessions.json` in
+  the data dir, `claudash.toml` (webhook URLs and headers), and each
+  machine's `relay.toml` (its ingest token). Anyone who can read those
+  files has the keys.
+- **`0.0.0.0` means the whole network.** `bind = "0.0.0.0:7700"` (the
+  Windows install and the Docker image use it) answers every interface,
+  LAN and Wi-Fi included, not just the tailnet. To limit it to the tailnet,
+  bind the machine's tailnet IP instead, or firewall the port.
+- **Ingest tokens trust the sender.** An ingest token (all sources by
+  default) can write any run: fake another machine's agent, set states that
+  fire alerts, set attrs. The UI only links session URLs on allowed hosts
+  and only shows producer text as text, but anything a relay says is taken
+  as true. You can limit a token with `sources = ["train-*"]`.
+- **The agent (MCP) token can act.** Besides reading, it can ack alerts,
+  mute, and archive runs.
+- **The relay daemon listens locally without auth.** UDP `127.0.0.1:7701`
+  and HTTP `127.0.0.1:7702` take messages from any process on that
+  machine, and forward them with the machine's ingest token.
+- **Dev mode serves source.** With `ui_dev` set, logged-in browsers get the
+  Vite dev server (the UI's source and HMR). Leave it unset on anything you
+  share. `[auth] disabled = true` is refused unless the server binds
+  loopback.
+- **Tokens get printed.** The server prints the MCP `claude mcp add …`
+  command, agent token included, at startup (in `server.log` too), and the
+  first start prints the UI token. Treat those logs as secret.
+
+Hardening it for use on the open web is a welcome contribution 😉: TLS,
+per-user accounts and scoped tokens, login rate limiting,
+signed relay identities, secrets out of plain-text files. Open an issue or
+a PR.
+
 ## Install
 
 ### Rust (rustup and cargo)
