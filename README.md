@@ -287,6 +287,67 @@ anything else                             plain text log line
 
 From a shell script, `echo "epoch=$e epoch_total=30 loss=$loss"` is enough.
 
+### Run status
+
+A run reports `running`, `idle`, `needs_input`, `done` or `error`. The
+`relay run` wrapper and the Claude Code hooks send these for you. The
+server works out `silent`, `lost`, `waiting` and `queued` on top of the
+report.
+
+```mermaid
+stateDiagram-v2
+  direction LR
+  [*] --> running: first message
+  running --> idle: reports idle
+  idle --> running: reports running
+  running --> needs_input: reports needs_input
+  needs_input --> running: reports running
+  idle --> needs_input
+  needs_input --> idle
+  running --> done: reports done
+  running --> error: reports error
+  idle --> done
+  done --> running: reports running (reopened)
+  error --> running: reports running (reopened)
+  done --> error: reports error
+  error --> done: reports done
+  running --> silent: alive, quiet 5 min
+  silent --> running: activity
+  idle --> waiting: awaited child runs
+  waiting --> idle: child finishes
+  running --> queued: lease queued
+  queued --> running: lease granted
+  running --> lost: no message for 6 min
+  lost --> running: any message
+```
+
+The diagram shows the main arrows; the table has them all.
+
+| From | Happens | To |
+|---|---|---|
+| (new) | first message, with or without a state | `running`, or the reported state |
+| `running` / `idle` / `needs_input` | reports `running`, `idle` or `needs_input` | that state |
+| any open status | reports `done` or `error` | `done` / `error` |
+| `done` / `error` | reports `running`, `idle` or `needs_input` | that state: reopened, and unarchived if you'd archived it |
+| `done` / `error` | reports `done` or `error` again | that one; it stays finished and keeps its archive |
+| `running` | alive (heartbeats), but no record, metric or event for `silent_after` (default 5 min) | `silent` |
+| `silent` | any activity | `running` |
+| `idle` | a child it waits on (e.g. a `relay run` it started) is still running | `waiting` |
+| `waiting` | that child finishes | `idle` |
+| any open status | one of its leases is queued behind another holder | `queued` |
+| `queued` | the lease is granted | what it reported |
+| any open status, liveness watched | no message of any kind for 3× `expect` (default 2 min, so 6 min) | `lost` |
+| `lost` | any message | what it reported |
+| lock-only run (only ever held leases) | its last lease is released | `done` |
+| lock-only run, finished | asks for a new lease | `running` |
+
+When more than one applies, the first match wins: `done`/`error` ›
+`waiting` › `lost` › `queued` › `silent` › the reported state. Liveness is
+watched once a run sends heartbeats, or once it sets `expect` or reports
+`running` while not waiting on you (`idle`, `needs_input`). So an agent
+waiting for your answer never goes `lost`. Entering `done`, `error` or
+`lost` releases the run's leases (a dead job can't hold the GPU).
+
 ## 6. Development
 
 The server embeds `web/dist` at compile time, so build the UI first:
