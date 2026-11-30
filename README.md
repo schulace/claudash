@@ -386,32 +386,7 @@ A run reports `running`, `idle`, `needs_input`, `done` or `error`. The
 server works out `silent`, `lost`, `waiting` and `queued` on top of the
 report.
 
-```mermaid
-stateDiagram-v2
-  direction LR
-  [*] --> running: first message
-  running --> idle: reports idle
-  idle --> running: reports running
-  running --> needs_input: reports needs_input
-  needs_input --> running: reports running
-  idle --> needs_input
-  needs_input --> idle
-  running --> done: reports done
-  running --> error: reports error
-  idle --> done
-  done --> running: reports running (reopened)
-  error --> running: reports running (reopened)
-  done --> error: reports error
-  error --> done: reports done
-  running --> silent: alive, quiet 5 min
-  silent --> running: activity
-  idle --> waiting: awaited child runs
-  waiting --> idle: child finishes
-  running --> queued: lease queued
-  queued --> running: lease granted
-  running --> lost: no message for 6 min
-  lost --> running: any message
-```
+![claudash run status: states and the transitions between them](docs/run-status.svg)
 
 The diagram shows the main arrows; the table has them all.
 
