@@ -3,6 +3,7 @@ import type { RunRef } from "../gen/RunRef";
 import { parseTs } from "./time";
 import { runHost, sameHost } from "./device";
 import { agentLabel } from "./agent";
+import { FINAL } from "./status";
 
 export interface RunNode {
   run: RunSummary;
@@ -78,4 +79,48 @@ export function buildTree(runs: readonly RunSummary[]): RunNode[] {
 
 export function countTree(nodes: readonly RunNode[]): number {
   return nodes.reduce((s, n) => s + 1 + countTree(n.children), 0);
+}
+
+/** Does this run, or anything it started, still have work going? */
+export function hasActive(n: RunNode): boolean {
+  return !FINAL[n.run.status] || n.children.some(hasActive);
+}
+
+/**
+ * A launcher: it ended `done` (its wrapper exited 0), but a job it
+ * started is still going. Shown as "launched" instead of "done".
+ */
+export function isLaunched(n: RunNode): boolean {
+  return n.run.status === "done" && n.children.some(hasActive);
+}
+
+/** Siblings that are the same job run again: one stack per source and title. */
+export interface Stack {
+  /** The newest of them, shown in full. */
+  head: RunNode;
+  /** The older ones, newest first. */
+  rest: RunNode[];
+}
+
+/**
+ * Stack repeated runs among siblings (same source and title, e.g. a
+ * launcher the agent ran 4 times) under the newest one. Keeps the
+ * order of `nodes` (newest first); runs without a title never stack.
+ */
+export function stackRepeats(nodes: readonly RunNode[]): Stack[] {
+  const out: Stack[] = [];
+  const byKey = new Map<string, Stack>();
+  for (const n of nodes) {
+    const t = n.run.title;
+    const key = t ? `${n.run.run.slice(0, n.run.run.indexOf("/"))}\u0000${t}` : null;
+    const s = key ? byKey.get(key) : undefined;
+    if (s) {
+      s.rest.push(n);
+      continue;
+    }
+    const fresh = { head: n, rest: [] };
+    out.push(fresh);
+    if (key) byKey.set(key, fresh);
+  }
+  return out;
 }

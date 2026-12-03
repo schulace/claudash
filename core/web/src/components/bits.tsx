@@ -18,14 +18,22 @@ export function runPath(ref: RunRef): string {
   return `/run?r=${encodeURIComponent(ref)}`;
 }
 
+/** A launcher that ended but whose jobs still run (see `isLaunched`). */
+const LAUNCHED_MEANING =
+  "Launched: the run itself is done (its command exited 0), but a job it started is still going, listed under it. Nothing for you to do here; follow the job.";
+
 export function StatusBadge({
   status,
+  launched = false,
   className = "",
 }: {
   status: RunStatus;
+  /** Show a `done` launcher with live jobs as "launched". */
+  launched?: boolean;
   className?: string;
 }) {
-  const c = STATUS_COLOR[status];
+  const asLaunched = launched && status === "done";
+  const c = asLaunched ? "teal" : STATUS_COLOR[status];
   const filled = STATUS_FILLED[status];
   const style = filled
     ? { background: `rgb(var(--ctp-${c}))`, color: `rgb(var(--on-${c}))` }
@@ -37,7 +45,7 @@ export function StatusBadge({
     <span
       className={`inline-flex items-center gap-1 rounded px-1.5 py-px text-xs font-semibold whitespace-nowrap ${className}`}
       style={style}
-      data-tip={STATUS_MEANING[status]}
+      data-tip={asLaunched ? LAUNCHED_MEANING : STATUS_MEANING[status]}
     >
       {!filled && (
         <span
@@ -45,7 +53,7 @@ export function StatusBadge({
           style={{ background: `rgb(var(--ctp-${c}))` }}
         />
       )}
-      {STATUS_LABEL[status]}
+      {asLaunched ? "launched" : STATUS_LABEL[status]}
     </span>
   );
 }

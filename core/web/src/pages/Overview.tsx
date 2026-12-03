@@ -19,7 +19,15 @@ import {
 } from "../api/needs";
 import { touches, useViewPrefs } from "../lib/viewprefs";
 import { isFinal, isSystemRun, STATUS_COLOR } from "../lib/status";
-import { buildTree, countTree, type RunNode } from "../lib/tree";
+import {
+  buildTree,
+  countTree,
+  hasActive,
+  isLaunched,
+  stackRepeats,
+  type RunNode,
+  type Stack,
+} from "../lib/tree";
 import { useNow, useProgress, useResolvedView } from "../lib/hooks";
 import { seriesViewOf } from "../lib/views";
 import { toRfc3339 } from "../lib/time";
@@ -187,7 +195,38 @@ function WaitingOn({ r }: { r: RunSummary }) {
   );
 }
 
-function RunRow({ n, depth }: { n: RunNode; depth: number }) {
+/** "×N" on the newest of N runs of the same job; toggles the older ones. */
+function RepeatsToggle({
+  stack,
+  open,
+  onToggle,
+}: {
+  stack: Stack;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  const n = stack.rest.length + 1;
+  return (
+    <button
+      className="cursor-pointer rounded border-0 bg-surface0 px-1.5 py-px text-xs font-semibold text-subtext1 hover:text-text"
+      onClick={onToggle}
+      data-tip={`the same job (same source and title) was started ${n} times; this is the newest. ${open ? "Hide" : "Show"} the ${n - 1} earlier.`}
+    >
+      ×{n} {open ? "▾" : "▸"}
+    </button>
+  );
+}
+
+function RunRow({
+  n,
+  depth,
+  repeats,
+}: {
+  n: RunNode;
+  depth: number;
+  /** The newest of a stack of repeats: its "×N" toggle. */
+  repeats?: ReactNode;
+}) {
   const r = n.run;
   const view = useResolvedView(r);
   const p = useProgress(r, view);
@@ -206,8 +245,9 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
               └
             </span>
           )}
-          <StatusBadge status={r.status} />
+          <StatusBadge status={r.status} launched={isLaunched(n)} />
           <RunLink run={r.run} title={r.title} className="truncate" />
+          {repeats}
           <HostTag host={n.host} />
           <AgentTag label={n.agent} />
           <span className="text-xs text-muted">
@@ -277,8 +317,48 @@ function RunRow({ n, depth }: { n: RunNode; depth: number }) {
   );
 }
 
-function hasActive(n: RunNode): boolean {
-  return !isFinal(n.run.status) || n.children.some(hasActive);
+function Branch({
+  n,
+  depth,
+  repeats,
+}: {
+  n: RunNode;
+  depth: number;
+  repeats?: ReactNode;
+}) {
+  return (
+    <>
+      <RunRow n={n} depth={depth} repeats={repeats} />
+      <Tree nodes={n.children} depth={depth + 1} />
+    </>
+  );
+}
+
+/** A job run several times: the newest in full, the older ones folded. */
+function StackBranch({ stack, depth }: { stack: Stack; depth: number }) {
+  const [open, setOpen] = useState(false);
+  if (stack.rest.length === 0) return <Branch n={stack.head} depth={depth} />;
+  return (
+    <>
+      <Branch
+        n={stack.head}
+        depth={depth}
+        repeats={
+          <RepeatsToggle
+            stack={stack}
+            open={open}
+            onToggle={() => setOpen(!open)}
+          />
+        }
+      />
+      {open &&
+        stack.rest.map((n) => (
+          <div key={n.run.id} className="border-l-2 border-surface1">
+            <Branch n={n} depth={depth} />
+          </div>
+        ))}
+    </>
+  );
 }
 
 function Tree({ nodes, depth }: { nodes: RunNode[]; depth: number }) {
@@ -286,10 +366,9 @@ function Tree({ nodes, depth }: { nodes: RunNode[]; depth: number }) {
   const finished = nodes.filter((n) => !hasActive(n));
   return (
     <>
-      {active.map((n) => (
-        <div key={n.run.id}>
-          <RunRow n={n} depth={depth} />
-          <Tree nodes={n.children} depth={depth + 1} />
+      {stackRepeats(active).map((st) => (
+        <div key={st.head.run.id}>
+          <StackBranch stack={st} depth={depth} />
         </div>
       ))}
       {finished.length > 0 && depth > 0 && (
