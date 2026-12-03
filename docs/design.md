@@ -367,7 +367,10 @@ sends `archive_run` for `claude-code/<cliSessionId>`: at most 5 per hook,
 stopping at the first failure, and remembered in `<state>/app-archive.json`.
 An ingest token may archive (never unarchive) runs in its scope for this.
 Unarchiving in the app isn't mirrored, and a session that sends a state
-again reopens and unarchives its run as usual. Archives made while no session
+again reopens and unarchives its run as usual. A run archived while still
+open (idle or needing input) is unarchived when it reports `running` again
+(a resumed session's next prompt), so the jobs it starts nest under it
+instead of showing up as orphans. Archives made while no session
 runs are picked up by the next hook of any session.
 
 **Subagents.** Claude Code doesn't send SubagentStart/SubagentStop for an

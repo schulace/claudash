@@ -546,7 +546,9 @@ impl Core {
   }
 
   fn report_state(&mut self, tx: &mut Tx, id: RunId, state: ReportedState, reason: Option<String>, now: Timestamp) {
-    self.apply(tx, id, RunEvent::Reported { state, reason }, now);
+    if self.apply(tx, id, RunEvent::Reported { state, reason }, now).unarchived {
+      self.archived_event(tx, id, now, false, "resumed");
+    }
   }
 
   fn set_attr(&mut self, tx: &mut Tx, id: RunId, key: String, value: serde_json::Value, ts: Timestamp) {

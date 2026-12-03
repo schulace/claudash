@@ -171,9 +171,14 @@ pub fn apply(doc: &mut RunDoc, ev: RunEvent, now: Timestamp) -> Applied {
   match ev {
     RunEvent::Touched(t) => touched(doc, t, now),
     RunEvent::Reported { state, reason } => {
+      // Back to work after a rest (an agent's next prompt): like a
+      // reopening, this undoes the user's archive of it. Otherwise a
+      // session archived while idle stays hidden for good, and the jobs
+      // it starts show up as orphans at the top level.
+      let resumes = state == ReportedState::Running && matches!(doc.reported, ReportedState::Idle | ReportedState::NeedsInput);
       doc.reported = state;
       doc.reason = reason;
-      Applied::changed(true)
+      Applied { changed: true, unarchived: resumes && mem::take(&mut doc.archived_self), ..Default::default() }
     }
     RunEvent::Heartbeat { expect, alive } => {
       doc.heartbeat_seen = true;
@@ -574,6 +579,24 @@ mod tests {
     assert!(!a.first_own);
     apply(&mut r, RunEvent::Touched(Touch::Heartbeat), now);
     assert!(!r.lease_only);
+  }
+
+  #[test]
+  fn resuming_undoes_an_archive() {
+    let t0 = t0();
+    let reported = |state| RunEvent::Reported { state, reason: None };
+    let mut r = doc(ReportedState::Idle, t0);
+    r.archived_self = true;
+    // Still resting: stays archived.
+    assert!(!apply(&mut r, reported(ReportedState::Idle), t0).unarchived);
+    assert!(r.archived_self);
+    // Back to work: unarchived.
+    assert!(apply(&mut r, reported(ReportedState::Running), t0).unarchived);
+    assert!(!r.archived_self);
+    // Archived while running: more running keeps the archive.
+    r.archived_self = true;
+    assert!(!apply(&mut r, reported(ReportedState::Running), t0).unarchived);
+    assert!(r.archived_self);
   }
 
   #[test]
