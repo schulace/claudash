@@ -10,7 +10,7 @@
 #   scripts/windows-service.sh relay-url URL   point this machine's relay at URL, e.g. a tailnet
 #                                         name: enclave.mahi-morpho.ts.net (bare host: http, port 7700)
 #   scripts/windows-service.sh uninstall  remove the task (keeps data, config, binary)
-#   scripts/windows-service.sh daemon install|start|stop|status|uninstall
+#   scripts/windows-service.sh daemon install|start|stop|restart|status|uninstall
 #                                         the relay daemon as a logon task in your own session
 #                                         (no admin): host stats, the hook queue, and nudges to
 #                                         Claude Code sessions when their jobs go wrong
@@ -162,26 +162,64 @@ EOF
     say "task '$DAEMON_TASK' registered: starts at logon (log: $W_DAEMON_LOG)"
 }
 
+# Your `claudash relay daemon` processes, as "pid session". Others' (a
+# daemon some boot task started in session 0) hide their command line and
+# aren't listed.
+DAEMON_PIDS="Get-CimInstance Win32_Process -Filter \"Name='claudash.exe'\" | Where-Object { \$_.CommandLine -match 'relay\\s+daemon' }"
+
+daemon_pids() {
+    ps "$DAEMON_PIDS | ForEach-Object { '{0} {1}' -f \$_.ProcessId, \$_.SessionId }"
+}
+
+# Stopping the task ends only its conhost wrapper; the daemon itself keeps
+# running (and holding relay.lock), so it is stopped too, and waited for.
+daemon_stop() {
+    ps "Stop-ScheduledTask -TaskName '$DAEMON_TASK' -ErrorAction SilentlyContinue"
+    ps "$DAEMON_PIDS | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    for _ in $(seq 20); do
+        [ -z "$(daemon_pids)" ] && { say "relay daemon stopped"; return 0; }
+        sleep 0.5
+    done
+    say "a relay daemon is still running: $(daemon_pids | tr '\n' ' ')"
+    return 1
+}
+
+daemon_start() {
+    ps "Start-ScheduledTask -TaskName '$DAEMON_TASK'"
+    for _ in $(seq 20); do
+        local p
+        p=$(daemon_pids)
+        [ -n "$p" ] && { say "relay daemon running (pid session: $p)"; return 0; }
+        sleep 0.5
+    done
+    say "the relay daemon didn't start; last log lines:"
+    tail -n 5 "$(unix "$W_DAEMON_LOG")" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
+    return 1
+}
+
 daemon_cmd() {
     case "$1" in
     install)
         [ -e "$RELAY" ] || write_relay_config
+        daemon_stop >/dev/null || true
         daemon_register
-        ps "Start-ScheduledTask -TaskName '$DAEMON_TASK'"
-        say "relay daemon started"
+        daemon_start
         ;;
-    start) ps "Start-ScheduledTask -TaskName '$DAEMON_TASK'" ;;
-    stop) ps "Stop-ScheduledTask -TaskName '$DAEMON_TASK'" ;;
+    start) daemon_start ;;
+    stop) daemon_stop ;;
+    restart) daemon_stop && daemon_start ;;
     status)
         ps "(Get-ScheduledTask -TaskName '$DAEMON_TASK').State" | sed 's/^/task: /'
+        daemon_pids | sed 's/^/daemon (pid session): /'
         tail -n 5 "$(unix "$W_DAEMON_LOG")" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
         ;;
     uninstall)
-        ps "Stop-ScheduledTask -TaskName '$DAEMON_TASK' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '$DAEMON_TASK' -Confirm:\$false"
+        daemon_stop || true
+        ps "Unregister-ScheduledTask -TaskName '$DAEMON_TASK' -Confirm:\$false"
         say "task '$DAEMON_TASK' removed"
         ;;
     *)
-        echo "usage: $0 daemon install|start|stop|status|uninstall" >&2
+        echo "usage: $0 daemon install|start|stop|restart|status|uninstall" >&2
         exit 2
         ;;
     esac
