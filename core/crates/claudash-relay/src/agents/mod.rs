@@ -49,6 +49,16 @@ pub trait Adapter: Sync {
   fn described(&self, _state_dir: &Path, _run: &RunRef, _d: &Described) -> anyhow::Result<()> {
     Ok(())
   }
+  /// The adapter's name, as its sessions' inboxes name it
+  /// ([`crate::nudge::Inbox::adapter`]).
+  fn name(&self) -> &'static str {
+    ""
+  }
+  /// Puts `text` in front of the agent session whose inbox is at `address`
+  /// (one the adapter registered). Blocking; may take up to a second or so.
+  fn deliver(&self, _address: &serde_json::Value, _text: &str) -> anyhow::Result<()> {
+    anyhow::bail!("this agent takes no messages")
+  }
 }
 
 /// What `relay describe` set on a run.

@@ -324,10 +324,15 @@ pub enum Command {
     to: RunRef,
   },
   /// Take a run out of "needs you" (and resolve its alerts) until its status
-  /// changes, or bring it back with `dismissed: false`. → [`Reply::Ok`].
+  /// changes, or bring it back with `dismissed: false`. `note`: why (e.g. an
+  /// agent saying what it did about it), kept as a `dismissed` event.
+  /// → [`Reply::Ok`].
   DismissRun {
     run: RunRef,
     dismissed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    note: Option<String>,
   },
   /// Archive or unarchive a project: all its runs are treated as
   /// archived. A new run arriving in it unarchives the project.
@@ -892,6 +897,11 @@ pub mod attrs {
   /// the agent started it as a background task (Claude Code wakes the agent
   /// when it exits) or with `relay run --awaited`; `false` with `--service`.
   pub const AWAITED: &str = "awaited";
+  /// The agent hears of this run's end without claudash: `true` when the
+  /// agent started it as a background task, which wakes the agent when it
+  /// exits. A failure is then not worth a nudge (`relay run --awaited`
+  /// detaches, so it doesn't set this).
+  pub const WAKES_AGENT: &str = "wakes_agent";
   /// What the run is working towards, in one sentence. Agents report it
   /// with `claudash relay describe --goal …`.
   pub const GOAL: &str = "goal";
@@ -927,6 +937,9 @@ pub mod events {
   pub const OWNER_CYCLE: &str = "owner_cycle";
   /// `AdoptRuns` moved the run to a new owner. attrs: `{from, to}`.
   pub const ADOPTED: &str = "adopted";
+  /// `DismissRun` took the run out of "needs you" (or brought it back).
+  /// attrs: `{dismissed, note?}`; msg: the note, if any.
+  pub const DISMISSED: &str = "dismissed";
   /// Alert transition. attrs: `{alert, rule, state, acked}`.
   pub const ALERT: &str = "alert";
   /// A notification channel failed after retries.

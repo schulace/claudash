@@ -126,9 +126,15 @@ pub fn check_access(access: &Access, req: &Request) -> Result<(), ApiError> {
     // Archiving (never unarchiving) runs it may write: the relay mirrors a
     // chat archived in the Claude app.
     Request::Command(Command::ArchiveRun { run, archived: true }) => scope_allows(sources, run),
+    // An agent clearing a job it dealt with out of "needs you" (`relay dismiss`).
+    Request::Command(Command::DismissRun { run, .. }) => scope_allows(sources, run),
     // A forked agent session taking over its parent's jobs (`relay adopt`).
     Request::Command(Command::AdoptRuns { from, to }) => scope_allows(sources, from) && scope_allows(sources, to),
     Request::Query(Query::Lease { .. } | Query::Resources | Query::Server) => true,
+    // The runs under one it may write (the relay daemon looking for an
+    // agent's jobs that went wrong, to nudge the agent). The reply keeps only
+    // runs in its scope ([`scoped_reply`]).
+    Request::Query(Query::Runs(f)) => f.descendants_of.as_ref().is_some_and(|r| scope_allows(sources, r)),
     _ => false,
   };
   if ok { Ok(()) } else { Err(api_error(ErrorCode::Unauthorized, "an ingest token can't do this; use the UI token")) }
@@ -479,7 +485,7 @@ pub async fn request(engine: &Engine, req: Request, caller: &Caller, transport: 
     return Response::Error(e);
   }
   let r = match req {
-    Request::Query(q) => run(engine, &q).await.map(|(_, r)| r),
+    Request::Query(q) => run(engine, &q).await.map(|(_, r)| scoped_reply(access, r)),
     Request::Command(c) => {
       let audit = audit_of(&c);
       let started = std::time::Instant::now();
@@ -523,8 +529,24 @@ pub async fn request(engine: &Engine, req: Request, caller: &Caller, transport: 
   }
 }
 
-/// May this caller watch this query?
+/// A reply cut down to what the caller may see: an ingest token gets only
+/// the runs in its scope.
+pub fn scoped_reply(access: &Access, reply: Reply) -> Reply {
+  match (access, reply) {
+    (Access::Ingest { sources }, Reply::Runs { mut runs }) => {
+      runs.retain(|r| scope_allows(sources, &r.run));
+      Reply::Runs { runs }
+    }
+    (_, r) => r,
+  }
+}
+
+/// May this caller watch this query? Ingest tokens watch nothing that
+/// lists runs (a watch's updates aren't cut to their scope).
 pub fn check_watch(access: &Access, q: &Query) -> Result<(), ApiError> {
+  if matches!((access, q), (Access::Ingest { .. }, Query::Runs(_))) {
+    return Err(api_error(ErrorCode::Unauthorized, "an ingest token can't watch runs; use the UI token"));
+  }
   check_access(access, &Request::Query(q.clone()))
 }
 
@@ -595,6 +617,19 @@ mod tests {
     assert!(check_access(&a, &archive("train-seg/a", true)).is_ok(), "archive what it may write");
     assert!(check_access(&a, &archive("train-seg/a", false)).is_err(), "never unarchive");
     assert!(check_access(&a, &archive("other/a", true)).is_err(), "only in its scope");
+    let dismiss = |run: &str| Request::Command(Command::DismissRun { run: run.parse().unwrap(), dismissed: true, note: None });
+    assert!(check_access(&a, &dismiss("train-seg/a")).is_ok(), "an agent clears its own job");
+    assert!(check_access(&a, &dismiss("other/a")).is_err(), "only in its scope");
     assert!(check_access(&Access::Full, &Request::Query(Query::Runs(RunFilter::default()))).is_ok());
+    // The runs under one it may write, cut to its scope.
+    let under = |r: &str| Request::Query(Query::Runs(RunFilter { descendants_of: Some(r.parse().unwrap()), ..Default::default() }));
+    assert!(check_access(&a, &under("train-seg/a")).is_ok());
+    assert!(check_access(&a, &under("other/a")).is_err());
+    let Request::Query(q) = under("train-seg/a") else { unreachable!() };
+    assert!(check_watch(&a, &q).is_err(), "no watches: updates aren't cut to the scope");
+    let runs =
+      vec![summary(1, "train-seg/b", Some("train-seg/a"), RunStatus::Error), summary(2, "other/c", Some("train-seg/a"), RunStatus::Lost)];
+    let Reply::Runs { runs } = scoped_reply(&a, Reply::Runs { runs }) else { panic!() };
+    assert_eq!(runs.iter().map(|r| r.run.to_string()).collect::<Vec<_>>(), vec!["train-seg/b"]);
   }
 }

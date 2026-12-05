@@ -10,6 +10,10 @@
 #   scripts/windows-service.sh relay-url URL   point this machine's relay at URL, e.g. a tailnet
 #                                         name: enclave.mahi-morpho.ts.net (bare host: http, port 7700)
 #   scripts/windows-service.sh uninstall  remove the task (keeps data, config, binary)
+#   scripts/windows-service.sh daemon install|start|stop|status|uninstall
+#                                         the relay daemon as a logon task in your own session
+#                                         (no admin): host stats, the hook queue, and nudges to
+#                                         Claude Code sessions when their jobs go wrong
 #
 # Layout (Windows paths):
 #   binary  %USERPROFILE%\.cargo\bin\claudash.exe     (on PATH; hooks use it too)
@@ -18,6 +22,7 @@
 #                                                    server = $CLAUDASH_URL, else this machine)
 #   data    %LOCALAPPDATA%\claudash\data               (database, tokens.toml)
 #   log     %LOCALAPPDATA%\claudash\server.log         (previous run: server.log.1)
+#           %LOCALAPPDATA%\claudash\relay-daemon.log   (the relay daemon's)
 set -euo pipefail
 
 TASK=claudash
@@ -133,6 +138,55 @@ EOF
     say "task '$TASK' registered: starts at boot and at logon"
 }
 
+DAEMON_TASK=claudash-relay
+W_DAEMON_LOG="$W_HOME\\relay-daemon.log"
+
+# The relay daemon runs as a logon task in your own session, not at boot
+# like the server: Claude Code's session inboxes are pipes in your logon
+# session's namespace. A task that runs as yourself needs no admin.
+# conhost --headless: no console window; cmd appends its output to the log.
+daemon_register() {
+    local script
+    mkdir -p "$HOME_DIR"
+    script=$(mktemp --suffix=.ps1)
+    cat >"$script" <<EOF
+\$u = "\$env:USERDOMAIN\\\$env:USERNAME"
+\$a = New-ScheduledTaskAction -Execute "\$env:WINDIR\\System32\\conhost.exe" -Argument '--headless cmd.exe /d /c ""$W_BIN" relay daemon >> "$W_DAEMON_LOG" 2>&1"' -WorkingDirectory '$W_HOME'
+\$t = New-ScheduledTaskTrigger -AtLogOn -User \$u
+\$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 5 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -StartWhenAvailable
+\$p = New-ScheduledTaskPrincipal -UserId \$u -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName '$DAEMON_TASK' -Action \$a -Trigger \$t -Settings \$s -Principal \$p -Description 'claudash relay daemon (logon)' -Force | Out-Null
+EOF
+    ps "& '$(win "$script")'"
+    rm -f "$script"
+    say "task '$DAEMON_TASK' registered: starts at logon (log: $W_DAEMON_LOG)"
+}
+
+daemon_cmd() {
+    case "$1" in
+    install)
+        [ -e "$RELAY" ] || write_relay_config
+        daemon_register
+        ps "Start-ScheduledTask -TaskName '$DAEMON_TASK'"
+        say "relay daemon started"
+        ;;
+    start) ps "Start-ScheduledTask -TaskName '$DAEMON_TASK'" ;;
+    stop) ps "Stop-ScheduledTask -TaskName '$DAEMON_TASK'" ;;
+    status)
+        ps "(Get-ScheduledTask -TaskName '$DAEMON_TASK').State" | sed 's/^/task: /'
+        tail -n 5 "$(unix "$W_DAEMON_LOG")" 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' || true
+        ;;
+    uninstall)
+        ps "Stop-ScheduledTask -TaskName '$DAEMON_TASK' -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName '$DAEMON_TASK' -Confirm:\$false"
+        say "task '$DAEMON_TASK' removed"
+        ;;
+    *)
+        echo "usage: $0 daemon install|start|stop|status|uninstall" >&2
+        exit 2
+        ;;
+    esac
+}
+
 healthy() { "$BIN" health --url "http://127.0.0.1:$PORT" >/dev/null 2>&1; }
 
 wait_healthy() {
@@ -227,6 +281,7 @@ restart) stop && start ;;
 status) status ;;
 logs) tail -n 50 -F "$LOG" ;;
 relay-url) relay_url "${2:-}" ;;
+daemon) daemon_cmd "${2:-}" ;;
 uninstall)
     stop
     ps "Unregister-ScheduledTask -TaskName '$TASK' -Confirm:\$false"

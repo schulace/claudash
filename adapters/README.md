@@ -19,7 +19,10 @@ A new adapter is a crate in `adapters/<agent>/` (the workspace picks up
 
 1. an `impl claudash_relay::agents::Adapter`: how to find the session a
    shell runs in from its environment, and optionally background launches,
-   app titles and what to do after `relay describe`;
+   app titles, what to do after `relay describe`, and `name` + `deliver`
+   to receive nudges about the session's jobs (its hooks then register the
+   session's inbox with `claudash_relay::nudge::register`; see
+   `claude-code/src/inbox.rs`);
 2. a `clap::Subcommand` enum of its relay commands (e.g. `claudash relay
    codex-notify`) and an `execute` for them;
 3. two lines in `core/crates/claudash/src/main.rs`: the adapter in

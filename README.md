@@ -65,6 +65,18 @@ What's missing, so you know what you're trusting:
 - **The relay daemon listens locally without auth.** UDP `127.0.0.1:7701`
   and HTTP `127.0.0.1:7702` take messages from any process on that
   machine, and forward them with the machine's ingest token.
+- **The relay can message your agent sessions.** Each Claude Code
+  session's inbox address and token are kept in the relay's state dir
+  (`inbox/`), readable by your user only as far as that folder is, and
+  never sent to the server. The daemon sends only its own fixed nudge
+  text, but whoever controls what the server says about a job's title and
+  failure reason (any ingest token) controls part of that text. Agents
+  see these as messages from another session, not from you, and they
+  can't approve anything.
+- **Ingest tokens can list runs under one they may write** (the daemon
+  looks up a session's jobs that way), cut to the token's sources, and
+  dismiss runs in their scope from "needs you" (`relay dismiss`), so an
+  agent can clear its handled jobs. They can't archive anything back.
 - **Dev mode serves source.** With `ui_dev` set, logged-in browsers get the
   Vite dev server (the UI's source and HMR). Leave it unset on anything you
   share. `[auth] disabled = true` is refused unless the server binds
@@ -336,10 +348,28 @@ disk when the server is unreachable. The daemon adds:
   scripts that send JSON or `key=value` lines without calling `claudash`.
 - **host stats**: CPU, memory and GPU every 30 s, as the run
   `claudash-relay/<host>`.
+- **nudges to agents about their jobs.** When a job under a Claude Code
+  session on this machine goes **silent**, **lost** or **fails**, the
+  daemon tells that session within about 20 s. The message goes into the
+  session's own inbox (Claude Code's cross-session messaging), so it
+  reaches the agent between tool calls, or wakes it if it is idle. One
+  message per job state, and only for trouble that started while the
+  session was open (at most 3 h ago). Left out: subagents, jobs dismissed
+  on the dashboard, a job inside another job that is in trouble (the
+  outer one is told), and a failed background task (Claude Code already
+  wakes the agent when it exits). Each nudge shows on the job's run page
+  as a `nudged_agent` event. Turn it off with `nudge_agents = false` in
+  `relay.toml`.
 
-Worth running when the server is on another machine (e.g. over Tailscale)
-or you want per-machine stats. One per machine; a second one refuses to
-start. Restart it after changing `server` in `relay.toml`.
+Worth running when the server is on another machine (e.g. over Tailscale),
+you want per-machine stats, or you want agents nudged. One per machine; a
+second one refuses to start. Restart it after changing `server` in
+`relay.toml`.
+
+On Windows, `scripts/windows-service.sh daemon install` runs it as a logon
+task in your own session (no admin, no console window, log in
+`%LOCALAPPDATA%\claudash\relay-daemon.log`). It has to be your logon
+session, not a boot task: the session inboxes are pipes in that session.
 
 ## 5. Everyday commands
 
@@ -348,6 +378,7 @@ start. Restart it after changing `server` in `relay.toml`.
 | `claudash relay run --title "Train v2" --goal "Reach 0.9 val acc" -- python train.py` | Run a command, pass its output through, report status, logs, progress and process stats (CPU, memory, GPU) |
 | `claudash relay describe --title "Fix login" --goal "Make SSO logins survive a restart"` | Set the current agent session's title and goal (also `--agent <model>`, `--effort <level>`) |
 | `claudash relay adopt claude-code/<old id>` | Take over another session's running jobs (e.g. after forking it): they move under the current session, and so do jobs it starts later |
+| `claudash relay dismiss [<run>…] --note "fixed, re-ran as …"` | An agent takes jobs it dealt with out of your "needs you" (no runs: all of its session's silent, lost or failed jobs), with the note shown on the run page as a `dismissed` event. `--archive` hides them entirely. They come back if their status changes. Also the `dismiss_run` MCP tool. A re-run with the same title under the same owner clears older attempts by itself: once it runs, lost and stuck ones; once it succeeds, failed ones too |
 | `claudash relay send step=10 loss=0.3 msg="saved ckpt"` | Send one record (`--run source/run`, default `$CLAUDASH_RUN`) |
 | `claudash relay lock gpu0 --exclusive -- python bench.py` | Wait for an exclusive lease on `gpu0`, run, release. `--timeout` (default 30m), `--fail-open` to run anyway if the server is unreachable |
 | `claudash relay acquire` / `renew` / `release` | The same lease as separate steps |

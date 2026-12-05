@@ -14,6 +14,7 @@
 //! - [`events`]: the hook events and the hook → state table;
 //! - [`hook`]: what each hook sends ([`hook::map_hook`]), and the text shown to the agent;
 //! - [`subagents`]: subagent runs, from Claude Code's meta files;
+//! - [`inbox`]: the session's inbox, registered for nudges from the relay daemon;
 //! - [`links`]: where the session can be opened (claude.ai, the desktop app) and its title there;
 //! - [`appsync`]: archiving chats archived in the Claude desktop app;
 //! - [`install`]: `relay install-hooks`.
@@ -21,6 +22,7 @@
 pub mod appsync;
 pub mod events;
 pub mod hook;
+pub mod inbox;
 pub mod install;
 pub mod links;
 pub mod subagents;
@@ -162,6 +164,13 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     println!("{reply}");
   }
   deliver_quick(ctx, &out.messages, DIRECT_BUDGET)?;
+  // The session's inbox, for the daemon's nudges about its jobs.
+  let run = claudash_relay::ident::run_ref(SOURCE, &session);
+  if HookEvent::parse(&event) == Some(HookEvent::SessionEnd) {
+    claudash_relay::nudge::unregister(&ctx.state_dir, &run);
+  } else if let Some(address) = inbox::address(env) {
+    claudash_relay::nudge::register(&ctx.state_dir, &run, SOURCE, address)?;
+  }
   // Chats archived in the Claude app: archived on the dashboard too.
   if let Err(e) = appsync::sync(ctx, dirs::data_local_dir().as_deref(), dirs::data_dir().as_deref()) {
     log_error(&ctx.state_dir, "app archive sync", &e);
@@ -187,6 +196,12 @@ impl Adapter for ClaudeCode {
   }
   fn described(&self, state_dir: &Path, run: &RunRef, d: &Described) -> anyhow::Result<()> {
     mark_described(state_dir, run, d)
+  }
+  fn name(&self) -> &'static str {
+    SOURCE
+  }
+  fn deliver(&self, address: &Value, text: &str) -> anyhow::Result<()> {
+    inbox::deliver(address, text)
   }
 }
 

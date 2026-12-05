@@ -14,6 +14,7 @@ pub mod ident;
 pub mod input;
 pub mod level;
 pub mod lock;
+pub mod nudge;
 pub mod parse;
 pub mod project;
 pub mod rawhttp;
@@ -129,13 +130,18 @@ impl RunIdOpts {
     agents::adapters().iter().any(|a| a.launched_in_background(env, state_dir, &needles, now)).then_some(true)
   }
 
-  /// `--goal` and whether the agent awaits it, as run attrs added to `extra`.
+  /// `--goal`, whether the agent awaits it, and whether the agent hears of
+  /// its end anyway (a background task: not `--awaited`, which detaches), as
+  /// run attrs added to `extra`.
   fn job_attrs(&self, env: &dyn Env, state_dir: &Path, cmd: &[String], mut extra: Attrs) -> Attrs {
     if let Some(g) = self.goal.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
       extra.insert(claudash_proto::api::attrs::GOAL.into(), g.into());
     }
     if let Some(a) = self.awaited_by_agent(env, state_dir, cmd) {
       extra.insert(claudash_proto::api::attrs::AWAITED.into(), a.into());
+      if a && !self.awaited {
+        extra.insert(claudash_proto::api::attrs::WAKES_AGENT.into(), true.into());
+      }
     }
     extra
   }
@@ -273,6 +279,26 @@ pub enum RelayCmd {
   },
   /// Show the project detected for a directory (default: the current one).
   Project { dir: Option<PathBuf> },
+  /// Take jobs you've dealt with (fixed, re-ran, or no longer need) out of
+  /// the user's "needs you": `claudash relay dismiss --note "fixed the path, re-ran as train/x2"`.
+  /// With no runs: every job under this session that is silent, lost or
+  /// failed. A dismissed job comes back if its status changes.
+  Dismiss {
+    /// Runs (source/run). Default: this session's jobs in trouble.
+    #[arg(value_name = "S/R")]
+    runs: Vec<String>,
+    /// What you did about them, shown on their run pages.
+    #[arg(long)]
+    note: Option<String>,
+    /// Archive them too: hidden from the overview as well (data kept), for
+    /// jobs that don't matter any more.
+    #[arg(long)]
+    archive: bool,
+    /// With no runs given: whose jobs. Default: the agent session this runs
+    /// in, else $CLAUDASH_OWNER.
+    #[arg(long, value_name = "S/R")]
+    session: Option<String>,
+  },
 }
 
 /// The run a `relay run` / `relay lock` reports as. A step given the same
@@ -552,6 +578,7 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
       lock::release(&ctx.client()?, lease).await?;
       Ok(0)
     }
+    RelayCmd::Dismiss { runs, note, archive, session } => cmd_dismiss(&ctx, env, runs, note, archive, session).await,
     RelayCmd::Adopt { from, run } => {
       let from: RunRef = from.parse().with_context(|| format!("run {from:?} is not \"source/run\""))?;
       let to = describe_target(run, env)?;
@@ -565,6 +592,52 @@ pub async fn execute(args: RelayArgs, env: &dyn Env) -> anyhow::Result<i32> {
       Ok(0)
     }
   }
+}
+
+/// `claudash relay dismiss`: the runs given, else the session's jobs in
+/// trouble ([`nudge::open_trouble`]), dismissed (with the note) and
+/// archived if asked.
+async fn cmd_dismiss(
+  ctx: &Ctx,
+  env: &dyn Env,
+  runs: Vec<String>,
+  note: Option<String>,
+  archive: bool,
+  session: Option<String>,
+) -> anyhow::Result<i32> {
+  use claudash_proto::api::{Command, Request};
+  let client = ctx.client()?;
+  let timeout = Duration::from_secs(10);
+  let targets: Vec<(RunRef, String)> = if runs.is_empty() {
+    let session = describe_target(session, env)?;
+    let found = nudge::open_trouble(&client, &session).await?;
+    if found.is_empty() {
+      eprintln!("claudash relay: no silent, lost or failed jobs under {session} in needs you");
+      return Ok(0);
+    }
+    found.into_iter().map(|r| (r.run.clone(), nudge::describe(&r))).collect()
+  } else {
+    runs
+      .iter()
+      .map(|r| r.parse::<RunRef>().map(|x| (x.clone(), x.to_string())).with_context(|| format!("run {r:?} is not \"source/run\"")))
+      .collect::<anyhow::Result<_>>()?
+  };
+  let mut failed = 0;
+  for (run, label) in &targets {
+    let mut r =
+      client.call(&Request::Command(Command::DismissRun { run: run.clone(), dismissed: true, note: note.clone() }), timeout).await;
+    if archive && r.is_ok() {
+      r = client.call(&Request::Command(Command::ArchiveRun { run: run.clone(), archived: true }), timeout).await;
+    }
+    match r {
+      Ok(_) => eprintln!("claudash relay: {} {label}", if archive { "archived" } else { "dismissed" }),
+      Err(e) => {
+        failed += 1;
+        eprintln!("claudash relay: couldn't dismiss {run}: {e}");
+      }
+    }
+  }
+  Ok(if failed > 0 { 1 } else { 0 })
 }
 
 /// `claudash relay watch`: its own spool and shipper, cursors in the state dir.

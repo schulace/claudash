@@ -913,10 +913,21 @@ impl Core {
         tx.dirty_runs.insert(to_id);
         Ok(Reply::Adopted { runs: kids.len() as u32 })
       }
-      Command::DismissRun { run, dismissed } => {
+      Command::DismissRun { run, dismissed, note } => {
         let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
+        let note = note.map(|n| n.trim().chars().take(500).collect::<String>()).filter(|n| !n.is_empty());
         if self.apply(tx, id, RunEvent::Dismissed(dismissed), now).changed {
           tx.alert_runs.insert(id);
+          let what = if dismissed { "dismissed from needs you" } else { "back in needs you" };
+          let msg = match &note {
+            Some(n) => format!("{what}: {n}"),
+            None => what.to_owned(),
+          };
+          let mut attrs = json!({ "dismissed": dismissed });
+          if let Some(n) = &note {
+            attrs["note"] = n.clone().into();
+          }
+          self.sys_event(tx, id, now, Level::Info, events::DISMISSED, msg, attrs);
         }
         Ok(Reply::Ok)
       }
@@ -1066,6 +1077,7 @@ impl Core {
     // agent's `waiting` must see in the same pass.
     self.settle_locks(tx, now);
     self.settle_waiting(tx, now);
+    self.settle_superseded(tx, now);
     self.evaluate_alerts(tx, now);
 
     let alerts = std::mem::take(&mut tx.alerts);
@@ -1312,6 +1324,55 @@ impl Core {
         self.runs.values().find(|c| c.owner_id == Some(o) && busy(c.doc.status) && !c.doc.archived && awaited(c)).map(|c| c.run.clone());
       if want != owner.doc.waiting_on {
         self.apply_and_settle(tx, o, RunEvent::WaitingOn(want), now);
+      }
+    }
+  }
+
+  /// A job run again supersedes its older attempts in trouble, which leave
+  /// "needs you" (dismissed, with an event naming the newer run). Attempts
+  /// are siblings with the same owner, source and title, as the overview
+  /// stacks repeats; runs without an owner or a title never match. A newer
+  /// attempt that ended `done` supersedes older `error`, `lost` and `silent`
+  /// ones; one that is `running` only `lost` and `silent` ones (a restart of
+  /// a dead or stuck job: a failure waits for a run that succeeds).
+  fn settle_superseded(&mut self, tx: &mut Tx, now: Timestamp) {
+    fn title(r: &RunMem) -> Option<&str> {
+      r.doc.user_title.as_deref().or(r.doc.title.as_deref()).map(str::trim).filter(|t| !t.is_empty())
+    }
+    // The newest healthy attempt per (owner, source, title) among the dirty runs.
+    let mut newer: BTreeMap<(RunId, &str, &str), &RunMem> = BTreeMap::new();
+    for r in tx.dirty_runs.iter().filter_map(|id| self.runs.get(id)) {
+      let (Some(owner), Some(t)) = (r.owner_id, title(r)) else { continue };
+      if !matches!(r.doc.status, RunStatus::Done | RunStatus::Running) {
+        continue;
+      }
+      let e = newer.entry((owner, r.run.source.as_str(), t)).or_insert(r);
+      if r.first_seen_us > e.first_seen_us {
+        *e = r;
+      }
+    }
+    if newer.is_empty() {
+      return;
+    }
+    // One pass over the runs for older attempts in trouble.
+    let mut old: Vec<(RunId, RunRef, RunStatus)> = Vec::new();
+    for c in self.runs.values() {
+      let (Some(owner), Some(t)) = (c.owner_id, title(c)) else { continue };
+      if c.doc.dismissed || c.doc.archived || !matches!(c.doc.status, RunStatus::Error | RunStatus::Lost | RunStatus::Silent) {
+        continue;
+      }
+      let Some(n) = newer.get(&(owner, c.run.source.as_str(), t)) else { continue };
+      if c.first_seen_us < n.first_seen_us && (c.doc.status != RunStatus::Error || n.doc.status == RunStatus::Done) {
+        old.push((c.id, n.run.clone(), n.doc.status));
+      }
+    }
+    for (o, by, status) in old {
+      if self.apply(tx, o, RunEvent::Dismissed(true), now).changed {
+        tx.alert_runs.insert(o);
+        let how = if status == RunStatus::Done { "succeeded" } else { "is running" };
+        let msg = format!("dismissed from needs you: superseded by {by}, which {how}");
+        let attrs = json!({ "dismissed": true, "superseded_by": by.to_string() });
+        self.sys_event(tx, o, now, Level::Info, events::DISMISSED, msg, attrs);
       }
     }
   }

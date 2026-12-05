@@ -1,0 +1,420 @@
+//! Nudges: the relay daemon tells an agent session when one of its jobs
+//! goes wrong (silent, lost or failed), so an agent that is idle, or busy
+//! with something else, finds out without the user passing it on.
+//!
+//! - An adapter's hook [`register`]s the session's inbox (where the agent
+//!   takes messages, e.g. Claude Code's per-session pipe) in
+//!   `<state>/inbox/<session>.json`, and [`unregister`]s it when the session
+//!   ends. The inbox's address (and any token) stays on this machine.
+//! - The daemon ([`nudge_loop`]) asks the server every [`NUDGE_EVERY`] for
+//!   each registered session's jobs in trouble, picks the new ones
+//!   ([`pick`]), and has the adapter deliver one message about them
+//!   ([`message`]). Each job state is told once (`<state>/nudges.json`), and
+//!   an event on the job's run records it on the dashboard.
+
+use crate::agents::{self, Adapter};
+use crate::client::Client;
+use crate::ident;
+use crate::ship::{Pipeline, wait_stop};
+use crate::spool::write_atomic;
+use claudash_proto::api::{Query, Reply, Request, RunFilter, RunStatus, RunSummary, attrs};
+use claudash_proto::ingest::{Body, Event, Level};
+use claudash_proto::{RunRef, Timestamp};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::watch;
+
+/// How often the daemon looks for jobs in trouble.
+pub const NUDGE_EVERY: Duration = Duration::from_secs(20);
+/// Trouble older than this isn't worth a nudge (a session resumed days later).
+const MAX_AGE: Duration = Duration::from_secs(3 * 3600);
+/// Sent nudges are remembered this long.
+const REMEMBER: Duration = Duration::from_secs(24 * 3600);
+/// Deliveries that fail this many times in a row drop the inbox (the
+/// session is gone without a goodbye).
+const FAILURES_TO_FORGET: u32 = 3;
+const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Where an agent session takes messages. `address` is the adapter's own
+/// (e.g. a pipe path and its token).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Inbox {
+  pub run: RunRef,
+  /// The adapter that can deliver to it ([`Adapter::name`]).
+  pub adapter: String,
+  pub address: serde_json::Value,
+  /// When this inbox was registered: trouble from before it isn't told.
+  pub since: Timestamp,
+}
+
+fn inbox_dir(state_dir: &Path) -> PathBuf {
+  state_dir.join("inbox")
+}
+
+fn inbox_path(state_dir: &Path, run: &RunRef) -> PathBuf {
+  let safe: String = run.to_string().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+  inbox_dir(state_dir).join(format!("{safe}.json"))
+}
+
+fn read_inbox(path: &Path) -> Option<Inbox> {
+  fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// Records `run`'s inbox. Cheap when nothing changed (one read), so hooks
+/// can call it on every event; a new address (a resumed session) restarts
+/// `since`.
+pub fn register(state_dir: &Path, run: &RunRef, adapter: &str, address: serde_json::Value) -> anyhow::Result<()> {
+  let path = inbox_path(state_dir, run);
+  if read_inbox(&path).is_some_and(|i| i.adapter == adapter && i.address == address) {
+    return Ok(());
+  }
+  fs::create_dir_all(inbox_dir(state_dir))?;
+  let inbox = Inbox { run: run.clone(), adapter: adapter.to_owned(), address, since: Timestamp::now() };
+  write_atomic(&path, &serde_json::to_vec(&inbox)?)?;
+  Ok(())
+}
+
+/// Forgets `run`'s inbox (the session ended).
+pub fn unregister(state_dir: &Path, run: &RunRef) {
+  let _ = fs::remove_file(inbox_path(state_dir, run));
+}
+
+/// Every registered inbox.
+pub fn inboxes(state_dir: &Path) -> Vec<Inbox> {
+  let Ok(rd) = fs::read_dir(inbox_dir(state_dir)) else { return Vec::new() };
+  rd.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).filter_map(|e| read_inbox(&e.path())).collect()
+}
+
+/// What makes one nudge: a job in one state since one time. A job that
+/// recovers and goes wrong again is told again.
+pub fn key(r: &RunSummary) -> String {
+  format!("{}|{:?}|{}", r.run, r.status, r.status_since)
+}
+
+fn is_trouble(s: RunStatus) -> bool {
+  matches!(s, RunStatus::Silent | RunStatus::Lost | RunStatus::Error)
+}
+
+fn attr_true(r: &RunSummary, k: &str) -> bool {
+  r.attrs.get(k).and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// The jobs under `inbox`'s session worth telling it about now, from the
+/// session's descendants: silent, lost or failed since the inbox was
+/// registered (and within [`MAX_AGE`]), not told before, not dismissed on
+/// the dashboard, not agents themselves (subagents have their own story),
+/// and not a failure the agent already hears of (a background task Claude
+/// Code wakes it for). A job inside another job in trouble is left to the
+/// outer one.
+pub fn pick<'a>(runs: &'a [RunSummary], inbox: &Inbox, told: &HashSet<String>, now: Timestamp) -> Vec<&'a RunSummary> {
+  let max_age = jiff::SignedDuration::try_from(MAX_AGE).unwrap_or_default();
+  let troubled: Vec<&RunSummary> = runs
+    .iter()
+    .filter(|r| is_trouble(r.status) && !r.archived && !r.dismissed && r.run != inbox.run)
+    .filter(|r| !attrs::is_agent(&r.attrs))
+    .filter(|r| !(r.status == RunStatus::Error && attr_true(r, attrs::WAKES_AGENT)))
+    .filter(|r| r.status_since >= inbox.since && now.duration_since(r.status_since) <= max_age)
+    .collect();
+  let refs: HashSet<&RunRef> = troubled.iter().map(|r| &r.run).collect();
+  troubled
+    .into_iter()
+    .filter(|r| !r.owner.as_ref().is_some_and(|o| o != &inbox.run && refs.contains(o)))
+    .filter(|r| !told.contains(&key(r)))
+    .collect()
+}
+
+/// `d` for people: "40 s", "7 min", "2 h 5 min".
+fn human(d: Duration) -> String {
+  let s = d.as_secs();
+  match s {
+    0..60 => format!("{s} s"),
+    60..3600 => format!("{} min", s / 60),
+    _ if s % 3600 / 60 == 0 => format!("{} h", s / 3600),
+    _ => format!("{} h {} min", s / 3600, s % 3600 / 60),
+  }
+}
+
+fn ago(t: Timestamp, now: Timestamp) -> String {
+  human(Duration::try_from(now.duration_since(t)).unwrap_or_default())
+}
+
+/// A query value with the few characters that would break a URL escaped.
+fn encode(v: &str) -> String {
+  v.chars()
+    .map(|c| match c {
+      ' ' => "%20".to_owned(),
+      '&' => "%26".to_owned(),
+      '#' => "%23".to_owned(),
+      '%' => "%25".to_owned(),
+      '+' => "%2B".to_owned(),
+      '?' => "%3F".to_owned(),
+      c => c.to_string(),
+    })
+    .collect()
+}
+
+/// A run for people: `"Title" (source/run)`, or just the ref.
+pub fn describe(r: &RunSummary) -> String {
+  r.title.as_deref().map(|t| format!("\"{t}\" ({})", r.run)).unwrap_or_else(|| r.run.to_string())
+}
+
+/// The session's jobs that put it in the user's "needs you" now: silent,
+/// lost or failed, not dismissed or archived, not agents (for `relay
+/// dismiss` with no runs).
+pub async fn open_trouble(client: &Client, session: &RunRef) -> anyhow::Result<Vec<RunSummary>> {
+  let filter = RunFilter {
+    descendants_of: Some(session.clone()),
+    status: vec![RunStatus::Silent, RunStatus::Lost, RunStatus::Error],
+    ..Default::default()
+  };
+  match client.call(&Request::Query(Query::Runs(filter)), QUERY_TIMEOUT).await? {
+    Reply::Runs { runs } => Ok(
+      runs
+        .into_iter()
+        .filter(|r| is_trouble(r.status) && !r.archived && !r.dismissed && &r.run != session && !attrs::is_agent(&r.attrs))
+        .collect(),
+    ),
+    other => anyhow::bail!("unexpected reply: {other:?}"),
+  }
+}
+
+/// The message for the agent: one line per job, with what happened, when,
+/// and where to look; then how to clear them from "needs you" once dealt
+/// with (`exe`: this binary, for the command).
+pub fn message(jobs: &[&RunSummary], server: &str, exe: &str, now: Timestamp) -> String {
+  let base = server.trim_end_matches('/');
+  let head = if jobs.len() == 1 { "a job you started needs a look" } else { "jobs you started need a look" };
+  let mut text = format!("[claudash] Automated notice from the claudash dashboard (not typed by the user): {head}.\n");
+  for r in jobs {
+    let name = describe(r);
+    let when = ago(r.status_since, now);
+    let what = match r.status {
+      RunStatus::Silent => format!("went silent {when} ago: its process is alive but has sent no output since"),
+      RunStatus::Lost => {
+        format!("was lost {when} ago: nothing from it since, not even heartbeats (the process or its relay may have died)")
+      }
+      _ => format!("failed {when} ago"),
+    };
+    let reason = r.reason.as_deref().map(|s| format!(" ({})", agents::truncate(s, 200))).unwrap_or_default();
+    text.push_str(&format!("- {name} {what}{reason}. {base}/run?r={}\n", encode(&r.run.to_string())));
+  }
+  let runs = if jobs.len() == 1 { jobs[0].run.to_string() } else { "<run>…".to_owned() };
+  text.push_str(&format!(
+    "Check its log and fix or restart it if that's yours to do; if it needs the user's call, tell them. \
+     It stays in the user's \"needs you\" until cleared: once you've dealt with it (fixed, re-ran, no longer \
+     needed, or all is well after all), clear it with `\"{exe}\" relay dismiss {runs} --note \"<what you did>\"` \
+     (add --archive if it doesn't matter any more; with no runs it clears all of this session's jobs in trouble). \
+     Leave it if the user still has to decide. This state won't be told again."
+  ));
+  text
+}
+
+/// Sent nudges, by [`key`], with when; kept in `<state>/nudges.json`.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Told {
+  keys: BTreeMap<String, Timestamp>,
+}
+
+impl Told {
+  fn path(state_dir: &Path) -> PathBuf {
+    state_dir.join("nudges.json")
+  }
+  fn load(state_dir: &Path) -> Self {
+    fs::read(Self::path(state_dir)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+  }
+  fn save(&mut self, state_dir: &Path, now: Timestamp) {
+    let keep = jiff::SignedDuration::try_from(REMEMBER).unwrap_or_default();
+    self.keys.retain(|_, t| now.duration_since(*t) <= keep);
+    if let Ok(b) = serde_json::to_vec(self) {
+      let _ = write_atomic(&Self::path(state_dir), &b);
+    }
+  }
+  fn set(&self) -> HashSet<String> {
+    self.keys.keys().cloned().collect()
+  }
+}
+
+fn adapter_named(name: &str) -> Option<&'static dyn Adapter> {
+  agents::adapters().iter().copied().find(|a| a.name() == name)
+}
+
+/// One pass over the registered inboxes. `failures` counts failed
+/// deliveries per inbox, across passes.
+async fn nudge_once(client: &Client, server: &str, state_dir: &Path, pipeline: &Pipeline, failures: &mut HashMap<RunRef, u32>) {
+  let mut told = Told::load(state_dir);
+  let mut changed = false;
+  for inbox in inboxes(state_dir) {
+    let Some(adapter) = adapter_named(&inbox.adapter) else { continue };
+    let filter = RunFilter {
+      descendants_of: Some(inbox.run.clone()),
+      status: vec![RunStatus::Silent, RunStatus::Lost, RunStatus::Error],
+      ..Default::default()
+    };
+    let runs = match client.call(&Request::Query(Query::Runs(filter)), QUERY_TIMEOUT).await {
+      Ok(Reply::Runs { runs }) => runs,
+      Ok(_) => continue,
+      Err(e) => {
+        tracing::debug!(session = %inbox.run, "nudges: can't list the session's jobs: {e}");
+        continue;
+      }
+    };
+    let now = Timestamp::now();
+    let jobs = pick(&runs, &inbox, &told.set(), now);
+    if jobs.is_empty() {
+      continue;
+    }
+    let text = message(&jobs, server, &agents::exe(), now);
+    let address = inbox.address.clone();
+    let sent = tokio::task::spawn_blocking(move || adapter.deliver(&address, &text)).await;
+    match sent {
+      Ok(Ok(())) => {
+        failures.remove(&inbox.run);
+        for r in &jobs {
+          told.keys.insert(key(r), now);
+          let status = format!("{:?}", r.status).to_lowercase();
+          let mut a = claudash_proto::Attrs::new();
+          a.insert("agent".into(), inbox.run.to_string().into());
+          a.insert("status".into(), status.clone().into());
+          let ev = Event { name: Some("nudged_agent".into()), msg: Some(format!("told {} it is {status}", inbox.run)), attrs: a };
+          pipeline.push(ident::message(r.run.clone(), None, Level::Info, Body::Event(ev)));
+        }
+        changed = true;
+        tracing::info!(session = %inbox.run, jobs = jobs.len(), "nudged an agent about its jobs");
+      }
+      Ok(Err(e)) => {
+        let n = failures.entry(inbox.run.clone()).or_default();
+        *n += 1;
+        tracing::warn!(session = %inbox.run, failures = *n, "nudges: can't reach the session: {e:#}");
+        if *n >= FAILURES_TO_FORGET {
+          tracing::info!(session = %inbox.run, "nudges: forgetting the session's inbox");
+          unregister(state_dir, &inbox.run);
+          failures.remove(&inbox.run);
+        }
+      }
+      Err(e) => tracing::error!("nudges: delivery task failed: {e}"),
+    }
+  }
+  if changed {
+    told.save(state_dir, Timestamp::now());
+  }
+}
+
+/// The daemon's nudge task: a pass every [`NUDGE_EVERY`] until `stop`.
+pub async fn nudge_loop(client: Client, server: String, state_dir: PathBuf, pipeline: Pipeline, mut stop: watch::Receiver<bool>) {
+  let mut failures = HashMap::new();
+  loop {
+    nudge_once(&client, &server, &state_dir, &pipeline, &mut failures).await;
+    tokio::select! {
+        _ = tokio::time::sleep(NUDGE_EVERY) => {}
+        _ = wait_stop(&mut stop) => return,
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn t(s: &str) -> Timestamp {
+    format!("2026-12-05T{s}Z").parse().unwrap()
+  }
+
+  fn job(run: &str, owner: &str, status: RunStatus, since: &str) -> RunSummary {
+    RunSummary {
+      id: 1,
+      run: run.parse().unwrap(),
+      title: None,
+      title_by_user: false,
+      owner: Some(owner.parse().unwrap()),
+      project: None,
+      archived: false,
+      archived_at: None,
+      waiting_on: None,
+      dismissed: false,
+      lock: None,
+      status,
+      status_since: t(since),
+      reason: None,
+      first_seen: t("09:00:00"),
+      last_seen: t(since),
+      n: 1,
+      attrs: Default::default(),
+      latest: Default::default(),
+    }
+  }
+
+  fn inbox() -> Inbox {
+    Inbox { run: "claude-code/s".parse().unwrap(), adapter: "x".into(), address: serde_json::json!({}), since: t("10:00:00") }
+  }
+
+  fn names(v: &[&RunSummary]) -> Vec<String> {
+    v.iter().map(|r| r.run.to_string()).collect()
+  }
+
+  #[test]
+  fn picks_new_trouble_under_the_session() {
+    let s = "claude-code/s";
+    let mut runs = vec![
+      job("train/a", s, RunStatus::Silent, "10:30:00"),
+      job("train/old", s, RunStatus::Error, "09:30:00"), // before the inbox
+      job("train/ok", s, RunStatus::Running, "10:30:00"),
+      job("train/b", s, RunStatus::Lost, "10:31:00"),
+      job("train/b/step", "train/b", RunStatus::Lost, "10:31:00"), // inside a job in trouble
+      job("train/c/step", "train/c", RunStatus::Error, "10:32:00"), // its job is fine
+      job("claude-code/s/agent1", s, RunStatus::Lost, "10:33:00"), // a subagent
+      job("train/woke", s, RunStatus::Error, "10:34:00"),          // Claude Code wakes the agent itself
+      job("train/d", s, RunStatus::Error, "10:35:00"),
+    ];
+    runs[6].attrs.insert(attrs::AGENT.into(), true.into());
+    runs[7].attrs.insert(attrs::WAKES_AGENT.into(), true.into());
+    runs[8].dismissed = true;
+    let now = t("10:40:00");
+    assert_eq!(names(&pick(&runs, &inbox(), &HashSet::new(), now)), vec!["train/a", "train/b", "train/c/step"]);
+    // Told once.
+    let told: HashSet<String> = [key(&runs[0])].into();
+    assert_eq!(names(&pick(&runs, &inbox(), &told, now)), vec!["train/b", "train/c/step"]);
+    // Silent again later: a new state, told again.
+    runs[0].status_since = t("10:39:00");
+    assert_eq!(names(&pick(&runs, &inbox(), &told, now)), vec!["train/a", "train/b", "train/c/step"]);
+    // Too old.
+    assert!(pick(&runs, &inbox(), &HashSet::new(), t("15:00:00")).is_empty());
+  }
+
+  #[test]
+  fn the_message_says_what_when_and_where() {
+    let mut a = job("train/a", "claude-code/s", RunStatus::Silent, "10:30:00");
+    a.title = Some("Train the UNet".into());
+    let mut b = job("eval/b c", "claude-code/s", RunStatus::Error, "10:38:30");
+    b.reason = Some("exit code 1".into());
+    let text = message(&[&a, &b], "http://enclave:7700/", "claudash", t("10:40:00"));
+    assert!(text.contains("relay dismiss <run>… --note"), "{text}");
+    assert!(text.starts_with("[claudash] Automated notice"), "{text}");
+    assert!(text.contains("jobs you started need a look"), "{text}");
+    assert!(text.contains("- \"Train the UNet\" (train/a) went silent 10 min ago"), "{text}");
+    assert!(text.contains("http://enclave:7700/run?r=train/a\n"), "{text}");
+    assert!(text.contains("- eval/b c failed 1 min ago (exit code 1). http://enclave:7700/run?r=eval/b%20c"), "{text}");
+    let one = message(&[&a], "http://x", "claudash", t("12:35:00"));
+    assert!(one.contains("a job you started needs a look") && one.contains("went silent 2 h 5 min ago"), "{one}");
+    assert!(one.contains("`\"claudash\" relay dismiss train/a --note"), "{one}");
+  }
+
+  #[test]
+  fn inbox_registry() {
+    let d = tempfile::tempdir().unwrap();
+    let run: RunRef = "claude-code/s1".parse().unwrap();
+    register(d.path(), &run, "claude-code", serde_json::json!({"socket": "p1"})).unwrap();
+    let first = inboxes(d.path());
+    assert_eq!(first.len(), 1);
+    // Same address: untouched (since kept).
+    register(d.path(), &run, "claude-code", serde_json::json!({"socket": "p1"})).unwrap();
+    assert_eq!(inboxes(d.path()), first);
+    // New address: replaced.
+    register(d.path(), &run, "claude-code", serde_json::json!({"socket": "p2"})).unwrap();
+    assert_eq!(inboxes(d.path())[0].address["socket"], "p2");
+    unregister(d.path(), &run);
+    assert!(inboxes(d.path()).is_empty());
+  }
+}

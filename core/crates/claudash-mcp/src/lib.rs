@@ -39,7 +39,10 @@ pub trait ApiHandle: Send + Sync {
 
 /// The commands an agent token may run (§14a). Queries are always allowed.
 pub fn allowed(cmd: &Command) -> bool {
-  matches!(cmd, Command::AckAlert { .. } | Command::Mute { .. } | Command::Unmute { .. } | Command::ArchiveRun { .. })
+  matches!(
+    cmd,
+    Command::AckAlert { .. } | Command::Mute { .. } | Command::Unmute { .. } | Command::ArchiveRun { .. } | Command::DismissRun { .. }
+  )
 }
 
 /// Options for [`router_with`].

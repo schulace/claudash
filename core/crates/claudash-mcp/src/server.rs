@@ -19,7 +19,7 @@ const INSTRUCTIONS: &str = "claudash is the user's dashboard for coding agents a
 (training runs, builds, benchmarks, Claude Code sessions). Each tool answers one question in one call \
 with a short readable answer and a link. Always pass your current working directory as `cwd` so answers \
 are about this project. Read-only tools: dashboard_url, needs_attention, project_status, progress, \
-run_status, recent_logs, metric_history, locks, alerts. Tools that change state: ack_alert, mute, archive_run.";
+run_status, recent_logs, metric_history, locks, alerts. Tools that change state: ack_alert, mute, archive_run, dismiss_run.";
 
 /// Scope only.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -167,6 +167,24 @@ pub struct ArchiveRunArgs {
   /// true (default) archives; false brings it back.
   #[serde(default)]
   pub archived: Option<bool>,
+  /// Your current working directory (absolute path), to find the run in this project.
+  #[serde(default)]
+  pub cwd: Option<String>,
+  /// Optional: a project id, name or label, instead of `cwd`.
+  #[serde(default)]
+  pub project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct DismissRunArgs {
+  /// The run: an exact `source/run` ref, or words from its title (must match one run unambiguously).
+  pub run: String,
+  /// What you did about it (fixed, re-ran as …, no longer needed), shown on its run page.
+  #[serde(default)]
+  pub note: Option<String>,
+  /// true (default) takes it out of "needs you"; false brings it back.
+  #[serde(default)]
+  pub dismissed: Option<bool>,
   /// Your current working directory (absolute path), to find the run in this project.
   #[serde(default)]
   pub cwd: Option<String>,
@@ -364,6 +382,19 @@ impl ClaudashMcp {
   ) -> Result<CallToolResult, ErrorData> {
     let ctx = self.ctx(&parts);
     Ok(result(answers::archive_run(&ctx, opt(&a.cwd), opt(&a.project), &a.run, a.archived.unwrap_or(true)).await))
+  }
+
+  #[tool(
+    description = "CHANGES STATE: take a job you started out of the user's \"needs you\" once you have dealt with it (fixed it, re-ran it, it is no longer needed, or it turned out fine), with a note saying what you did. It comes back if its status changes. Don't dismiss what the user still has to decide. Pass your current working directory as `cwd` so the run can be found by name.",
+    annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+  )]
+  async fn dismiss_run(
+    &self,
+    Extension(parts): Extension<Parts>,
+    Parameters(a): Parameters<DismissRunArgs>,
+  ) -> Result<CallToolResult, ErrorData> {
+    let ctx = self.ctx(&parts);
+    Ok(result(answers::dismiss_run(&ctx, opt(&a.cwd), opt(&a.project), &a.run, opt(&a.note), a.dismissed.unwrap_or(true)).await))
   }
 }
 

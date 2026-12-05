@@ -951,8 +951,14 @@ async fn a_dismissed_run_stops_needing_you_until_its_status_changes() {
   s.engine.tick().await;
   assert_eq!((open().await, needs().await), (1, 1));
 
+  // A note (an agent saying what it did) is kept as an event.
+  c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": true, "note": "re-ran it as s2"}})).await;
+  let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "text": "re-ran"}})).await else { panic!() };
+  assert_eq!(events.len(), 1);
+  assert_eq!(events[0].event.name.as_deref(), Some("dismissed"));
+  assert_eq!(events[0].event.msg.as_deref(), Some("dismissed from needs you: re-ran it as s2"));
+
   // Undo brings it straight back.
-  c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": true}})).await;
   c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": false}})).await;
   clock.advance(Duration::from_secs(40));
   s.engine.tick().await;
@@ -1886,4 +1892,61 @@ async fn ui_dev_serves_the_dev_server_to_logged_in_browsers_while_it_runs() {
   vite_task.abort();
   let _ = vite_task.await;
   assert!(!page(Some(pair)).await.contains("vite page"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rerun_supersedes_older_attempts_in_trouble() {
+  let dir = tempfile::tempdir().unwrap();
+  let clock = Arc::new(ManualClock::new("2026-12-05T10:00:00Z".parse().unwrap()));
+  let mut cfg = config(dir.path());
+  cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+  let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+  let c = Client::new(&s);
+  let job = |run: &str, owner: &str, title: &str| {
+    line(json!({"kind": "run", "run": run, "owner": owner, "level": "info", "title": title, "attrs": {"project": "p"}}))
+  };
+  let state = |run: &str, st: &str| line(json!({"kind": "state", "run": run, "level": "info", "state": st}));
+  let get = |name: &'static str| {
+    let c = &c;
+    async move { c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == name).unwrap() }
+  };
+  c.ingest(&line(json!({"kind": "run", "run": "claude-code/s", "level": "info", "attrs": {"agent": true, "project": "p"}}))).await;
+
+  // Attempt 1 dies (lost); a failed attempt 0 came before it.
+  c.ingest(&(job("train/a0", "claude-code/s", "Train UNet") + &state("train/a0", "error"))).await;
+  clock.advance(Duration::from_secs(1));
+  c.ingest(&job("train/a1", "claude-code/s", "Train UNet")).await;
+  c.ingest(&line(json!({"kind": "heartbeat", "run": "train/a1", "level": "trace", "expect": "10s", "alive": true}))).await;
+  c.ingest(&state("train/a1", "running")).await;
+  // Not the same job: another title, another owner, another source.
+  c.ingest(&(job("train/other", "claude-code/s", "Eval") + &state("train/other", "error"))).await;
+  c.ingest(&(job("train/elsewhere", "claude-code/t", "Train UNet") + &state("train/elsewhere", "error"))).await;
+  c.ingest(&(job("bench/a", "claude-code/s", "Train UNet") + &state("bench/a", "error"))).await;
+  clock.advance(Duration::from_secs(31));
+  s.engine.tick().await;
+  assert_eq!(get("train/a1").await.status, RunStatus::Lost);
+
+  // A restart that is running clears the lost attempt, not the failed one.
+  clock.advance(Duration::from_secs(1));
+  c.ingest(&(job("train/a2", "claude-code/s", "Train UNet") + &state("train/a2", "running"))).await;
+  assert!(get("train/a1").await.dismissed, "lost, superseded by a running restart");
+  assert!(!get("train/a0").await.dismissed, "a failure waits for a run that succeeds");
+
+  // It succeeds: the failed attempt goes too, with an event saying why.
+  c.ingest(&state("train/a2", "done")).await;
+  assert!(get("train/a0").await.dismissed);
+  for other in ["train/other", "train/elsewhere", "bench/a"] {
+    assert!(!get(other).await.dismissed, "{other} is another job");
+  }
+  let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "text": "superseded"}})).await else { panic!() };
+  let mut msgs: Vec<String> = events.iter().map(|e| format!("{}: {}", e.run, e.event.msg.clone().unwrap_or_default())).collect();
+  msgs.sort();
+  assert_eq!(
+    msgs,
+    [
+      "train/a0: dismissed from needs you: superseded by train/a2, which succeeded",
+      "train/a1: dismissed from needs you: superseded by train/a2, which is running",
+    ]
+  );
+  s.stop().await;
 }

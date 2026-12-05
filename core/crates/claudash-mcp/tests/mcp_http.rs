@@ -70,7 +70,7 @@ async fn initialized(fake: Arc<Fake>) -> Server {
   s
 }
 
-const TOOLS: [&str; 12] = [
+const TOOLS: [&str; 13] = [
   "dashboard_url",
   "needs_attention",
   "project_status",
@@ -83,6 +83,7 @@ const TOOLS: [&str; 12] = [
   "ack_alert",
   "mute",
   "archive_run",
+  "dismiss_run",
 ];
 
 #[tokio::test]
@@ -103,7 +104,7 @@ async fn lists_tools_with_cwd_guidance() {
       assert!(desc.contains("cwd"), "{name}: {desc}");
       assert!(props["cwd"]["description"].as_str().unwrap().contains("working directory"), "{name}");
     }
-    let changes = ["ack_alert", "mute", "archive_run"].contains(&name);
+    let changes = ["ack_alert", "mute", "archive_run", "dismiss_run"].contains(&name);
     assert_eq!(desc.starts_with("CHANGES STATE"), changes, "{name}: {desc}");
     assert_eq!(t["annotations"]["readOnlyHint"], !changes, "{name}");
   }

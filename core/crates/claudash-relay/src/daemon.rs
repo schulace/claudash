@@ -353,6 +353,16 @@ pub async fn daemon(ctx: &Ctx, env: &dyn Env, stop: Option<watch::Receiver<bool>
       }
     }));
   }
+  // Nudges: agents told when their jobs go wrong.
+  if ctx.cfg.nudge_agents != Some(false) {
+    tasks.push(tokio::spawn(crate::nudge::nudge_loop(
+      ctx.client()?,
+      ctx.server.clone(),
+      ctx.state_dir.clone(),
+      pipeline.clone(),
+      stop_rx.clone(),
+    )));
+  }
   // Spools left behind.
   tasks.push(tokio::spawn(adopt_loop(ctx.server.clone(), ctx.token.clone(), ctx.spools_dir(), ctx.spool_max(), stop_rx.clone())));
   // Own stats and error reports.

@@ -85,6 +85,32 @@ Its open runs move under this session, and jobs it starts later do too.
 The old session's id is in its `claudash relay describe` output
 (`described claude-code/<id>`) or on its jobs' dashboard rows (`owner …`).
 
+## Jobs that went wrong
+
+A job of yours that goes silent, lost or fails sits in the user's "needs
+you" list on the dashboard. If the relay daemon runs on this machine, it
+also sends you a message about it ("[claudash] Automated notice …").
+Look into it: read its log, and fix or restart it if that's yours to do.
+If it needs the user's decision, tell them.
+
+Once you've dealt with it (fixed it, re-ran it, it's no longer needed, or
+it turned out fine), clear it so it stops taking the user's attention,
+and say what you did:
+
+```bash
+claudash relay dismiss <source/run> --note "wrong data path; fixed and re-ran as train/x-1205-1410"
+claudash relay dismiss --note "superseded by the new sweep"     # all of this session's jobs in trouble
+claudash relay dismiss <source/run> --archive --note "abandoned approach"  # hide it entirely
+```
+
+A dismissed job comes back if its status changes again. Don't dismiss
+what the user still has to decide.
+
+Re-running a job with the same `--title` clears its older attempts by
+itself: a restart that runs clears lost or stuck ones, and one that
+succeeds clears failed ones too. So keep the title when you re-run, and
+dismiss by hand only what isn't re-run.
+
 ## Asking the dashboard
 
 If the `claudash` MCP server is connected, it answers "what needs me",

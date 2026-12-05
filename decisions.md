@@ -315,3 +315,21 @@ After the first build (2026-11-23):
     launches, app titles, `describe`). The CLI names (`relay hook`,
     `install-hooks`) stayed, since they're written into settings.json on
     every machine. Guide: `adapters/README.md`.
+- **2026-12-05: Nudges go through the relay daemon into the agent's own
+  inbox.** The daemon on each machine polls the server for a session's
+  jobs gone silent, lost or failed, and the adapter delivers one message
+  into the session (Claude Code: its cross-session messaging pipe). It
+  reaches idle agents and busy ones (between tool calls). Rejected: an
+  `asyncRewake` Stop hook (no daemon, but only reaches idle agents, needs
+  a long-lived hook per turn, and timeout limits aren't documented); hooks
+  injecting context (only at checkpoints, can't wake an idle agent); the
+  server pushing to the relay over a WebSocket (more moving parts; polling
+  every 20 s is enough). Nudges need the daemon running in the user's
+  logon session.
+- **2026-12-05: Agents clear their own jobs from "needs you", and re-runs
+  supersede.** An agent dismisses a job it dealt with (`relay dismiss`,
+  `dismiss_run`), with a note kept as an event; this reuses the UI's
+  dismiss (back on the next status change), so nothing is hidden for
+  good. A newer attempt (same owner, source and title) dismisses older
+  ones in trouble by itself: lost or silent ones once it runs, failed ones
+  only once it succeeds. Archive stays the stronger, explicit option.

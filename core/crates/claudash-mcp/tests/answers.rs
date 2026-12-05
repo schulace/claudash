@@ -203,12 +203,17 @@ async fn actions_send_the_right_commands() {
   answers::mute(&ctx(&f), None, None, "agent needs me", None, Some("30m"), false).await.unwrap();
   answers::mute(&ctx(&f), None, None, "train-seg", None, None, false).await.unwrap();
   answers::mute(&ctx(&f), Some(WIN_CWD), None, "run:8c1e", None, None, true).await.unwrap();
+  answers::dismiss_run(&ctx(&f), Some(WIN_CWD), None, "segmenter", Some("re-ran as seg-24"), true).await.unwrap();
   let cmds = f.commands();
   assert_eq!(cmds[0], Command::AckAlert { alert: 42 });
   assert_eq!(cmds[1], Command::ArchiveRun { run: "train-seg/seg-23a".parse().unwrap(), archived: true });
   assert_eq!(cmds[2], Command::Mute { target: MuteTarget::Rule { rule: "agent needs me".into() }, for_: "30m".parse().unwrap() });
   assert_eq!(cmds[3], Command::Mute { target: MuteTarget::Source { source: "train-seg".parse().unwrap() }, for_: "1h".parse().unwrap() });
   assert_eq!(cmds[4], Command::Unmute { target: MuteTarget::Run { run: "claude-code/8c1e".parse().unwrap() } });
+  assert_eq!(
+    cmds[5],
+    Command::DismissRun { run: "train-seg/seg-23a".parse().unwrap(), dismissed: true, note: Some("re-ran as seg-24".into()) }
+  );
   assert!(cmds.iter().all(claudash_mcp::allowed));
 }
 

@@ -101,6 +101,10 @@ pub struct RelayConfig {
   pub poll_interval: Option<String>,
   #[serde(default)]
   pub watch: Vec<WatchConfig>,
+  /// The daemon tells agent sessions on this machine when one of their
+  /// jobs goes silent, lost or fails (`nudge` module). Default: on.
+  #[serde(default)]
+  pub nudge_agents: Option<bool>,
 }
 
 impl RelayConfig {

@@ -1641,6 +1641,33 @@ pub async fn mute(
 }
 
 /// `archive_run`: hide a run from the overview (data kept), or bring it back.
+pub async fn dismiss_run(
+  ctx: &Ctx<'_>,
+  cwd: Option<&str>,
+  project: Option<&str>,
+  run: &str,
+  note: Option<&str>,
+  dismissed: bool,
+) -> Result<Answer, Fail> {
+  let projects = ctx.projects().await?;
+  let scope = match resolve_scope(ctx, &projects, cwd, project) {
+    Ok(s) => s,
+    Err(a) => return Ok(a),
+  };
+  let detail = match find_run(ctx, &scope, run, true).await? {
+    Found::Run { detail, .. } => detail,
+    Found::Stop(a) => return Ok(a),
+  };
+  let r = &detail.summary;
+  ctx.command(Command::DismissRun { run: r.run.clone(), dismissed, note: note.map(str::to_owned) }).await?;
+  let text = if dismissed {
+    format!("Dismissed {} from “needs you” until its status changes. Undo with dismiss_run dismissed=false.", run_label(r))
+  } else {
+    format!("{} is back in “needs you” if its status wants you. {}", run_label(r), ctx.links.run(&r.run.to_string()))
+  };
+  Ok(Answer { text, data: json!({ "run": r.run.to_string(), "dismissed": dismissed, "ok": true }) })
+}
+
 pub async fn archive_run(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&str>, run: &str, archived: bool) -> Result<Answer, Fail> {
   let projects = ctx.projects().await?;
   let scope = match resolve_scope(ctx, &projects, cwd, project) {

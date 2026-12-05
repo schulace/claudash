@@ -795,6 +795,20 @@ hidden project, and either in a state that wants a person (`needs_input`;
 open, unacknowledged alert. So the two counts can't disagree. The Alerts page
 lists the alerts themselves.
 
+**Leaving "needs you" without the user.** A dismissed run is out of it
+until its status changes (and its alerts resolve). Besides the user's own
+dismiss in the UI:
+
+- **The agent that ran the job** dismisses it once dealt with, with a
+  note (`claudash relay dismiss`, the `dismiss_run` MCP tool; ingest tokens
+  may dismiss runs in their scope).
+- **A re-run supersedes older attempts** (`settle_superseded`): siblings
+  with the same owner, source and title, the overview's repeats. A newer
+  attempt that ended `done` dismisses older `error`, `lost` and `silent`
+  ones; one that is `running` only `lost` and `silent` ones (a restart; a
+  failure waits for a success). Each gets a `dismissed` event naming the
+  newer run.
+
 Channels: `ntfy` (title, priority, tags, a click URL to the run page),
 `webhook` (templates: json, slack, discord, or custom), `browser`
 (WebSocket plus the browser Notification API while a tab is open). Three
@@ -927,6 +941,36 @@ same queries as HTTP. Works on a phone.
 - **Compare**, **Resources**, **Alerts**, **Settings** (tokens, rules,
   channels with a test send, relay stats, attr indexes).
 
+**Nudges (the first dashboard → agent channel).** The relay daemon tells
+an agent session when one of its jobs goes `silent`, `lost` or `error`
+(`claudash-relay/src/nudge.rs`):
+
+- **Inbox registry, per machine.** An adapter's hooks register the
+  session's inbox in `<state>/inbox/<session>.json`: `{run, adapter,
+  address, since}`, the address being the adapter's own (Claude Code:
+  `$CLAUDE_CODE_MESSAGING_SOCKET` and its token). SessionEnd removes it;
+  three failed deliveries in a row drop it too. Addresses and tokens stay
+  on the machine.
+- **Pull, not push.** Every 20 s the daemon asks the server for
+  `Runs { descendants_of: <session>, status: [silent, lost, error] }` with
+  its ingest token (allowed for a run in the token's scope; the reply is
+  cut to that scope; no watch). No new server state and no server →
+  relay connection.
+- **Which jobs** (`nudge::pick`): trouble since the inbox was registered
+  and at most 3 h old, not dismissed, not archived, not agents, not inside
+  another job in trouble, and not a failed background task (`wakes_agent`
+  attr: the agent's own runtime wakes it on exit). Told once per
+  `(run, status, status_since)`, remembered a day in `<state>/nudges.json`.
+- **Delivery** is the adapter's (`Adapter::deliver`), one message per
+  session per pass, and each told job gets a `nudged_agent` event.
+- **Claude Code**: JSON lines on the session's pipe/socket, an `auth` line
+  then a `user` message. It lands between tool calls or starts a turn when
+  idle; the agent sees it as a message from another session. The daemon
+  must run in the user's logon session (the pipes are session-local).
+
+Other vendors' push channels (Codex app-server `turn/start`, Kimi's KAP,
+pi extensions) would be further `deliver` implementations.
+
 **Control later:** the relay daemon keeps a WebSocket to the server (also
 usable for streaming ingest) and receives commands for runs it sends for
 (`origin.relay`). New `Command` variants; no v1 changes needed.
@@ -948,7 +992,7 @@ structured content, not raw data.
   `ApiHandle` trait), so there is no second data path.
 - **Auth:** a new **agent token** (generated into `tokens.toml` as
   `[[agent]]`). It allows every `Query`, plus the commands `AckAlert`,
-  `Mute`, `Unmute` and `ArchiveRun`. Nothing else: no deletes, locks,
+  `Mute`, `Unmute`, `ArchiveRun` and `DismissRun`. Nothing else: no deletes, locks,
   priorities, rules or ingest.
 - **"This project":** tools take the agent's `cwd`. The server matches it
   against the checkout roots it has seen (`ProjectInfo.roots`, longest
@@ -973,7 +1017,7 @@ structured content, not raw data.
 | `metric_history {run, names, window?}` | first/last/min/max/trend, optionally ≤ 50 downsampled points |
 | `locks {}` | resources, holders, queues |
 | `alerts {open_only?}` | firing and pending alerts |
-| `ack_alert {alert}`, `mute {target, for}`, `archive_run {run, archived}` | the safe actions |
+| `ack_alert {alert}`, `mute {target, for}`, `archive_run {run, archived}`, `dismiss_run {run, note?, dismissed?}` | the safe actions (dismiss: an agent clears a job it dealt with from "needs you") |
 
 ---
 
