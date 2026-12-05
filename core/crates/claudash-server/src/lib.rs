@@ -154,6 +154,14 @@ fn primary_ip(v6: bool) -> Option<std::net::IpAddr> {
 
 /// This machine's host name, from the environment or `/etc/hostname`.
 pub fn hostname() -> Option<String> {
+  // The name the relays show for runs on this machine (`$CLAUDASH_HOST`,
+  // else Tailscale's), so a browser here recognises its own runs.
+  if let Some(h) = std::env::var("CLAUDASH_HOST").ok().filter(|h| !h.trim().is_empty()) {
+    return Some(h.trim().to_owned());
+  }
+  if let Some(h) = claudash_proto::tailnet::name(None) {
+    return Some(h);
+  }
   ["HOSTNAME", "COMPUTERNAME"]
     .iter()
     .find_map(|k| std::env::var(k).ok())

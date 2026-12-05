@@ -9,6 +9,7 @@
 //!   (client-side, retroactive display rules), both edited on the dashboard.
 //! - [`names`], [`time`]: validated identifiers and unambiguous time types.
 //! - [`project`]: project ids (normalized git remote, else root path).
+//! - [`tailnet`]: the machine's Tailscale name, the host name shown for runs.
 //!
 //! Encoding is JSON. On the ingest path a timestamp is always an RFC 3339
 //! string with an offset and a duration is always a string with units. Bulk
@@ -19,6 +20,7 @@ pub mod ingest;
 pub mod names;
 pub mod project;
 pub mod rules;
+pub mod tailnet;
 pub mod time;
 pub mod ws;
 

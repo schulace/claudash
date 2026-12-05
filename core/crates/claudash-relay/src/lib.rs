@@ -435,7 +435,7 @@ fn holder_from(flag: Option<&str>, env: &dyn Env) -> anyhow::Result<RunRef> {
 fn holder_meta(holder: RunRef, owner: Option<RunRef>, cwd: &Path) -> claudash_proto::ingest::Message {
   let mut attrs = Attrs::new();
   attrs.insert(claudash_proto::api::attrs::CWD.into(), cwd.display().to_string().into());
-  attrs.insert("host".into(), ident::host().into());
+  attrs.insert("host".into(), ident::display_host().into());
   if let Some(p) = project::detect(cwd) {
     attrs.extend(p.attrs());
   }

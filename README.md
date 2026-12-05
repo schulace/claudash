@@ -270,6 +270,13 @@ token  = "claudash_in_..."      # the [[ingest]] token
   `http://127.0.0.1:7700`. `CLAUDASH_TOKEN` overrides `token`.
 - `--config <file>` (or `CLAUDASH_RELAY_CONFIG`) reads a different
   `relay.toml`.
+- **The machine name shown on runs** is the machine's Tailscale name while
+  Tailscale runs there (`enclave` for `enclave.mahi-morpho.ts.net`), else
+  its OS host name. `CLAUDASH_HOST` overrides it; the server uses the same
+  rule for its own name, so a browser on the server machine recognises its
+  runs. The Tailscale name is looked up with `tailscale status` at most once
+  an hour and cached. Project ids and the relay's own run keep the OS host
+  name, so starting or stopping Tailscale doesn't split them.
 
 Check it:
 

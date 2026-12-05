@@ -218,7 +218,7 @@ pub fn link_update(p: &Value, st: &mut SessionState, link: &LinkEnv, env_owner: 
   want.insert(keys::SESSION_URL.into(), url.map_or(Value::Null, Value::from));
   want.insert(keys::APP_URL.into(), link.app_url().map_or(Value::Null, Value::from));
   // Which machine the session is on: the app link only opens there.
-  want.insert("host".into(), ident::host().into());
+  want.insert("host".into(), ident::display_host().into());
   if let Some(sfc) = link.surface() {
     want.insert(keys::SURFACE.into(), sfc.into());
   }
@@ -308,7 +308,7 @@ mod tests {
     assert_eq!(a.len(), 3, "only the resume command, the host and the hint: {a:?}");
     assert_eq!(a[keys::LINK_HINT], LINK_HINT, "no link: how to get one");
     assert_eq!(a[keys::RESUME], "claude --resume c");
-    assert_eq!(a["host"], ident::host(), "the app link only opens on this machine");
+    assert_eq!(a["host"], ident::display_host(), "the app link only opens on this machine");
     // a malformed id never makes a URL
     assert_eq!(link_env(&[("CLAUDE_CODE_BRIDGE_SESSION_ID", "x/../evil")]).url(), None);
   }

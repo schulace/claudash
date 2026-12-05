@@ -15,6 +15,21 @@ pub fn host() -> String {
   if h.trim().is_empty() { "localhost".into() } else { h.trim().to_owned() }
 }
 
+/// The machine's name as shown on the dashboard: `$CLAUDASH_HOST` if set,
+/// else its Tailscale name while Tailscale runs ([`claudash_proto::tailnet`]), else
+/// [`host`]. Only for showing: ids made from the host (project locations,
+/// the relay's run, watch templates) keep [`host`], so they don't change
+/// when Tailscale starts or stops.
+pub fn display_host() -> String {
+  if let Ok(h) = std::env::var("CLAUDASH_HOST")
+    && !h.trim().is_empty()
+  {
+    return h.trim().to_owned();
+  }
+  let cache = dirs::cache_dir().map(|d| d.join("claudash").join("tailscale-name.json"));
+  claudash_proto::tailnet::name(cache.as_deref()).unwrap_or_else(host)
+}
+
 /// Random lowercase hex.
 pub fn random_hex(n: usize) -> String {
   (0..n).map(|_| char::from_digit(fastrand::u32(0..16), 16).unwrap_or('0')).collect()
@@ -36,7 +51,7 @@ pub fn relay_id(state_dir: &Path) -> anyhow::Result<String> {
 }
 
 pub fn origin(relay: &str) -> Origin {
-  Origin { relay: relay.to_owned(), host: host(), pid: Some(std::process::id()), version: Some(VERSION.to_owned()) }
+  Origin { relay: relay.to_owned(), host: display_host(), pid: Some(std::process::id()), version: Some(VERSION.to_owned()) }
 }
 
 /// The relay's own run: `claudash-relay/<host>`.

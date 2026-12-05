@@ -135,7 +135,7 @@ pub async fn announce(session: &Session, cmd: &[String], title: Option<&str>, ex
   if let Some(p) = crate::project::detect(&cwd) {
     attrs.extend(p.attrs());
   }
-  attrs.insert("host".into(), crate::ident::host().into());
+  attrs.insert("host".into(), crate::ident::display_host().into());
   if let Some(c) = git_commit(&cwd).await {
     attrs.insert("git_commit".into(), c.into());
   }

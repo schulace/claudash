@@ -295,7 +295,12 @@ pub async fn daemon(ctx: &Ctx, env: &dyn Env, stop: Option<watch::Receiver<bool>
     me.clone(),
     None,
     Level::Info,
-    Body::Run(RunMeta { title: Some(format!("claudash relay on {}", ident::host())), attrs, expect: Some(expect), silent_after: None }),
+    Body::Run(RunMeta {
+      title: Some(format!("claudash relay on {}", ident::display_host())),
+      attrs,
+      expect: Some(expect),
+      silent_after: None,
+    }),
   ));
   pipeline.push(ident::message(me.clone(), None, Level::Info, Body::State(StateChange { state: ReportedState::Running, reason: None })));
 
