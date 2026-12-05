@@ -5,7 +5,7 @@ import type { ProjectPriority } from "../gen/ProjectPriority";
 import type { RunFilter } from "../gen/RunFilter";
 import type { RunSummary } from "../gen/RunSummary";
 import type { RunRef } from "../gen/RunRef";
-import { wantsYou } from "./status";
+import { isFinal, wantsYou } from "./status";
 import { parseTs } from "./time";
 import { DEFAULT_PREFS, type OverviewPrefs } from "./viewprefs";
 
@@ -87,16 +87,23 @@ export function overviewPrefs(s: OverviewState): OverviewPrefs {
 }
 
 /**
- * Projects with nothing going on: no active run (all done or failed) and
- * nothing in "needs you". Runs without a project never count as inactive.
+ * Projects in `runs` with nothing going on, as the run list shows them: no
+ * run that isn't over (a group header's "0 active") and none of their runs
+ * in "needs you" (`needs`: the strip's runs, so its age limit and
+ * dismissals apply; the server's per-project count has neither). Runs
+ * without a project never count as inactive.
  */
 export function inactiveProjects(
-  projects: readonly ProjectInfo[],
+  runs: readonly RunSummary[],
+  needs: readonly RunSummary[],
 ): Set<string> {
+  const busy = new Set(
+    [...runs.filter((r) => !isFinal(r.status)), ...needs].map((r) => r.project),
+  );
   return new Set(
-    projects
-      .filter((p) => p.active === 0 && p.needs_you === 0)
-      .map((p) => p.id),
+    runs
+      .map((r) => r.project)
+      .filter((p): p is string => p !== null && !busy.has(p)),
   );
 }
 

@@ -210,13 +210,18 @@ describe("URL state", () => {
 });
 
 describe("inactive projects", () => {
-  test("no active runs and nothing that needs you", () => {
-    const ids = inactiveProjects([
-      proj("idle", { active: 0, needs_you: 0 }),
-      proj("busy", { active: 2, needs_you: 0 }),
-      proj("failed", { active: 0, needs_you: 1 }),
-    ]);
-    expect([...ids]).toEqual(["idle"]);
+  test("no run that isn't over and nothing in needs you", () => {
+    const runs = [
+      run(1, "t/done", { project: "quiet", status: "done" }),
+      run(2, "t/old-fail", { project: "quiet", status: "error" }), // aged out of needs you
+      run(3, "t/a", { project: "busy", status: "done" }),
+      run(4, "t/b", { project: "busy", status: "running" }),
+      run(5, "t/new-fail", { project: "failed", status: "error" }),
+      run(6, "t/lost", { project: "lost", status: "lost" }),
+      run(7, "t/np", { status: "done" }),
+    ];
+    const needs = [runs[4]!];
+    expect([...inactiveProjects(runs, needs)]).toEqual(["quiet"]);
   });
 });
 

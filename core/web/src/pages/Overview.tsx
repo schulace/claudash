@@ -769,7 +769,10 @@ export function Overview() {
   );
   // All projects: those with nothing going on can be left out of the list
   // (not of "needs you": an inactive project has nothing there).
-  const inactive = useMemo(() => inactiveProjects(projects), [projects]);
+  const inactive = useMemo(
+    () => inactiveProjects(runs, allNeedsYou.runs),
+    [runs, allNeedsYou.runs],
+  );
   const hidingInactive =
     state.hideInactive && state.project === null && state.under === null;
   const listed = hidingInactive
