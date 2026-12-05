@@ -16,6 +16,8 @@ export interface OverviewPrefs {
   group: boolean;
   /** Also show archived runs and projects. */
   archived: boolean;
+  /** Leave projects with nothing going on out of the run list. */
+  hideInactive: boolean;
 }
 
 export interface LogsPrefs {
@@ -34,7 +36,7 @@ export interface ViewPrefs {
 }
 
 export const DEFAULT_PREFS: ViewPrefs = {
-  overview: { group: true, archived: false },
+  overview: { group: true, archived: false, hideInactive: true },
   logs: { level: null, source: null, children: false, name: null, text: null },
 };
 

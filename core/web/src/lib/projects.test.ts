@@ -14,6 +14,7 @@ import {
   parseOverviewState,
   priorityLookup,
   sortProjects,
+  inactiveProjects,
   type OverviewState,
 } from "./projects";
 
@@ -146,26 +147,40 @@ describe("needs-you order", () => {
 describe("URL state", () => {
   test("round trip, keeping unrelated params", () => {
     const states: OverviewState[] = [
-      { project: null, under: null, group: false, archived: false },
-      { project: A, under: null, group: false, archived: false },
+      {
+        project: null,
+        under: null,
+        group: false,
+        archived: false,
+        hideInactive: true,
+      },
+      {
+        project: A,
+        under: null,
+        group: false,
+        archived: false,
+        hideInactive: false,
+      },
       {
         project: NO_PROJECT,
         under: "claude-code/8c1e",
         group: true,
         archived: true,
+        hideInactive: true,
       },
       {
         project: "c:/users/me/x y",
         under: "train/a/b?c",
         group: false,
         archived: false,
+        hideInactive: false,
       },
     ];
     states.forEach((s) => {
       const q = overviewSearch(s, new URLSearchParams("other=1"));
       const back = parseOverviewState(new URLSearchParams(q), overviewPrefs(s));
       expect(back).toEqual(s);
-      expect(q).not.toMatch(/group|archived/);
+      expect(q).not.toMatch(/group|archived|hide/);
       expect(new URLSearchParams(q).get("other")).toBe("1");
     });
   });
@@ -176,11 +191,12 @@ describe("URL state", () => {
       under: null,
       group: true,
       archived: true,
+      hideInactive: true,
     };
     expect(overviewSearch(options)).toBe("");
     expect(
       parseOverviewState(new URLSearchParams("group=project&archived=1")),
-    ).toMatchObject({ group: true, archived: false });
+    ).toMatchObject({ group: true, archived: false, hideInactive: true });
     expect(overviewHref({})).toBe("/");
     expect(overviewHref({ project: A })).toBe("/?project=github.com%2Fyou%2Fa");
     expect(parseOverviewState(new URLSearchParams("project=&under="))).toEqual({
@@ -188,7 +204,19 @@ describe("URL state", () => {
       under: null,
       group: true,
       archived: false,
+      hideInactive: true,
     });
+  });
+});
+
+describe("inactive projects", () => {
+  test("no active runs and nothing that needs you", () => {
+    const ids = inactiveProjects([
+      proj("idle", { active: 0, needs_you: 0 }),
+      proj("busy", { active: 2, needs_you: 0 }),
+      proj("failed", { active: 0, needs_you: 1 }),
+    ]);
+    expect([...ids]).toEqual(["idle"]);
   });
 });
 
@@ -196,19 +224,37 @@ describe("filter composition", () => {
   test("project + under go to the server; no-project stays client-side", () => {
     expect(
       composeFilter(
-        { project: A, under: "cc/x", group: false, archived: false },
+        {
+          project: A,
+          under: "cc/x",
+          group: false,
+          archived: false,
+          hideInactive: false,
+        },
         { active: true },
       ),
     ).toEqual({ active: true, project: A, descendants_of: "cc/x" });
     expect(
       composeFilter(
-        { project: NO_PROJECT, under: null, group: true, archived: false },
+        {
+          project: NO_PROJECT,
+          under: null,
+          group: true,
+          archived: false,
+          hideInactive: true,
+        },
         { active: true },
       ),
     ).toEqual({ active: true });
     expect(
       composeFilter(
-        { project: null, under: null, group: false, archived: false },
+        {
+          project: null,
+          under: null,
+          group: false,
+          archived: false,
+          hideInactive: false,
+        },
         { status: ["done"] },
       ),
     ).toEqual({ status: ["done"] });
@@ -228,6 +274,7 @@ describe("filter composition", () => {
       under: "cc/root",
       group: false,
       archived: false,
+      hideInactive: true,
     };
     expect(
       [root, child, grand, other, noProj]
@@ -239,6 +286,7 @@ describe("filter composition", () => {
       under: "cc/root",
       group: false,
       archived: false,
+      hideInactive: false,
     };
     expect(
       [root, child, grand, other, noProj]
@@ -248,7 +296,13 @@ describe("filter composition", () => {
     expect(
       [root, other].filter((r) =>
         matchesState(
-          { project: null, under: null, group: false, archived: false },
+          {
+            project: null,
+            under: null,
+            group: false,
+            archived: false,
+            hideInactive: true,
+          },
           r,
         ),
       ).length,
@@ -269,7 +323,10 @@ test("needs you: an open alert counts, archived never does", () => {
   const runs = [
     run(1, "train/nan"),
     run(2, "claude-code/s", { status: "needs_input" }),
-    run(3, "claude-code/old", { status: "needs_input", archived: true }),
+    run(3, "claude-code/old", {
+      status: "needs_input",
+      archived: true,
+    }),
     run(4, "train/quiet-archived", { archived: true }),
   ];
   const alerted = new Set(["train/nan", "train/quiet-archived"]);

@@ -36,6 +36,7 @@ import {
   PRIORITY_MARK,
   composeFilter,
   groupByProject,
+  inactiveProjects,
   isDescendant,
   matchesState,
   needsYouSorted,
@@ -766,13 +767,26 @@ export function Overview() {
     () => countByProject(allNeedsYou.runs),
     [allNeedsYou.runs],
   );
+  // All projects: those with nothing going on can be left out of the list
+  // (not of "needs you": an inactive project has nothing there).
+  const inactive = useMemo(() => inactiveProjects(projects), [projects]);
+  const hidingInactive =
+    state.hideInactive && state.project === null && state.under === null;
+  const listed = hidingInactive
+    ? runs.filter((r) => r.project === null || !inactive.has(r.project))
+    : runs;
+  const inactiveShown = new Set(
+    runs
+      .map((r) => r.project)
+      .filter((p): p is string => p !== null && inactive.has(p)),
+  ).size;
   // Outside a hidden project's own view, its runs are folded at the bottom.
   const foldHidden = !showHidden && state.under === null;
   const visibleRuns = foldHidden
-    ? runs.filter((r) => prio(r.project) !== "hidden")
-    : runs;
+    ? listed.filter((r) => prio(r.project) !== "hidden")
+    : listed;
   const hiddenRuns = foldHidden
-    ? runs.filter((r) => prio(r.project) === "hidden")
+    ? listed.filter((r) => prio(r.project) === "hidden")
     : [];
 
   if (active.loading && !active.data) return <Loading />;
@@ -832,6 +846,22 @@ export function Overview() {
         }
         right={
           <span className="flex flex-wrap items-center gap-3 text-sm">
+            {!state.project && !state.under && (
+              <label
+                className="flex items-center gap-1"
+                data-tip="leave out projects with no active runs and nothing that needs you"
+              >
+                <input
+                  type="checkbox"
+                  checked={state.hideInactive}
+                  onChange={(e) => set({ hideInactive: e.target.checked })}
+                />{" "}
+                hide inactive projects
+                {state.hideInactive && inactiveShown > 0 && (
+                  <span className="text-muted">({inactiveShown})</span>
+                )}
+              </label>
+            )}
             {!state.project && (
               <label className="flex items-center gap-1">
                 <input
@@ -865,7 +895,7 @@ export function Overview() {
       >
         {state.group && !state.project ? (
           <Grouped
-            runs={runs}
+            runs={listed}
             projects={projects}
             prio={prio}
             onSelect={(project) => set({ project, under: null })}

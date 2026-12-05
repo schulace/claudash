@@ -43,6 +43,8 @@ export interface OverviewState {
   group: boolean;
   /** Also show archived runs and projects. */
   archived: boolean;
+  /** Leave inactive projects ([`inactiveProjects`]) out of the run list. */
+  hideInactive: boolean;
 }
 
 export const DEFAULT_STATE: OverviewState = {
@@ -50,10 +52,15 @@ export const DEFAULT_STATE: OverviewState = {
   under: null,
   group: true,
   archived: false,
+  hideInactive: true,
 };
 
 /** The overview's view options (kept in React state, not the URL). */
-export const OVERVIEW_PREF_KEYS = ["group", "archived"] as const;
+export const OVERVIEW_PREF_KEYS = [
+  "group",
+  "archived",
+  "hideInactive",
+] as const;
 
 /**
  * The overview's state: what you're looking at from the URL (`project`,
@@ -70,12 +77,27 @@ export function parseOverviewState(
     under: under ? under : null,
     group: prefs.group,
     archived: prefs.archived,
+    hideInactive: prefs.hideInactive,
   };
 }
 
 /** The view options part of a state. */
 export function overviewPrefs(s: OverviewState): OverviewPrefs {
-  return { group: s.group, archived: s.archived };
+  return { group: s.group, archived: s.archived, hideInactive: s.hideInactive };
+}
+
+/**
+ * Projects with nothing going on: no active run (all done or failed) and
+ * nothing in "needs you". Runs without a project never count as inactive.
+ */
+export function inactiveProjects(
+  projects: readonly ProjectInfo[],
+): Set<string> {
+  return new Set(
+    projects
+      .filter((p) => p.active === 0 && p.needs_you === 0)
+      .map((p) => p.id),
+  );
 }
 
 /**
