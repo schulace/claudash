@@ -157,7 +157,7 @@ daemon_register() {
 \$p = New-ScheduledTaskPrincipal -UserId \$u -LogonType Interactive -RunLevel Limited
 Register-ScheduledTask -TaskName '$DAEMON_TASK' -Action \$a -Trigger \$t -Settings \$s -Principal \$p -Description 'claudash relay daemon (logon)' -Force | Out-Null
 EOF
-    ps "& '$(win "$script")'"
+    powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$(win "$script")" | tr -d '\r'
     rm -f "$script"
     say "task '$DAEMON_TASK' registered: starts at logon (log: $W_DAEMON_LOG)"
 }
