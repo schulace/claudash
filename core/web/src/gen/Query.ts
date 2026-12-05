@@ -13,4 +13,4 @@ export type Query = { "q": "runs" } & RunFilter | { "q": "run", run: RunRef, } |
 /**
  * Also list archived projects.
  */
-include_archived?: boolean, } | { "q": "link_hosts" };
+include_archived?: boolean, } | { "q": "link_hosts" } | { "q": "settings" };

@@ -183,10 +183,12 @@ enum Request { Query(Query), Command(Command) }
 ```
 
 - **`Query`** (read): `runs`, `run`, `series`, `events`, `alerts`,
-  `resources`, `lease`, `fields`, `ingest_rules`, `views`, `server`.
+  `resources`, `lease`, `fields`, `ingest_rules`, `views`, `server`,
+  `settings`, and more (see `api.rs`).
 - **`Command`** (write): `ingest`, `ack_alert`, `mute`, `acquire`, `renew`,
   `release`, `put_ingest_rules`, `put_view`, `delete_view`,
-  `create_attr_index`, `drop_attr_index`, `delete_run`.
+  `create_attr_index`, `drop_attr_index`, `delete_run`, `put_settings`, and
+  more (see `api.rs`).
 - Answers are a `Response`: `{"ok": Reply}` or `{"error": {code, message}}`.
 
 **Each query is implemented exactly once** on the server, as two functions:
@@ -540,7 +542,10 @@ shares the Windows host name). Display name = the repo or folder name.
 - **Settings** (`Command::PutProject`: priority `pinned | high | normal |
   low | hidden`, optional label) are stored on the server, so every device
   sees the same order. `Query::Projects` lists projects with `runs`,
-  `active` and `needs_you` counts, in display order, and is watched live.
+  `active` (not archived, not final) and `needs_you` (runs with the
+  `needs_you` flag, §10) counts, in display order, and is watched live.
+  These counts are the only ones: the chips, the group headers, the
+  project header, "hide inactive projects" and MCP all show them.
 
 **Drill-down** in the UI, all reflected in the URL so views can be
 bookmarked (`/?project=github.com/you/claudash&under=claude-code/8c1e…`):
@@ -788,12 +793,31 @@ resolves its alerts, and no rule matches it while it stays archived;
 unarchiving re-checks the rules. A hidden project's alerts are still
 recorded but send nothing.
 
-**"Needs you" is one list.** The UI's nav badge and the overview's
-"Needs you" header both count the same runs: not archived, not in a
-hidden project, and either in a state that wants a person (`needs_input`;
-`idle` for agents; `silent`; `error` or `lost` from the last 24 h) or with an
-open, unacknowledged alert. So the two counts can't disagree. The Alerts page
-lists the alerts themselves.
+**"Needs you" is one flag, worked out once on the server.** The engine
+decides it for every run ([`needs.rs`](../core/crates/claudash-server/src/needs.rs))
+and keeps it on the run (`RunSummary.needs_you`, a `runs` column). A run
+needs you when it isn't archived, dismissed or implicit, and either its
+status wants a person (`needs_input`; `idle` for an agent whose turn ended;
+`silent`; `error` or `lost` for `needs_you_for`, default 3 h) or it has an
+open, unacknowledged alert. The engine re-decides it for the runs each
+commit touches (status, archive, dismiss, alerts, acks) and for every run
+on the timer and when the setting changes, so a failure ages out on its own.
+
+Everything else counts that flag and nothing else: `ProjectInfo.needs_you`
+(the chips, group and project headers, project order), `RunFilter.needs_you`
+(the UI's app-wide list behind the nav badge, the "All" and "No project"
+chips and the strip; MCP's `needs_attention`). Only the app-wide list leaves
+hidden projects out; a project's own count includes them. So no two places
+can disagree. The Alerts page lists the alerts themselves.
+
+`needs_you_for` is a server setting (`ServerSettings`, `Query::Settings`,
+`Command::PutSettings`, stored as `meta.settings`, edited on the Settings
+page; 1 min to 48 h, the overview's window of finished runs), so every
+device and agent uses the same one. The web mock has a copy of the rule for
+UI development; it and the server are checked against the same cases
+(`core/crates/claudash-server/tests/needs_cases.json`). The web's table of
+final statuses is checked against `core/web/src/gen/status_facts.json`,
+which the proto crate writes from `RunStatus::is_final`.
 
 **Leaving "needs you" without the user.** A dismissed run is out of it
 until its status changes (and its alerts resolve). Besides the user's own
@@ -850,7 +874,7 @@ and indexes.
 | Table | Key / columns | Notes |
 |---|---|---|
 | `meta` | `key` → `doc` | schema version, instance_id, created attr indexes |
-| `runs` | `id`, `source`, `name`, `owner_id`, `status`, `first_seen_us`, `last_seen_us`, `doc` | unique `(source, name)`; indexes on `owner_id`, `(source, first_seen_us)`, `status`; **attr indexes added on request** (`Command::CreateAttrIndex` → an expression index on `doc -> 'attrs' ->> …`) |
+| `runs` | `id`, `source`, `name`, `owner_id`, `status`, `first_seen_us`, `last_seen_us`, `project`, `archived`, `needs_you`, `doc` | unique `(source, name)`; indexes on `owner_id`, `(source, first_seen_us)`, `status`, `project`, `archived`, `needs_you`; **attr indexes added on request** (`Command::CreateAttrIndex` → an expression index on `doc -> 'attrs' ->> …`) |
 | `series` | `id`, `run_id`, `name`, `doc` | unique `(run_id, name)` |
 | `points` | PK `(series_id, ts_us, n)`, `step`, `value`, `kind` | `WITHOUT ROWID` on SQLite (DDL only) |
 | `buckets` | PK `(series_id, width_s, start_us)`, `count`, `sum`, `min`, `max`, `last`, `last_n`, `nonfinite` | pre-computed 10 s, 1 min and 1 h buckets |
@@ -929,8 +953,8 @@ React + Vite + TypeScript, TanStack Query, uPlot, Tailwind, built into the
 binary with `rust-embed`. All live data comes over one WebSocket using the
 same queries as HTTP. Works on a phone.
 
-- **Overview:** a "Needs you" strip at the top (needs_input, idle agents,
-  error, silent, lost), then active runs nested under their owner: status,
+- **Overview:** a "Needs you" strip at the top (the runs the server flags,
+  §10), then active runs nested under their owner: status,
   time in that status, progress bar with ETA, a sparkline.
 - **Run page:** attrs, state timeline, owner chain and children, progress
   charts with projections, a grid of series charts (choice of x-axis,
@@ -1004,6 +1028,9 @@ structured content, not raw data.
   defaults. Both are checked against shared golden cases
   (`tools/progress-fixtures.ts` writes `core/crates/claudash-mcp/tests/progress_cases.json`
   from the TS implementation), so the dashboard and agents agree.
+- **"Needs you"** is the server's flag (§10): `needs_attention` asks for
+  `RunFilter.needs_you`, and counts are `ProjectInfo`'s. MCP has no rule
+  of its own.
 - **Links** use `public_url` from config, else the request's `Host`.
 
 | Tool | Answers |

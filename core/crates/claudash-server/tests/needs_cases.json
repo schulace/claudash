@@ -1,0 +1,172 @@
+{
+  "about": "Which runs are in \"needs you\" (design §10). The server's rule (claudash-server src/needs.rs) and the web mock's copy (core/web/mock/store.ts) are both checked against these cases. Fields left out are false. age_h: hours in the status; max_h: ServerSettings.needs_you_for in hours.",
+  "cases": [
+    {
+      "name": "waiting for input",
+      "status": "needs_input",
+      "age_h": 0.1,
+      "max_h": 3,
+      "needs_you": true
+    },
+    {
+      "name": "waiting for input never ages out",
+      "status": "needs_input",
+      "age_h": 240,
+      "max_h": 3,
+      "needs_you": true
+    },
+    {
+      "name": "silent: alive but quiet",
+      "status": "silent",
+      "age_h": 240,
+      "max_h": 3,
+      "needs_you": true
+    },
+    {
+      "name": "an agent that ended a turn",
+      "status": "idle",
+      "age_h": 1,
+      "max_h": 3,
+      "agent": true,
+      "turn_ended": true,
+      "needs_you": true
+    },
+    {
+      "name": "an agent just opened, no turn yet",
+      "status": "idle",
+      "age_h": 1,
+      "max_h": 3,
+      "agent": true,
+      "needs_you": false
+    },
+    {
+      "name": "idle that isn't an agent",
+      "status": "idle",
+      "age_h": 1,
+      "max_h": 3,
+      "turn_ended": true,
+      "needs_you": false
+    },
+    {
+      "name": "a recent failure",
+      "status": "error",
+      "age_h": 2.9,
+      "max_h": 3,
+      "needs_you": true
+    },
+    {
+      "name": "an old failure",
+      "status": "error",
+      "age_h": 3,
+      "max_h": 3,
+      "needs_you": false
+    },
+    {
+      "name": "a recent lost run",
+      "status": "lost",
+      "age_h": 0.5,
+      "max_h": 3,
+      "needs_you": true
+    },
+    {
+      "name": "an old lost run",
+      "status": "lost",
+      "age_h": 5,
+      "max_h": 3,
+      "needs_you": false
+    },
+    {
+      "name": "an old failure within a longer setting",
+      "status": "error",
+      "age_h": 5,
+      "max_h": 24,
+      "needs_you": true
+    },
+    {
+      "name": "running",
+      "status": "running",
+      "age_h": 1,
+      "max_h": 3,
+      "needs_you": false
+    },
+    {
+      "name": "done",
+      "status": "done",
+      "age_h": 0,
+      "max_h": 3,
+      "needs_you": false
+    },
+    {
+      "name": "waiting on its job",
+      "status": "waiting",
+      "age_h": 1,
+      "max_h": 3,
+      "needs_you": false
+    },
+    {
+      "name": "queued for a lock",
+      "status": "queued",
+      "age_h": 1,
+      "max_h": 3,
+      "needs_you": false
+    },
+    {
+      "name": "an open alert on a running job",
+      "status": "running",
+      "age_h": 1,
+      "max_h": 3,
+      "alerted": true,
+      "needs_you": true
+    },
+    {
+      "name": "an open alert on an old failure",
+      "status": "error",
+      "age_h": 30,
+      "max_h": 3,
+      "alerted": true,
+      "needs_you": true
+    },
+    {
+      "name": "dismissed",
+      "status": "needs_input",
+      "age_h": 0.1,
+      "max_h": 3,
+      "dismissed": true,
+      "needs_you": false
+    },
+    {
+      "name": "dismissed, with an alert",
+      "status": "silent",
+      "age_h": 0.1,
+      "max_h": 3,
+      "dismissed": true,
+      "alerted": true,
+      "needs_you": false
+    },
+    {
+      "name": "archived",
+      "status": "needs_input",
+      "age_h": 0.1,
+      "max_h": 3,
+      "archived": true,
+      "needs_you": false
+    },
+    {
+      "name": "archived, with an alert",
+      "status": "running",
+      "age_h": 0.1,
+      "max_h": 3,
+      "archived": true,
+      "alerted": true,
+      "needs_you": false
+    },
+    {
+      "name": "implicit (only an owner or lock holder)",
+      "status": "needs_input",
+      "age_h": 0.1,
+      "max_h": 3,
+      "implicit": true,
+      "needs_you": false
+    }
+  ]
+}

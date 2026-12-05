@@ -1,7 +1,5 @@
 import type { RunStatus } from "../gen/RunStatus";
 import type { RunSummary } from "../gen/RunSummary";
-import { parseTs } from "./time";
-import { isAgent, turnEnded } from "./agent";
 
 export const ALL_STATUSES: readonly RunStatus[] = [
   "running",
@@ -83,7 +81,11 @@ export const STATUS_FILLED: { [S in RunStatus]: boolean } = {
   queued: false,
 };
 
-/** `done` and `error` are final (as on the server; a `state` message reopens). */
+/**
+ * `done` and `error` are final (as on the server: `RunStatus::is_final`; a
+ * `state` message reopens). Checked against the server's own answer in
+ * `gen/status_facts.json` by `status.test.ts`.
+ */
 export const FINAL: { [S in RunStatus]: boolean } = {
   running: false,
   needs_input: false,
@@ -98,18 +100,9 @@ export const FINAL: { [S in RunStatus]: boolean } = {
 
 export const isFinal = (s: RunStatus) => FINAL[s];
 
-/** States that belong in the "Needs you" strip (idle only for agents, see `wantsYou`). */
-export const NEEDS_YOU: readonly RunStatus[] = [
-  "needs_input",
-  "idle",
-  "error",
-  "silent",
-  "lost",
-];
-/** Errors and lost runs older than this drop out of "Needs you", unless
- * Settings says otherwise (`needsYouMaxAge`). */
-export const DEFAULT_NEEDS_YOU_MAX_AGE_H = 3;
-const DEFAULT_MAX_AGE_MS = DEFAULT_NEEDS_YOU_MAX_AGE_H * 3_600_000;
+/** Counted as active: not archived and not final (`ProjectInfo.active`). */
+export const isActive = (r: Pick<RunSummary, "status" | "archived">) =>
+  !r.archived && !isFinal(r.status);
 
 /** Sources the server itself records under (`claudash/server`: audits of
  * server-wide actions). Not work you run, so not on the overview. */
@@ -118,52 +111,4 @@ export const SYSTEM_SOURCES: readonly string[] = ["claudash"];
 /** Is this one of the server's own runs? */
 export function isSystemRun(r: Pick<RunSummary, "run">): boolean {
   return SYSTEM_SOURCES.includes(r.run.slice(0, r.run.indexOf("/")));
-}
-
-const always = () => true;
-const never = () => false;
-const recent = (r: RunSummary, now: number, maxAgeMs: number) =>
-  now - parseTs(r.status_since) < maxAgeMs;
-
-/**
- * Per status: does a run in it want a person? The states in `NEEDS_YOU`
- * can; the rest never do.
- */
-export const WANTS_YOU: {
-  [S in RunStatus]: (r: RunSummary, now: number, maxAgeMs: number) => boolean;
-} = {
-  needs_input: always,
-  silent: always,
-  // An agent only once a turn ended: a session just opened or resumed and
-  // not yet given anything waits quietly (`turn_ended`). As the server counts.
-  idle: (r) => isAgent(r.attrs) && turnEnded(r.attrs),
-  error: recent,
-  lost: recent,
-  running: never,
-  done: never,
-  waiting: never,
-  queued: never,
-};
-
-/**
- * Does this run want a person? The server's `needs_you` count has no age
- * limit, so the UI counts from its own list instead.
- */
-export function wantsYou(
-  r: RunSummary,
-  now = Date.now(),
-  maxAgeMs = DEFAULT_MAX_AGE_MS,
-): boolean {
-  return WANTS_YOU[r.status](r, now, maxAgeMs);
-}
-
-/** Runs that need a person, oldest first. */
-export function needsYou(
-  runs: readonly RunSummary[],
-  now = Date.now(),
-  maxAgeMs = DEFAULT_MAX_AGE_MS,
-): RunSummary[] {
-  return runs
-    .filter((r) => wantsYou(r, now, maxAgeMs))
-    .sort((a, b) => parseTs(a.status_since) - parseTs(b.status_since));
 }

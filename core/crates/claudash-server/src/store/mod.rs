@@ -208,6 +208,8 @@ pub struct Loaded {
   pub mutes: Vec<MuteDoc>,
   /// Link hosts added from the UI (`meta.link_hosts`).
   pub link_hosts: Vec<String>,
+  /// Server-wide settings (`meta.settings`).
+  pub settings: claudash_proto::api::ServerSettings,
   pub projects: Vec<crate::docs::ProjectDoc>,
   pub project_map: crate::project_map::ProjectMap,
   pub max_event_id: u64,

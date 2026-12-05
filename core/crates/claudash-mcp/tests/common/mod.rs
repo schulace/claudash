@@ -64,6 +64,11 @@ struct RunSpec<'a> {
   attrs: serde_json::Value,
 }
 
+/// Runs the server flags as needing you (it decides; agents only read the
+/// flag): waiting for input, a finished agent turn, a recent failure, a
+/// silent job. Not the lost run from two days ago.
+const NEEDS_YOU: [&str; 5] = ["claude-code/8c1e", "claude-code/77aa", "build/ci", "script/silent", "claude-code/hid"];
+
 fn run(s: RunSpec) -> RunSummary {
   RunSummary {
     id: 0,
@@ -71,6 +76,7 @@ fn run(s: RunSpec) -> RunSummary {
     title: s.title.map(str::to_owned),
     title_by_user: false,
     dismissed: false,
+    needs_you: NEEDS_YOU.contains(&s.run),
     lock: None,
     owner: s.owner.map(rr),
     project: Some(s.project.to_owned()),
@@ -355,7 +361,8 @@ impl Fake {
             .into_iter()
             .filter(|r| f.project.as_ref().is_none_or(|p| r.project.as_ref() == Some(p)))
             .filter(|r| f.status.is_empty() || f.status.contains(&r.status))
-            .filter(|r| !f.active || !matches!(r.status, RunStatus::Done | RunStatus::Error))
+            .filter(|r| !f.active || !r.status.is_final())
+            .filter(|r| !f.needs_you || r.needs_you)
             .filter(|r| f.source.as_ref().is_none_or(|s| r.run.source.as_str() == s))
             .collect();
           rs.sort_by_key(|r| std::cmp::Reverse(r.first_seen));

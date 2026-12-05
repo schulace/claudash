@@ -249,7 +249,11 @@ pub fn runs_sql(d: &dyn Dialect, f: &RunFilter, default_limit: u32) -> Result<(S
     sql.push(')');
   }
   if f.active {
-    sql.push_str(&format!(" AND status NOT IN ('{}', '{}')", status_str(RunStatus::Done), status_str(RunStatus::Error)));
+    let fin: Vec<String> = RunStatus::ALL.into_iter().filter(|s| s.is_final()).map(|s| format!("'{}'", status_str(s))).collect();
+    sql.push_str(&format!(" AND status NOT IN ({})", fin.join(", ")));
+  }
+  if f.needs_you {
+    sql.push_str(" AND needs_you = 1");
   }
   if let Some(t) = f.started_after {
     sql.push_str(" AND first_seen_us > ?");
@@ -332,7 +336,7 @@ mod tests {
     let f = RunFilter { source: Some("claude-code".into()), active: true, limit: Some(5), ..Default::default() };
     let (sql, args, recheck) = runs_sql(&d, &f, 500).unwrap();
     assert!(!recheck);
-    assert!(sql.contains("source = ?") && sql.contains("NOT IN ('done', 'error')") && sql.ends_with("LIMIT ?"));
+    assert!(sql.contains("source = ?") && sql.contains("NOT IN ('error', 'done')") && sql.ends_with("LIMIT ?"));
     assert!(sql.contains("archived = 0"), "archived runs are left out by default");
     assert_eq!(args, vec![Arg::T("claude-code".into()), Arg::I(5)]);
 

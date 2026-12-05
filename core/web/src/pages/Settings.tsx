@@ -22,34 +22,40 @@ import {
 } from "../lib/time";
 import { notifyEnabled, setNotifyEnabled } from "../components/Notifier";
 import { Card, ErrorNote, Section } from "../components/bits";
-import { needsYouMaxAge } from "../api/needs";
-import { DEFAULT_NEEDS_YOU_MAX_AGE_H } from "../lib/status";
+import { usePutSettings, useServerSettings } from "../api/needs";
 import { useSetLinkHost } from "../api/links";
 import { httpsLinkHost } from "../lib/agent";
 
-/** The longest "Needs you" limit: the overview's 48 h window of finished
- * runs, so a project's list and its chip agree. */
+/** The server's default and limits (`DEFAULT_NEEDS_YOU_FOR`,
+ * `NEEDS_YOU_FOR_MIN` / `_MAX` in claudash-proto; the server checks them). */
+const NEEDS_YOU_DEFAULT_MS = 3 * 3_600_000;
+const NEEDS_YOU_MIN_MS = 60_000;
 const NEEDS_YOU_MAX_MS = 48 * 3_600_000;
 
 /** A typed limit in ms, or why it can't be one. */
 export function needsYouLimit(text: string): number | string {
   const ms = parseDuration(text);
   if (!Number.isFinite(ms)) return "Not a duration: try 90m, 3h or 1h 30m.";
-  if (ms < 60_000) return "At least a minute.";
+  if (ms < NEEDS_YOU_MIN_MS) return "At least a minute.";
   if (ms > NEEDS_YOU_MAX_MS) return "At most 48h.";
   return ms;
 }
 
+/** The server-wide "needs you" age limit: every device and agent uses it. */
 function NeedsYouCard() {
-  const hours = needsYouMaxAge.use();
-  const current = toDurationString(hours * 3_600_000);
+  const settings = useServerSettings();
+  const { put, pending, error } = usePutSettings();
+  const ms = settings ? parseDuration(settings.needs_you_for) : NaN;
+  const current = Number.isFinite(ms)
+    ? toDurationString(ms)
+    : (settings?.needs_you_for ?? "");
   const [text, setText] = useState(current);
   useEffect(() => setText(current), [current]);
   const limit = needsYouLimit(text);
   const dirty = text.trim() !== current;
   const save = () => {
-    if (typeof limit === "number" && dirty)
-      needsYouMaxAge.set(limit / 3_600_000);
+    if (settings && typeof limit === "number" && dirty)
+      void put({ ...settings, needs_you_for: toDurationString(limit) });
   };
   return (
     <Card>
@@ -57,13 +63,15 @@ function NeedsYouCard() {
       <div className="mb-2 text-xs text-muted">
         How long a failed or lost run stays in "Needs you" and the counts (e.g.{" "}
         <code>90m</code>, <code>3h</code>, <code>1h 30m</code>; default{" "}
-        {DEFAULT_NEEDS_YOU_MAX_AGE_H}h, at most 48h). Runs waiting for input
-        stay until they're answered.
+        {toDurationString(NEEDS_YOU_DEFAULT_MS)}, at most 48h). Runs waiting for
+        input stay until they're answered. Kept on the server, so every device
+        and agent counts the same runs.
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <input
           className="field w-32 text-sm"
           value={text}
+          disabled={!settings}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => e.key === "Enter" && save()}
           onBlur={save}
@@ -71,15 +79,21 @@ function NeedsYouCard() {
         />
         <button
           className="btn btn-primary text-xs"
-          disabled={typeof limit !== "number" || !dirty}
+          disabled={!settings || typeof limit !== "number" || !dirty || pending}
           onClick={save}
         >
           save
         </button>
-        {hours !== DEFAULT_NEEDS_YOU_MAX_AGE_H && (
+        {settings && ms !== NEEDS_YOU_DEFAULT_MS && (
           <button
             className="btn text-xs"
-            onClick={() => needsYouMaxAge.set(DEFAULT_NEEDS_YOU_MAX_AGE_H)}
+            disabled={pending}
+            onClick={() =>
+              void put({
+                ...settings,
+                needs_you_for: toDurationString(NEEDS_YOU_DEFAULT_MS),
+              })
+            }
           >
             reset
           </button>
@@ -94,6 +108,7 @@ function NeedsYouCard() {
           </div>
         )
       )}
+      <ErrorNote error={error} />
     </Card>
   );
 }

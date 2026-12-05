@@ -81,6 +81,10 @@ pub struct RunDoc {
   /// alerts and not counted until the status changes, which clears it.
   #[serde(default)]
   pub dismissed: bool,
+  /// In "needs you" ([`crate::needs`], worked out by the engine). Also a
+  /// column, so queries can ask for these runs.
+  #[serde(default)]
+  pub needs_you: bool,
   /// The lock it waits for or holds (worked out by the engine from its leases).
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub lock: Option<RunLock>,
@@ -107,6 +111,7 @@ impl RunDoc {
       archived_at: self.archived_at,
       waiting_on: self.waiting_on.clone(),
       dismissed: self.dismissed,
+      needs_you: self.needs_you,
       lock: self.lock.clone(),
     }
   }
@@ -268,7 +273,7 @@ pub fn status_str(s: RunStatus) -> &'static str {
 }
 
 pub fn is_final(s: RunStatus) -> bool {
-  matches!(s, RunStatus::Done | RunStatus::Error)
+  s.is_final()
 }
 
 pub fn alert_state_str(s: AlertState) -> &'static str {

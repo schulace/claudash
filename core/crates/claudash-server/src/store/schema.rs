@@ -149,5 +149,10 @@ CREATE TABLE relay_hwm (
       d.default_run_attr("agent", "true", "source = 'claude-code'"),
     ]
     .join("\n"),
+    // 6: "needs you" worked out by the server (§10), as a column so queries
+    // can ask for it. The engine fills it in on its first pass after loading.
+    "ALTER TABLE runs ADD COLUMN needs_you SMALLINT NOT NULL DEFAULT 0;\n\
+         CREATE INDEX runs_needs_you ON runs (needs_you);"
+      .to_owned(),
   ]
 }

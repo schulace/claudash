@@ -403,6 +403,7 @@ mod tests {
       archived_at: None,
       user_title: None,
       dismissed: false,
+      needs_you: false,
       lock: None,
       waiting_on: None,
       other_owners: vec![],

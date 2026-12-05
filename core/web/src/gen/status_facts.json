@@ -1,0 +1,29 @@
+{
+  "done": {
+    "final": true
+  },
+  "error": {
+    "final": true
+  },
+  "idle": {
+    "final": false
+  },
+  "lost": {
+    "final": false
+  },
+  "needs_input": {
+    "final": false
+  },
+  "queued": {
+    "final": false
+  },
+  "running": {
+    "final": false
+  },
+  "silent": {
+    "final": false
+  },
+  "waiting": {
+    "final": false
+  }
+}

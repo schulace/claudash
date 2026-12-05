@@ -29,8 +29,6 @@ use std::fmt::Write as _;
 pub const RECENT_WINDOW: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 /// Points per series asked for (the browser asks for 600).
 pub const SERIES_POINTS: u32 = 600;
-/// Errors and lost runs older than this drop out of "needs you" (`status.ts`).
-pub const NEEDS_YOU_MAX_AGE_MS: f64 = 24.0 * 3_600_000.0;
 /// Hard cap for `recent_logs`.
 pub const MAX_LOG_LINES: u32 = 200;
 pub const DEFAULT_LOG_LINES: u32 = 30;
@@ -276,21 +274,6 @@ fn with_note(scope: &Scope, mut text: String) -> String {
 }
 
 // ------------------------------------------------------------ runs
-
-/// Does this run want a person? Same rule as the server's `needs_you`
-/// count and the browser's `wantsYou`.
-pub fn wants_you(r: &RunSummary, now: Timestamp) -> bool {
-  match r.status {
-    RunStatus::NeedsInput | RunStatus::Silent => true,
-    // An agent only once a turn ended (a session just opened waits quietly).
-    RunStatus::Idle => attrs::is_agent(&r.attrs) && attrs::turn_ended(&r.attrs),
-    RunStatus::Error | RunStatus::Lost => fmt::ms_between(r.status_since, now) < NEEDS_YOU_MAX_AGE_MS,
-    // Waiting on its own job, or for a lock: nothing for you until that ends.
-    RunStatus::Running | RunStatus::Done | RunStatus::Waiting | RunStatus::Queued => false,
-  }
-}
-
-const NEEDS_YOU_STATUSES: [RunStatus; 5] = [RunStatus::NeedsInput, RunStatus::Idle, RunStatus::Error, RunStatus::Silent, RunStatus::Lost];
 
 fn priority_of(projects: &[ProjectInfo], id: Option<&str>) -> ProjectPriority {
   id.and_then(|id| projects.iter().find(|p| p.id == id)).map_or(ProjectPriority::Normal, |p| p.priority)
@@ -620,12 +603,12 @@ fn run_line(ctx: &Ctx, views: &[View], projects: &[ProjectInfo], r: &RunSummary,
 }
 
 /// Runs in display order: needing you first (oldest wait first), then by
-/// most recent activity.
-fn sort_runs(runs: &mut [RunSummary], now: Timestamp) {
+/// most recent activity. The server decides `needs_you`; this only sorts.
+fn sort_runs(runs: &mut [RunSummary]) {
   runs.sort_by(|a, b| {
-    wants_you(b, now)
-      .cmp(&wants_you(a, now))
-      .then_with(|| if wants_you(a, now) { a.status_since.cmp(&b.status_since) } else { b.last_seen.cmp(&a.last_seen) })
+    b.needs_you
+      .cmp(&a.needs_you)
+      .then_with(|| if a.needs_you { a.status_since.cmp(&b.status_since) } else { b.last_seen.cmp(&a.last_seen) })
   });
 }
 
@@ -796,14 +779,12 @@ pub async fn needs_attention(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&
     Ok(s) => s,
     Err(a) => return Ok(a),
   };
-  let filter =
-    RunFilter { project: scope.id().map(str::to_owned), status: NEEDS_YOU_STATUSES.to_vec(), limit: Some(500), ..Default::default() };
+  let filter = RunFilter { project: scope.id().map(str::to_owned), needs_you: true, limit: Some(500), ..Default::default() };
   let scoped = scope.id().is_some();
   let mut runs: Vec<RunSummary> = ctx
     .runs(filter)
     .await?
     .into_iter()
-    .filter(|r| wants_you(r, ctx.now) && !r.archived && !r.dismissed)
     .filter(|r| scoped || priority_of(&projects, r.project.as_deref()) != ProjectPriority::Hidden)
     .collect();
   runs.sort_by(|a, b| {
@@ -905,7 +886,7 @@ pub async fn project_status(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&s
   if scope.id().is_none() {
     active.retain(|r| priority_of(&projects, r.project.as_deref()) != ProjectPriority::Hidden);
   }
-  sort_runs(&mut active, ctx.now);
+  sort_runs(&mut active);
   let mut runs_json = Vec::new();
   if active.is_empty() {
     let _ = writeln!(text, "No active runs.");
@@ -1056,9 +1037,7 @@ pub async fn run_status(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&str>,
     },
     None => {
       let mut rs = ctx.runs(RunFilter { project: scope.id().map(str::to_owned), limit: Some(200), ..Default::default() }).await?;
-      rs.sort_by(|a, b| {
-        wants_you(b, ctx.now).cmp(&wants_you(a, ctx.now)).then(is_active(b).cmp(&is_active(a))).then(b.last_seen.cmp(&a.last_seen))
-      });
+      rs.sort_by(|a, b| b.needs_you.cmp(&a.needs_you).then(is_active(b).cmp(&is_active(a))).then(b.last_seen.cmp(&a.last_seen)));
       let Some(r) = rs.first() else {
         return Ok(Answer {
           text: format!("No runs{}.", scope.name().map(|n| format!(" in {n}")).unwrap_or_default()),

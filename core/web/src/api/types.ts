@@ -46,6 +46,7 @@ export const COMMAND_REPLY = {
   adopt_runs: "adopted",
   archive_project: "ok",
   delete_project: "deleted",
+  put_settings: "ok",
 } as const satisfies Record<CommandKind, ReplyKind>;
 
 export type CommandReplyKind<C extends Command> =

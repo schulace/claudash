@@ -88,6 +88,9 @@ pub enum Query {
   /// Hosts whose session links (`attrs.session_url`) the UI opens without
   /// asking. → [`Reply::LinkHosts`]; updates: `link_hosts`.
   LinkHosts,
+  /// Server-wide settings edited from the UI. → [`Reply::Settings`];
+  /// updates: `settings`.
+  Settings,
 }
 
 /// Whether a run query includes archived runs.
@@ -133,6 +136,9 @@ pub struct RunFilter {
   /// Not in a final state (done / error).
   #[serde(default, skip_serializing_if = "std::ops::Not::not")]
   pub active: bool,
+  /// Only runs in "needs you" ([`RunSummary::needs_you`]).
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub needs_you: bool,
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub started_after: Option<Timestamp>,
   #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -347,6 +353,41 @@ pub enum Command {
   DeleteProject {
     id: String,
   },
+  /// Change the server-wide settings (all of them at once).
+  /// → [`Reply::Ok`].
+  PutSettings(ServerSettings),
+}
+
+/// How long a failed or lost run stays in "needs you" unless
+/// [`ServerSettings::needs_you_for`] says otherwise.
+pub const DEFAULT_NEEDS_YOU_FOR: Duration = Duration::from_secs(3 * 3600);
+/// The shortest and longest [`ServerSettings::needs_you_for`]. The longest
+/// is the overview's 48 h window of finished runs, so every run in "needs
+/// you" is also in the overview's list.
+pub const NEEDS_YOU_FOR_MIN: Duration = Duration::from_secs(60);
+pub const NEEDS_YOU_FOR_MAX: Duration = Duration::from_secs(48 * 3600);
+
+/// Server-wide settings, edited from the UI's Settings page. Every device
+/// and agent sees the same ones.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerSettings {
+  /// How long a run that failed (`error`) or went `lost` stays in "needs
+  /// you", from when it got that status. Between [`NEEDS_YOU_FOR_MIN`] and
+  /// [`NEEDS_YOU_FOR_MAX`].
+  #[serde(default = "default_needs_you_for")]
+  pub needs_you_for: Duration,
+}
+
+fn default_needs_you_for() -> Duration {
+  DEFAULT_NEEDS_YOU_FOR
+}
+
+impl Default for ServerSettings {
+  fn default() -> Self {
+    Self { needs_you_for: DEFAULT_NEEDS_YOU_FOR }
+  }
 }
 
 /// How much the user cares about a project. Orders the dashboard; `hidden`
@@ -505,6 +546,7 @@ pub enum Reply {
   LinkHosts {
     hosts: Vec<LinkHost>,
   },
+  Settings(ServerSettings),
   /// What a delete removed.
   Deleted {
     runs: u32,
@@ -545,6 +587,8 @@ pub enum Update {
   LinkHosts {
     hosts: Vec<LinkHost>,
   },
+  /// The server-wide settings changed: all of them.
+  Settings(ServerSettings),
   /// The watcher fell too far behind; it should watch again for a fresh
   /// first reply.
   Resync,
@@ -579,6 +623,35 @@ pub enum RunStatus {
   /// Derived: waiting in a lock's queue (`RunSummary.lock` says which).
   /// Not stalled and not needing you: it goes on when the lock is free.
   Queued,
+}
+
+impl RunStatus {
+  pub const ALL: [RunStatus; 9] = [
+    RunStatus::Running,
+    RunStatus::Idle,
+    RunStatus::NeedsInput,
+    RunStatus::Error,
+    RunStatus::Done,
+    RunStatus::Silent,
+    RunStatus::Lost,
+    RunStatus::Waiting,
+    RunStatus::Queued,
+  ];
+
+  /// `done` and `error`: the run ended. Every other status is active. An
+  /// explicit `running`, `idle` or `needs_input` state reopens it (§9).
+  pub fn is_final(self) -> bool {
+    match self {
+      RunStatus::Done | RunStatus::Error => true,
+      RunStatus::Running
+      | RunStatus::Idle
+      | RunStatus::NeedsInput
+      | RunStatus::Silent
+      | RunStatus::Lost
+      | RunStatus::Waiting
+      | RunStatus::Queued => false,
+    }
+  }
 }
 
 /// The lock a run waits for, else the one it holds. Waiting wins: that is
@@ -629,6 +702,11 @@ pub struct RunSummary {
   pub waiting_on: Option<RunRef>,
   /// The user dismissed it from "needs you"; cleared when its status changes.
   pub dismissed: bool,
+  /// It is in "needs you" (§10). Worked out by the server, and the only
+  /// place that rule lives: the UI's strip, nav badge, project chips and
+  /// group headers, [`ProjectInfo::needs_you`] and the MCP tools all count
+  /// this flag.
+  pub needs_you: bool,
   /// The lock it waits for (status `queued`) or holds.
   pub lock: Option<RunLock>,
   pub status: RunStatus,
@@ -837,10 +915,12 @@ pub struct ProjectInfo {
   pub label: Option<String>,
   /// Root directories seen for it (one per checkout/machine).
   pub roots: Vec<String>,
-  /// Runs in the project, active ones, and those in a "needs you" state
-  /// (needs_input, idle agents, error, silent, lost).
+  /// Runs in the project (archived ones too).
   pub runs: u32,
+  /// Runs not archived and not final ([`RunStatus::is_final`]).
   pub active: u32,
+  /// Runs with [`RunSummary::needs_you`]. Counted whatever the project's
+  /// priority: only the app-wide list leaves hidden projects out.
   pub needs_you: u32,
   pub last_seen: Option<Timestamp>,
   pub archived: bool,
@@ -1022,6 +1102,29 @@ pub struct ServerInfo {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  /// The web's copy of per-status facts (`core/web/src/lib/status.ts`
+  /// `FINAL`) is checked against this file by `status.test.ts`. Written
+  /// with the generated types (`cargo test -p claudash-proto --features
+  /// ts`); a plain test run fails if it's out of date.
+  #[test]
+  fn status_facts_for_the_web() {
+    let facts: serde_json::Map<String, serde_json::Value> = RunStatus::ALL
+      .iter()
+      .map(|s| {
+        let name = serde_json::to_value(s).unwrap().as_str().unwrap().to_owned();
+        (name, serde_json::json!({ "final": s.is_final() }))
+      })
+      .collect();
+    let want = serde_json::Value::Object(facts);
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/gen/status_facts.json");
+    if cfg!(feature = "ts") {
+      std::fs::write(path, serde_json::to_string_pretty(&want).unwrap() + "\n").unwrap();
+    } else {
+      let got: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+      assert_eq!(got, want, "{path} is out of date: run cargo test -p claudash-proto --features ts");
+    }
+  }
 
   #[test]
   fn link_hosts() {

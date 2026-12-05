@@ -85,6 +85,7 @@ pub fn audit_of(cmd: &Command) -> Option<(String, AuditTarget, serde_json::Map<S
     | Command::DropAttrIndex { .. }
     | Command::PutProject(_)
     | Command::SetLinkHost { .. }
+    | Command::PutSettings(_)
     | Command::ArchiveProject { .. }
     | Command::DeleteProject { .. } => AuditTarget::Server,
   };
@@ -221,6 +222,7 @@ async fn answer(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
       (v, Reply::Mutes { mutes })
     }),
     Query::LinkHosts => store.version().await.map(|v| (v, Reply::LinkHosts { hosts: engine.link_hosts() })),
+    Query::Settings => store.version().await.map(|v| (v, Reply::Settings(engine.settings()))),
     Query::AttrIndexes => match store.version().await {
       Ok(v) => store.attr_indexes().await.map(|paths| (v, Reply::AttrIndexes { paths })),
       Err(e) => Err(e),
@@ -237,6 +239,7 @@ pub fn run_matches(f: &RunFilter, s: &RunSummary, ancestors: &[RunRef]) -> bool 
     && f.descendants_of.as_ref().is_none_or(|d| ancestors.contains(d))
     && (f.status.is_empty() || f.status.contains(&s.status))
     && (!f.active || !is_final(s.status))
+    && (!f.needs_you || s.needs_you)
     && f.started_after.is_none_or(|t| s.first_seen > t)
     && f.started_before.is_none_or(|t| s.first_seen < t)
     && f.last_seen_after.is_none_or(|t| s.last_seen > t)
@@ -372,6 +375,7 @@ impl Watch {
         (Query::Projects { .. }, Change::Project(p)) => out.push(Update::Project(p.clone())),
         (Query::Mutes, Change::Unmuted(t)) => out.push(Update::Unmuted { target: t.clone() }),
         (Query::LinkHosts, Change::LinkHosts(h)) => out.push(Update::LinkHosts { hosts: h.clone() }),
+        (Query::Settings, Change::Settings(s)) => out.push(Update::Settings(s.clone())),
         _ => {}
       }
     }
@@ -575,6 +579,7 @@ mod tests {
       archived_at: None,
       title_by_user: false,
       dismissed: false,
+      needs_you: false,
       lock: None,
       waiting_on: None,
     }

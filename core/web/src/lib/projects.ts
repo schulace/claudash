@@ -5,7 +5,6 @@ import type { ProjectPriority } from "../gen/ProjectPriority";
 import type { RunFilter } from "../gen/RunFilter";
 import type { RunSummary } from "../gen/RunSummary";
 import type { RunRef } from "../gen/RunRef";
-import { isFinal, wantsYou } from "./status";
 import { parseTs } from "./time";
 import { DEFAULT_PREFS, type OverviewPrefs } from "./viewprefs";
 
@@ -87,23 +86,18 @@ export function overviewPrefs(s: OverviewState): OverviewPrefs {
 }
 
 /**
- * Projects in `runs` with nothing going on, as the run list shows them: no
- * run that isn't over (a group header's "0 active") and none of their runs
- * in "needs you" (`needs`: the strip's runs, so its age limit and
- * dismissals apply; the server's per-project count has neither). Runs
- * without a project never count as inactive.
+ * Projects with nothing going on: no active run and nothing in "needs you",
+ * by the server's counts (`ProjectInfo.active`, `.needs_you`), the same
+ * numbers the chips and group headers show. Runs without a project never
+ * count as inactive.
  */
 export function inactiveProjects(
-  runs: readonly RunSummary[],
-  needs: readonly RunSummary[],
+  projects: readonly ProjectInfo[],
 ): Set<string> {
-  const busy = new Set(
-    [...runs.filter((r) => !isFinal(r.status)), ...needs].map((r) => r.project),
-  );
   return new Set(
-    runs
-      .map((r) => r.project)
-      .filter((p): p is string => p !== null && !busy.has(p)),
+    projects
+      .filter((p) => p.active === 0 && p.needs_you === 0)
+      .map((p) => p.id),
   );
 }
 
@@ -182,28 +176,19 @@ export function priorityLookup(
 }
 
 /**
- * "Needs you": runs in a state that wants a person (recent errors / lost
- * only) or with an open, unacknowledged alert (`alerted`, by run ref);
- * never archived ones. Sorted by project priority, then by how long each
- * has waited (oldest first). Hidden projects are left out unless
- * `includeHidden`. The nav badge and the overview count both come from
- * this, so they agree.
+ * "Needs you": the runs the server flags (`RunSummary.needs_you`; the rule
+ * lives on the server alone, design §10), sorted by project priority, then
+ * by how long each has waited (oldest first). Hidden projects are left out
+ * unless `includeHidden`. The nav badge, the strip, the chips and the group
+ * headers all count this flag, so they agree.
  */
 export function needsYouSorted(
   runs: readonly RunSummary[],
   prio: PriorityOf,
-  now = Date.now(),
   includeHidden = false,
-  alerted: ReadonlySet<string> = new Set(),
-  maxAgeMs?: number,
 ): RunSummary[] {
   return runs
-    .filter(
-      (r) =>
-        (wantsYou(r, now, maxAgeMs) || alerted.has(r.run)) &&
-        !r.archived &&
-        !r.dismissed,
-    )
+    .filter((r) => r.needs_you)
     .filter((r) => includeHidden || prio(r.project) !== "hidden")
     .sort(
       (a, b) =>
@@ -274,7 +259,8 @@ export function projectName(
   );
 }
 
-/** The server's display order: priority, then most "needs you", then most recent. */
+/** The server's display order (`projects::sort`): priority, then most
+ * "needs you", then most recent, then id. */
 export function sortProjects(list: readonly ProjectInfo[]): ProjectInfo[] {
   const ts = (p: ProjectInfo) => (p.last_seen ? parseTs(p.last_seen) : 0);
   return list
@@ -283,6 +269,7 @@ export function sortProjects(list: readonly ProjectInfo[]): ProjectInfo[] {
       (a, b) =>
         PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
         b.needs_you - a.needs_you ||
-        ts(b) - ts(a),
+        ts(b) - ts(a) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
     );
 }

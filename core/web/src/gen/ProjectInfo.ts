@@ -11,7 +11,15 @@ name: string, priority: ProjectPriority, label: string | null,
  */
 roots: Array<string>, 
 /**
- * Runs in the project, active ones, and those in a "needs you" state
- * (needs_input, idle agents, error, silent, lost).
+ * Runs in the project (archived ones too).
  */
-runs: number, active: number, needs_you: number, last_seen: string | null, archived: boolean, };
+runs: number, 
+/**
+ * Runs not archived and not final ([`RunStatus::is_final`]).
+ */
+active: number, 
+/**
+ * Runs with [`RunSummary::needs_you`]. Counted whatever the project's
+ * priority: only the app-wide list leaves hidden projects out.
+ */
+needs_you: number, last_seen: string | null, archived: boolean, };

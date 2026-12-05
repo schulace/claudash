@@ -2,7 +2,7 @@
 //! `run` arguments against what the server knows. Pure.
 
 use claudash_proto::RunRef;
-use claudash_proto::api::{ProjectInfo, RunStatus, RunSummary, attrs};
+use claudash_proto::api::{ProjectInfo, RunSummary, attrs};
 use claudash_proto::project::id_from_path;
 
 /// How many projects / runs a "did you mean" list shows.
@@ -91,7 +91,7 @@ pub fn match_project(projects: &[ProjectInfo], q: &str) -> ProjectMatch {
 // ------------------------------------------------------------ runs
 
 pub fn is_active(r: &RunSummary) -> bool {
-  !matches!(r.status, RunStatus::Done | RunStatus::Error)
+  !r.status.is_final()
 }
 
 /// The run's display title: its own, else the agent session's title.

@@ -45,7 +45,8 @@ import type { AlertRuleView } from "../src/gen/AlertRuleView";
 import type { ProjectInfo } from "../src/gen/ProjectInfo";
 import type { ProjectPriority } from "../src/gen/ProjectPriority";
 import { sortProjects } from "../src/lib/projects";
-import { wantsYou } from "../src/lib/status";
+import { isActive, isFinal } from "../src/lib/status";
+import type { ServerSettings } from "../src/gen/ServerSettings";
 import { parseDuration, parseTs, toRfc3339 } from "../src/lib/time";
 import { cleanFieldName } from "../src/lib/views";
 import { globMatch, splitRunRef } from "../src/lib/glob";
@@ -66,7 +67,46 @@ export type Change =
   | { kind: "mute"; mute: MuteView }
   | { kind: "unmuted"; target: MuteTarget }
   | { kind: "project"; project: ProjectInfo }
-  | { kind: "link_hosts"; hosts: LinkHost[] };
+  | { kind: "link_hosts"; hosts: LinkHost[] }
+  | { kind: "settings"; settings: ServerSettings };
+
+/** What the "needs you" rule looks at for one run. */
+export interface NeedsFacts {
+  status: RunStatus;
+  ageMs: number;
+  maxAgeMs: number;
+  agent: boolean;
+  turnEnded: boolean;
+  archived: boolean;
+  dismissed: boolean;
+  alerted: boolean;
+}
+
+/**
+ * The mock server's copy of the server's "needs you" rule
+ * (claudash-server `needs.rs`). Both are checked against the same cases
+ * (`core/crates/claudash-server/tests/needs_cases.json`). The UI itself
+ * never decides this: it reads `RunSummary.needs_you`.
+ */
+export function needsYouRule(f: NeedsFacts): boolean {
+  if (f.archived || f.dismissed) return false;
+  if (f.alerted) return true;
+  switch (f.status) {
+    case "needs_input":
+    case "silent":
+      return true;
+    case "idle":
+      return f.agent && f.turnEnded;
+    case "error":
+    case "lost":
+      return f.ageMs < f.maxAgeMs;
+    case "running":
+    case "done":
+    case "waiting":
+    case "queued":
+      return false;
+  }
+}
 
 interface SeriesRec {
   ts_us: number[];
@@ -359,6 +399,34 @@ export class Store {
     for (const fn of this.listeners) fn(c);
   }
 
+  private settings: ServerSettings = { needs_you_for: "3h" };
+
+  /** `needs_you` for every run, as the server's engine does each pass. */
+  private settleNeeds() {
+    const now = this.now();
+    const maxAgeMs = parseDuration(this.settings.needs_you_for);
+    const alerted = new Set(
+      [...this.alerts.values()]
+        .filter((a) => a.state !== "resolved" && !a.acked)
+        .map((a) => a.run),
+    );
+    for (const r of this.runs.values()) {
+      const want = needsYouRule({
+        status: r.s.status,
+        ageMs: now - parseTs(r.s.status_since),
+        maxAgeMs,
+        agent: isAgent(r.s.attrs),
+        turnEnded: turnEnded(r.s.attrs),
+        archived: r.s.archived,
+        dismissed: r.s.dismissed,
+        alerted: alerted.has(r.s.run),
+      });
+      if (want === r.s.needs_you) continue;
+      r.s = { ...r.s, needs_you: want };
+      this.emit({ kind: "run", run: r.s });
+    }
+  }
+
   // ------------------------------------------------------------ setup helpers
 
   declareResource(name: string, capacity: number) {
@@ -415,6 +483,7 @@ export class Store {
           archived_at: null,
           waiting_on: null,
           dismissed: false,
+          needs_you: false,
           lock: null,
           status: "running",
           status_since: ts,
@@ -1275,7 +1344,6 @@ export class Store {
   }
 
   private projectInfos(includeArchived = true): ProjectInfo[] {
-    const now = this.now();
     const by = new Map<string, RunRec[]>();
     for (const r of this.runs.values()) {
       if (!r.s.project) continue;
@@ -1297,7 +1365,7 @@ export class Store {
             .filter((x): x is string => typeof x === "string"),
         ),
       ];
-      const needs = list.filter((r) => wantsYou(r.s, now));
+      const needs = list.filter((r) => r.s.needs_you);
       const last = list.reduce(
         (m, r) => Math.max(m, parseTs(r.s.last_seen)),
         0,
@@ -1309,9 +1377,7 @@ export class Store {
         label: set?.label ?? null,
         roots,
         runs: list.length,
-        active: list.filter(
-          (r) => r.s.status !== "done" && r.s.status !== "error",
-        ).length,
+        active: list.filter((r) => isActive(r.s)).length,
         needs_you: needs.length,
         last_seen: last ? toRfc3339(last) : null,
         archived: this.projectArchived.has(id),
@@ -1322,6 +1388,7 @@ export class Store {
 
   /** Send `project` updates for projects whose info changed. */
   private emitProjects() {
+    this.settleNeeds();
     const infos = this.projectInfos();
     const ids = new Set(infos.map((p) => p.id));
     // A project whose last run left: one update with runs: 0 (the reply leaves it out).
@@ -1368,7 +1435,8 @@ export class Store {
     }
     if (f.status && f.status.length && !f.status.includes(r.status))
       return false;
-    if (f.active && (r.status === "done" || r.status === "error")) return false;
+    if (f.active && isFinal(r.status)) return false;
+    if (f.needs_you && !r.needs_you) return false;
     if (f.started_after && parseTs(r.first_seen) < parseTs(f.started_after))
       return false;
     if (f.started_before && parseTs(r.first_seen) >= parseTs(f.started_before))
@@ -1607,6 +1675,8 @@ export class Store {
         };
       case "link_hosts":
         return { ok: { reply: "link_hosts", hosts: this.linkHosts } };
+      case "settings":
+        return { ok: { reply: "settings", ...this.settings } };
     }
   }
 
@@ -1778,12 +1848,24 @@ export class Store {
         return ok;
       case "delete_project":
         return { ok: { reply: "deleted", runs: this.deleteProject(c.id) } };
+      case "put_settings": {
+        const ms = parseDuration(c.needs_you_for);
+        if (!(ms >= 60_000 && ms <= 48 * 3_600_000))
+          return err("bad_request", "needs_you_for must be 1m to 48h");
+        this.settings = { needs_you_for: c.needs_you_for };
+        this.emit({ kind: "settings", settings: this.settings });
+        return ok;
+      }
     }
   }
 
   handle(req: Request): Response {
     try {
-      return "query" in req ? this.query(req.query) : this.command(req.command);
+      if ("query" in req) return this.query(req.query);
+      const out = this.command(req.command);
+      // The server works out "needs you" in the same commit.
+      this.emitProjects();
+      return out;
     } catch (e) {
       return err("internal", e instanceof Error ? e.message : String(e));
     }

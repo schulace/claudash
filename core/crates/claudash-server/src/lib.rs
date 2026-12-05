@@ -13,6 +13,7 @@ pub mod http;
 pub mod instance;
 pub mod interpret;
 pub mod locks;
+pub mod needs;
 pub mod project_map;
 pub mod projects;
 pub mod runstate;

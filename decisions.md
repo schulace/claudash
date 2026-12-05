@@ -333,3 +333,24 @@ After the first build (2026-11-23):
   good. A newer attempt (same owner, source and title) dismisses older
   ones in trouble by itself: lost or silent ones once it runs, failed ones
   only once it succeeds. Archive stays the stronger, explicit option.
+- **2026-12-05: "Needs you" is decided once, on the server.** The rule
+  had four copies that disagreed: the server's project count (no age
+  limit, no alerts), the browser's strip and badge (an age limit set per
+  browser, default 3 h, plus open alerts), the group headers (their own
+  call, without alerts) and MCP (24 h). So a project header said "0
+  active" while its chip still counted old failures. Now the engine works
+  it out for every run and stores it (`RunSummary.needs_you`, a `runs`
+  column), re-deciding on every change and on the timer so failures age
+  out by themselves. Project counts, chips, group headers, the strip, the
+  nav badge and MCP all count that flag; `RunFilter.needs_you` asks for
+  those runs. The age limit moved to a server setting (`needs_you_for`,
+  default 3 h, Settings page), so every device and agent uses one value.
+  Group headers and "hide inactive projects" use the server's project
+  counts too. Visible changes: a hidden project's chip shows its own count
+  (the app-wide total still leaves hidden projects out), a group header's
+  "runs" is the project's total, and an age limit set in a browser before
+  this is replaced by the server's (default 3 h). Rejected: keeping a
+  client-side copy kept honest by tests (the per-browser setting and the
+  alert inputs would still differ between places). Where a copy has to
+  stay, it is checked against the server: the web mock's rule against
+  `needs_cases.json`, the web's final statuses against `status_facts.json`.

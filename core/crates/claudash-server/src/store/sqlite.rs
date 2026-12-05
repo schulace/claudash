@@ -55,19 +55,6 @@ fn to_json<T: serde::Serialize>(v: &T) -> String {
   serde_json::to_string(v).expect("documents serialize")
 }
 
-/// Column `i` is `->>` of a JSON `true`: 1 in SQLite, "true" in Postgres.
-/// Column `i` is `->` of the `agent` attr (JSON text): see [`claudash_proto::api::attrs::is_agent`].
-fn json_agent(r: &SqliteRow, i: usize) -> bool {
-  let v = r.try_get::<Option<String>, _>(i).ok().flatten().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-  v.is_some_and(|v| {
-    claudash_proto::api::attrs::is_agent(&claudash_proto::Attrs::from_iter([(claudash_proto::api::attrs::AGENT.to_owned(), v)]))
-  })
-}
-
-fn json_true(r: &SqliteRow, i: usize) -> bool {
-  r.try_get::<Option<i64>, _>(i).ok().flatten() == Some(1) || r.try_get::<Option<String>, _>(i).ok().flatten().as_deref() == Some("true")
-}
-
 fn level_int(l: Level) -> i64 {
   match l {
     Level::Trace => 0,
@@ -223,10 +210,10 @@ impl SqliteStore {
     match op {
       Op::UpsertRun { id, run, owner_id, first_seen_us, last_seen_us, doc } => {
         sqlx::query(
-          "INSERT INTO runs (id, source, name, owner_id, status, first_seen_us, last_seen_us, project, archived, doc) \
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, jsonb(?)) ON CONFLICT (id) DO UPDATE SET owner_id = excluded.owner_id, \
+          "INSERT INTO runs (id, source, name, owner_id, status, first_seen_us, last_seen_us, project, archived, needs_you, doc) \
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, jsonb(?)) ON CONFLICT (id) DO UPDATE SET owner_id = excluded.owner_id, \
                      status = excluded.status, first_seen_us = excluded.first_seen_us, last_seen_us = excluded.last_seen_us, \
-                     project = excluded.project, archived = excluded.archived, doc = excluded.doc",
+                     project = excluded.project, archived = excluded.archived, needs_you = excluded.needs_you, doc = excluded.doc",
         )
         .bind(id as i64)
         .bind(run.source.as_str())
@@ -237,6 +224,7 @@ impl SqliteStore {
         .bind(last_seen_us)
         .bind(doc.project.as_deref())
         .bind(doc.archived as i64)
+        .bind(doc.needs_you as i64)
         .bind(to_json(&doc))
         .execute(&mut *c)
         .await?;
@@ -609,6 +597,10 @@ impl Store for SqliteStore {
       Some(v) => serde_json::from_value(v)?,
       None => vec![],
     };
+    l.settings = match get_meta(&mut tx, "settings").await? {
+      Some(v) => serde_json::from_value(v)?,
+      None => Default::default(),
+    };
     l.project_map = match get_meta(&mut tx, "project_map").await? {
       Some(v) => serde_json::from_value(v)?,
       None => Default::default(),
@@ -856,29 +848,25 @@ impl Store for SqliteStore {
     let mut tx = c.begin().await?;
     let v = read_version(&mut tx).await?;
     let sql = format!(
-      "SELECT project, {}, status, last_seen_us, {}, {}, archived, {}, doc ->> 'dismissed' FROM runs WHERE project IS NOT NULL",
-      self.dialect.attr_json(&[claudash_proto::api::attrs::AGENT.to_owned()]),
+      "SELECT project, status, last_seen_us, {}, {}, archived, needs_you FROM runs WHERE project IS NOT NULL",
       self.dialect.attr_text(&[claudash_proto::api::attrs::PROJECT_ROOT.to_owned()]),
       self.dialect.attr_text(&[claudash_proto::api::attrs::PROJECT_NAME.to_owned()]),
-      self.dialect.attr_text(&[claudash_proto::api::attrs::TURN_ENDED.to_owned()]),
     );
     let mut rows = Vec::new();
     for r in sqlx::query(&sql).fetch_all(&mut *tx).await? {
-      let status: String = r.try_get(2)?;
+      let status: String = r.try_get(1)?;
       let status: claudash_proto::api::RunStatus = serde_json::from_value(serde_json::Value::String(status))?;
       // ->> gives SQL values: a non-string attr isn't a root or a name.
       let text = |i: usize| r.try_get::<Option<String>, _>(i).ok().flatten().filter(|s| !s.is_empty());
       rows.push((
         r.try_get::<String, _>(0)?,
         crate::projects::RunRow {
-          agent: json_agent(&r, 1),
           status,
-          last_seen_us: r.try_get(3)?,
-          root: text(4),
-          name: text(5),
-          archived: r.try_get::<i64, _>(6)? != 0,
-          turn_ended: json_true(&r, 7),
-          dismissed: json_true(&r, 8),
+          last_seen_us: r.try_get(2)?,
+          root: text(3),
+          name: text(4),
+          archived: r.try_get::<i64, _>(5)? != 0,
+          needs_you: r.try_get::<i64, _>(6)? != 0,
         },
       ));
     }
@@ -1043,6 +1031,7 @@ mod tests {
       archived_at: None,
       user_title: None,
       dismissed: false,
+      needs_you: false,
       lock: None,
       waiting_on: None,
       other_owners: vec![],
@@ -1087,6 +1076,8 @@ mod tests {
     // Back to schema 4, then open again: migration 5 runs on these runs.
     let mut c = s.write.acquire().await.unwrap();
     put_meta(&mut c, "schema", &serde_json::json!({"version": 4})).await.unwrap();
+    // Undo the later migrations' columns too, so they run again.
+    sqlx::raw_sql("DROP INDEX runs_needs_you; ALTER TABLE runs DROP COLUMN needs_you;").execute(&mut *c).await.unwrap();
     drop(c);
     drop(s);
     let s = SqliteStore::open(&path).await.unwrap();

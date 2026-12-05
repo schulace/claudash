@@ -29,7 +29,11 @@ project?: string | null, status?: Array<RunStatus>,
 /**
  * Not in a final state (done / error).
  */
-active?: boolean, started_after?: string | null, started_before?: string | null, 
+active?: boolean, 
+/**
+ * Only runs in "needs you" ([`RunSummary::needs_you`]).
+ */
+needs_you?: boolean, started_after?: string | null, started_before?: string | null, 
 /**
  * Last message after this time: "recently active", including long runs
  * that finished recently.

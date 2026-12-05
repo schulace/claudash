@@ -235,6 +235,12 @@ impl AlertEngine {
     &self.mutes
   }
 
+  /// Runs with an open (pending or firing) alert nobody acknowledged: in
+  /// "needs you" ([`crate::needs`]).
+  pub fn wanting_you(&self) -> std::collections::HashSet<RunId> {
+    self.open.values().filter(|a| !a.acked).map(|a| a.run_id).collect()
+  }
+
   pub fn has_open(&self, run: RunId) -> bool {
     self.open.keys().any(|(_, r)| *r == run)
   }

@@ -106,6 +106,10 @@ export function updateFor(
       return c.kind === "link_hosts"
         ? { update: "link_hosts", hosts: c.hosts }
         : null;
+    case "settings":
+      return c.kind === "settings"
+        ? { update: "settings", ...c.settings }
+        : null;
     case "ingest_rules":
     case "server":
     case "alert_rules":

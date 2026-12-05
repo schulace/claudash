@@ -41,6 +41,13 @@ waiting_on: RunRef | null,
  */
 dismissed: boolean, 
 /**
+ * It is in "needs you" (§10). Worked out by the server, and the only
+ * place that rule lives: the UI's strip, nav badge, project chips and
+ * group headers, [`ProjectInfo::needs_you`] and the MCP tools all count
+ * this flag.
+ */
+needs_you: boolean, 
+/**
  * The lock it waits for (status `queued`) or holds.
  */
 lock: RunLock | null, status: RunStatus, status_since: string, reason: string | null, first_seen: string, last_seen: string, 

@@ -16,7 +16,8 @@ use crate::runstate::{self, Applied, RunEvent, Touch, derive, status_level};
 use crate::store::sqlite::event_level;
 use crate::store::{BUCKET_WIDTHS, BucketDelta, Loaded, Op, PointRow, SeriesId, Store, merge_patch};
 use claudash_proto::api::{
-  Command, ErrorCode, EventView, LeaseId, MuteView, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo, attrs, events,
+  Command, ErrorCode, EventView, LeaseId, MuteView, NEEDS_YOU_FOR_MAX, NEEDS_YOU_FOR_MIN, Rejected, Reply, RunId, RunStatus, SeriesData,
+  SeriesInfo, ServerSettings, attrs, events,
 };
 use claudash_proto::ingest::{Batch, Body, Event, Level, Message, ReportedState, Value};
 use claudash_proto::rules::IngestRules;
@@ -153,6 +154,10 @@ struct Tx {
   project_roots: BTreeSet<RunId>,
   /// Projects whose counts or settings may have changed.
   touched_projects: BTreeSet<String>,
+  /// The timer: re-check "needs you" for the runs that have it, not only
+  /// the dirty ones, since a failure ages out without anything happening
+  /// to the run.
+  needs_aging: bool,
   /// Runs that got their first message of their own in this transaction
   /// (a new run in an archived project unarchives it).
   new_runs: BTreeSet<RunId>,
@@ -190,6 +195,11 @@ pub(super) struct Core {
   project_map: Arc<RwLock<ProjectMap>>,
   /// Shared with [`super::Engine`]: link hosts added from the UI.
   pub(super) added_link_hosts: Arc<RwLock<Vec<String>>>,
+  /// Shared with [`super::Engine`]: the server-wide settings.
+  pub(super) settings: Arc<RwLock<ServerSettings>>,
+  /// Work out "needs you" for every run at the next flush (after loading,
+  /// or when its setting changed).
+  needs_all: bool,
   /// Deleted runs whose rows the purge task removes.
   purge: mpsc::UnboundedSender<RunId>,
   /// Re-derive every run's project at the next flush (after loading).
@@ -237,6 +247,8 @@ impl Core {
       projects: BTreeMap::new(),
       project_map,
       added_link_hosts: Arc::default(),
+      settings: Arc::default(),
+      needs_all: true,
       recent_ids: RecentIds::default(),
       purge,
       rederive_all: true,
@@ -251,6 +263,8 @@ impl Core {
 
   fn load(&mut self, l: Loaded) {
     *self.added_link_hosts.write().unwrap_or_else(|e| e.into_inner()) = l.link_hosts;
+    *self.settings.write().unwrap_or_else(|e| e.into_inner()) = l.settings;
+    self.needs_all = true;
     self.runs.clear();
     self.by_ref.clear();
     self.series.clear();
@@ -349,6 +363,7 @@ impl Core {
       archived_at: None,
       user_title: None,
       dismissed: false,
+      needs_you: false,
       lock: None,
       waiting_on: None,
     };
@@ -785,6 +800,22 @@ impl Core {
         tx.changes.push(Change::LinkHosts(super::link_hosts(&self.cfg.link_hosts, &list)));
         Ok(Reply::Ok)
       }
+      Command::PutSettings(s) => {
+        if s.needs_you_for < NEEDS_YOU_FOR_MIN || s.needs_you_for > NEEDS_YOU_FOR_MAX {
+          return Err(err(ErrorCode::BadRequest, format!("needs_you_for must be between {NEEDS_YOU_FOR_MIN} and {NEEDS_YOU_FOR_MAX}")));
+        }
+        {
+          let mut cur = self.settings.write().unwrap_or_else(|e| e.into_inner());
+          if *cur == s {
+            return Ok(Reply::Ok);
+          }
+          *cur = s.clone();
+        }
+        tx.ops.push(Op::PutMeta { key: "settings".into(), doc: serde_json::to_value(&s).expect("settings serialize") });
+        tx.changes.push(Change::Settings(s));
+        self.needs_all = true;
+        Ok(Reply::Ok)
+      }
       Command::Unmute { target } => {
         if self.alerts.unmute(&target) {
           tx.mutes_dirty = true;
@@ -1026,6 +1057,7 @@ impl Core {
       tx.mutes_dirty = true;
       tx.changes.push(Change::Unmuted(target));
     }
+    tx.needs_aging = true;
   }
 
   fn evaluate_alerts(&mut self, tx: &mut Tx, now: Timestamp) {
@@ -1079,6 +1111,7 @@ impl Core {
     self.settle_waiting(tx, now);
     self.settle_superseded(tx, now);
     self.evaluate_alerts(tx, now);
+    self.settle_needs_you(tx, now);
 
     let alerts = std::mem::take(&mut tx.alerts);
     for a in alerts.changed {
@@ -1417,20 +1450,54 @@ impl Core {
     }
   }
 
+  /// `RunDoc.needs_you` ([`crate::needs`]) for the runs that may have
+  /// changed: dirty ones and those whose alerts changed; on the timer also
+  /// those that have it (only aging can clear it without a change); every
+  /// run after loading or a settings change. A run whose answer moved
+  /// becomes dirty, so it's stored, sent, and its project's counts follow.
+  fn settle_needs_you(&mut self, tx: &mut Tx, now: Timestamp) {
+    let max_age = self.settings.read().unwrap_or_else(|e| e.into_inner()).needs_you_for.as_std();
+    let alerted = self.alerts.wanting_you();
+    let ids: BTreeSet<RunId> = if std::mem::take(&mut self.needs_all) {
+      self.runs.keys().copied().collect()
+    } else {
+      let mut ids: BTreeSet<RunId> = tx.dirty_runs.iter().copied().chain(tx.alerts.changed.iter().map(|a| a.run_id)).collect();
+      if std::mem::take(&mut tx.needs_aging) {
+        ids.extend(self.runs.values().filter(|r| r.doc.needs_you).map(|r| r.id));
+      }
+      ids
+    };
+    for id in ids {
+      let Some(r) = self.runs.get(&id) else { continue };
+      let facts = crate::needs::Facts {
+        status: r.doc.status,
+        status_since: r.doc.status_since,
+        agent: attrs::is_agent(&r.doc.attrs),
+        turn_ended: attrs::turn_ended(&r.doc.attrs),
+        archived: r.doc.archived,
+        dismissed: r.doc.dismissed,
+        implicit: r.doc.implicit,
+        alerted: alerted.contains(&id),
+      };
+      let want = crate::needs::needs_you(&facts, now, max_age);
+      if r.doc.needs_you != want {
+        self.run_mut(tx, id).doc.needs_you = want;
+      }
+    }
+  }
+
   fn project_info(&self, id: &str) -> claudash_proto::api::ProjectInfo {
     let rows: Vec<projects::RunRow> = self
       .runs
       .values()
       .filter(|r| r.doc.project.as_deref() == Some(id))
       .map(|r| projects::RunRow {
-        agent: attrs::is_agent(&r.doc.attrs),
         status: r.doc.status,
         last_seen_us: r.last_seen_us,
         root: projects::attr_str(&r.doc.attrs, attrs::PROJECT_ROOT),
         name: projects::attr_str(&r.doc.attrs, attrs::PROJECT_NAME),
         archived: r.doc.archived,
-        dismissed: r.doc.dismissed,
-        turn_ended: attrs::turn_ended(&r.doc.attrs),
+        needs_you: r.doc.needs_you,
       })
       .collect();
     projects::info(id, self.projects.get(id), &rows)

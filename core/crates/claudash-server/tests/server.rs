@@ -966,6 +966,82 @@ async fn a_dismissed_run_stops_needing_you_until_its_status_changes() {
   s.stop().await;
 }
 
+/// One rule, one flag: `RunSummary.needs_you`, the `needs_you` filter and the
+/// project count always agree, failures age out on the server's own
+/// setting, and an open alert counts until it's acknowledged.
+#[tokio::test(flavor = "multi_thread")]
+async fn needs_you_is_one_flag_the_counts_and_filters_agree_on() {
+  let dir = tempfile::tempdir().unwrap();
+  let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+  let mut cfg = config(dir.path());
+  cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+  let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+  let c = Client::new(&s);
+  let flagged = || async {
+    let mut all: Vec<String> = c.runs(json!({})).await.into_iter().filter(|r| r.needs_you).map(|r| r.run.to_string()).collect();
+    let mut asked: Vec<String> = c.runs(json!({"needs_you": true})).await.into_iter().map(|r| r.run.to_string()).collect();
+    all.sort();
+    asked.sort();
+    assert_eq!(all, asked, "the filter is the flag");
+    let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
+    let counted: u32 = projects.iter().map(|p| p.needs_you).sum();
+    assert_eq!(counted as usize, all.len(), "the project counts are the flag");
+    all
+  };
+  let run = |r: &str, attrs: J| line(json!({"kind": "run", "run": r, "level": "info", "attrs": attrs}));
+  let state = |r: &str, st: &str| line(json!({"kind": "state", "run": r, "level": "info", "state": st}));
+  c.ingest(&run("train/fail", json!({"project": "p"}))).await;
+  c.ingest(&state("train/fail", "error")).await;
+  c.ingest(&run("claude-code/s", json!({"project": "p", "agent": true}))).await;
+  c.ingest(&state("claude-code/s", "idle")).await;
+  c.ingest(&run("train/ok", json!({"project": "q"}))).await;
+  c.ingest(&state("train/ok", "done")).await;
+  assert_eq!(flagged().await, ["train/fail"], "an agent that hasn't ended a turn waits quietly");
+
+  // The default: a failure stays 3 h.
+  let Reply::Settings(set) = c.rpc(json!({"query": {"q": "settings"}})).await else { panic!() };
+  assert_eq!(set.needs_you_for, claudash_proto::api::DEFAULT_NEEDS_YOU_FOR);
+  clock.advance(Duration::from_secs(2 * 3600));
+  s.engine.tick().await;
+  assert_eq!(flagged().await, ["train/fail"]);
+  clock.advance(Duration::from_secs(3600));
+  s.engine.tick().await;
+  assert!(flagged().await.is_empty(), "aged out without anything happening to it");
+
+  // Longer on the server's setting (every device sees the same), within limits.
+  let (code, _) = c.rpc_raw(json!({"command": {"cmd": "put_settings", "needs_you_for": "72h"}})).await;
+  assert_eq!(code, 400, "at most 48 h");
+  c.rpc(json!({"command": {"cmd": "put_settings", "needs_you_for": "1d"}})).await;
+  assert_eq!(flagged().await, ["train/fail"]);
+
+  // An agent's turn ended: it waits for you.
+  c.ingest(&run("claude-code/s", json!({"turn_ended": true}))).await;
+  assert_eq!(flagged().await, ["claude-code/s", "train/fail"]);
+  c.ingest(&state("claude-code/s", "running")).await;
+
+  // An open alert counts, whatever the status, until it's acknowledged.
+  c.ingest(&run("train-seg/nan", json!({"project": "q"}))).await;
+  c.ingest(&state("train-seg/nan", "running")).await;
+  c.ingest(&line(json!({"kind": "record", "run": "train-seg/nan", "level": "info", "fields": {"loss": "NaN"}}))).await;
+  s.engine.tick().await;
+  assert_eq!(flagged().await, ["train-seg/nan", "train/fail"], "running, but its loss blew up");
+  let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
+  let a = alerts.iter().find(|a| a.run.to_string() == "train-seg/nan").unwrap();
+  c.rpc(json!({"command": {"cmd": "ack_alert", "alert": a.id}})).await;
+  assert_eq!(flagged().await, ["train/fail"]);
+
+  // Kept across a restart.
+  s.stop().await;
+  let mut cfg = config(dir.path());
+  cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+  let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+  let c = Client::new(&s);
+  let Reply::Settings(set) = c.rpc(json!({"query": {"q": "settings"}})).await else { panic!() };
+  assert_eq!(set.needs_you_for.to_string(), "1day");
+  assert_eq!(c.runs(json!({"needs_you": true})).await.len(), 1);
+  s.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn waiting_in_the_queue_keeps_the_holder_alive() {
   let dir = tempfile::tempdir().unwrap();

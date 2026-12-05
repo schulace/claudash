@@ -33,6 +33,7 @@ const run = (
   archived_at: null,
   waiting_on: null,
   dismissed: false,
+  needs_you: false,
   lock: null,
   status: "running",
   status_since: "2026-11-23T10:00:00Z",
@@ -67,7 +68,6 @@ const projects = [
   proj(B, { priority: "low" }),
   proj(H, { priority: "hidden" }),
 ];
-const now = Date.parse("2026-11-23T12:00:00Z");
 
 describe("needs-you order", () => {
   test("project priority first, then oldest wait; hidden left out unless asked", () => {
@@ -75,37 +75,38 @@ describe("needs-you order", () => {
       run(1, "claude-code/low-old", {
         project: B,
         status: "idle",
-        attrs: { agent: true, turn_ended: true },
+        needs_you: true,
         status_since: "2026-11-23T08:00:00Z",
       }),
       run(2, "x/high-new", {
         project: A,
         status: "needs_input",
+        needs_you: true,
         status_since: "2026-11-23T11:50:00Z",
       }),
       run(3, "claude-code/high-old", {
         project: A,
         status: "idle",
-        attrs: { agent: true, turn_ended: true },
+        needs_you: true,
         status_since: "2026-11-23T11:00:00Z",
       }),
       run(4, "x/none", {
         project: null,
         status: "silent",
+        needs_you: true,
         status_since: "2026-11-23T09:00:00Z",
       }),
       run(5, "x/hidden", {
         project: H,
         status: "needs_input",
+        needs_you: true,
         status_since: "2026-11-23T07:00:00Z",
       }),
       run(6, "x/running", { project: A }),
     ];
     const prio = priorityLookup(projects);
-    expect(needsYouSorted(runs, prio, now).map((r) => r.id)).toEqual([
-      3, 2, 4, 1,
-    ]);
-    expect(needsYouSorted(runs, prio, now, true).map((r) => r.id)).toEqual([
+    expect(needsYouSorted(runs, prio).map((r) => r.id)).toEqual([3, 2, 4, 1]);
+    expect(needsYouSorted(runs, prio, true).map((r) => r.id)).toEqual([
       3, 2, 4, 1, 5,
     ]);
   });
@@ -210,18 +211,13 @@ describe("URL state", () => {
 });
 
 describe("inactive projects", () => {
-  test("no run that isn't over and nothing in needs you", () => {
-    const runs = [
-      run(1, "t/done", { project: "quiet", status: "done" }),
-      run(2, "t/old-fail", { project: "quiet", status: "error" }), // aged out of needs you
-      run(3, "t/a", { project: "busy", status: "done" }),
-      run(4, "t/b", { project: "busy", status: "running" }),
-      run(5, "t/new-fail", { project: "failed", status: "error" }),
-      run(6, "t/lost", { project: "lost", status: "lost" }),
-      run(7, "t/np", { status: "done" }),
+  test("by the server's counts: nothing active and nothing in needs you", () => {
+    const list = [
+      proj("quiet", { active: 0, needs_you: 0 }),
+      proj("busy", { active: 1, needs_you: 0 }),
+      proj("failed", { active: 0, needs_you: 1 }),
     ];
-    const needs = [runs[4]!];
-    expect([...inactiveProjects(runs, needs)]).toEqual(["quiet"]);
+    expect([...inactiveProjects(list)]).toEqual(["quiet"]);
   });
 });
 
@@ -322,20 +318,15 @@ describe("filter composition", () => {
   });
 });
 
-test("needs you: an open alert counts, archived never does", () => {
+test("needs you is the server's flag, nothing else", () => {
   const prio = priorityLookup([]);
-  const now = Date.parse("2026-11-23T10:05:00Z");
   const runs = [
-    run(1, "train/nan"),
-    run(2, "claude-code/s", { status: "needs_input" }),
-    run(3, "claude-code/old", {
-      status: "needs_input",
-      archived: true,
-    }),
-    run(4, "train/quiet-archived", { archived: true }),
+    // An open alert on a running job: the server flags it.
+    run(1, "train/nan", { needs_you: true }),
+    run(2, "claude-code/s", { status: "needs_input", needs_you: true }),
+    // Waiting for input but dismissed: the server doesn't.
+    run(3, "claude-code/old", { status: "needs_input", dismissed: true }),
+    run(4, "train/old-fail", { status: "error" }),
   ];
-  const alerted = new Set(["train/nan", "train/quiet-archived"]);
-  const ids = needsYouSorted(runs, prio, now, false, alerted).map((r) => r.id);
-  expect(ids.sort()).toEqual([1, 2]);
-  expect(needsYouSorted(runs, prio, now).map((r) => r.id)).toEqual([2]);
+  expect(needsYouSorted(runs, prio).map((r) => r.id)).toEqual([1, 2]);
 });

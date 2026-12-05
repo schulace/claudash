@@ -334,6 +334,7 @@ mod tests {
       archived_at: None,
       waiting_on: None,
       dismissed: false,
+      needs_you: false,
       lock: None,
       status,
       status_since: t(since),

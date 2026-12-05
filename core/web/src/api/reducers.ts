@@ -13,6 +13,7 @@ import type { RunFilter } from "../gen/RunFilter";
 import { globMatch } from "../lib/glob";
 import { sortProjects } from "../lib/projects";
 import { assertNever } from "../lib/exhaustive";
+import { isFinal } from "../lib/status";
 
 /** Cap on rows kept from live appends, so a long-open tab doesn't grow forever. */
 export const MAX_LIVE_POINTS = 20_000;
@@ -70,7 +71,8 @@ function runMatchesLocally(f: RunFilter, r: RunSummary): boolean {
   if (arch === "only" && !r.archived) return false;
   if (f.status && f.status.length > 0 && !f.status.includes(r.status))
     return false;
-  if (f.active && (r.status === "done" || r.status === "error")) return false;
+  if (f.active && isFinal(r.status)) return false;
+  if (f.needs_you && !r.needs_you) return false;
   if (
     f.last_seen_after &&
     Date.parse(r.last_seen.replace(/(\.\d{3})\d+/, "$1")) <
@@ -322,6 +324,10 @@ export function applyUpdate(
     case "link_hosts":
       return update.update === "link_hosts"
         ? { ...reply, hosts: update.hosts }
+        : reply;
+    case "settings":
+      return update.update === "settings"
+        ? { reply: "settings", ...stripTag(update) }
         : reply;
     default:
       return reply;

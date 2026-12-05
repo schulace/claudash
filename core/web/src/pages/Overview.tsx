@@ -11,14 +11,9 @@ import { Link, useSearchParams } from "react-router-dom";
 import type { RunSummary } from "../gen/RunSummary";
 import type { ProjectInfo } from "../gen/ProjectInfo";
 import { useCommand, useWatch } from "../api/hooks";
-import {
-  alertedRuns,
-  countByProject,
-  useNeedsYou,
-  useNeedsYouMaxAgeMs,
-} from "../api/needs";
+import { countByProject, useNeedsYou } from "../api/needs";
 import { touches, useViewPrefs } from "../lib/viewprefs";
-import { isFinal, isSystemRun, STATUS_COLOR } from "../lib/status";
+import { isActive, isFinal, isSystemRun, STATUS_COLOR } from "../lib/status";
 import {
   buildTree,
   countTree,
@@ -28,7 +23,7 @@ import {
   type RunNode,
   type Stack,
 } from "../lib/tree";
-import { useNow, useProgress, useResolvedView } from "../lib/hooks";
+import { useProgress, useResolvedView } from "../lib/hooks";
 import { seriesViewOf } from "../lib/views";
 import { toRfc3339 } from "../lib/time";
 import {
@@ -47,7 +42,6 @@ import {
   priorityLookup,
   projectName,
   type OverviewState,
-  type PriorityOf,
 } from "../lib/projects";
 import {
   Empty,
@@ -448,31 +442,28 @@ function RunsBlock({ runs, empty }: { runs: RunSummary[]; empty: ReactNode }) {
   );
 }
 
+/**
+ * A project's counts are the server's (`ProjectInfo`), as on its chip and
+ * in "hide inactive projects". Only a group the server has no project for
+ * ("No project", or one it hasn't listed yet) counts its own runs, by the
+ * same definitions and the same `needs_you` flag.
+ */
 function GroupHeader({
   name,
   priority,
   runs,
-  prio,
   onOpen,
   project,
 }: {
   name: string;
   priority: ProjectInfo["priority"];
   runs: RunSummary[];
-  prio: PriorityOf;
   onOpen?: () => void;
   project?: ProjectInfo;
 }) {
-  const active = runs.filter((r) => !isFinal(r.status)).length;
-  const maxAgeMs = useNeedsYouMaxAgeMs();
-  const needs = needsYouSorted(
-    runs,
-    prio,
-    Date.now(),
-    true,
-    undefined,
-    maxAgeMs,
-  ).length;
+  const active = project?.active ?? runs.filter(isActive).length;
+  const total = project?.runs ?? runs.length;
+  const needs = project?.needs_you ?? runs.filter((r) => r.needs_you).length;
   return (
     <div className="mb-1 flex flex-wrap items-baseline gap-2 border-b border-surface1 pb-1">
       <h3
@@ -486,7 +477,7 @@ function GroupHeader({
       </h3>
       {project?.archived && <ArchivedBadge />}
       <span className="text-xs text-muted">
-        {active} active · {runs.length} runs
+        {active} active · {total} runs
         {needs ? ` · ${needs} need you` : ""}
       </span>
       {onOpen && (
@@ -512,12 +503,10 @@ function GroupHeader({
 function Grouped({
   runs,
   projects,
-  prio,
   onSelect,
 }: {
   runs: RunSummary[];
   projects: readonly ProjectInfo[];
-  prio: PriorityOf;
   onSelect: (id: string) => void;
 }) {
   const groups = groupByProject(runs, projects);
@@ -532,7 +521,6 @@ function Grouped({
             name={g.name}
             priority={g.priority}
             runs={g.runs}
-            prio={prio}
             onOpen={() => onSelect(g.id ?? NO_PROJECT)}
             project={projects.find((p) => p.id === g.id)}
           />
@@ -621,8 +609,7 @@ function FocusBar({
   );
 }
 
-/** `needs`: the "Needs you" count shown below it (not the server's, which has no age limit). */
-function ProjectHeader({ p, needs }: { p: ProjectInfo; needs: number }) {
+function ProjectHeader({ p }: { p: ProjectInfo }) {
   const [edit, setEdit] = useState(false);
   return (
     <div className="mb-4 rounded-lg border border-surface0 bg-mantle p-3">
@@ -638,7 +625,8 @@ function ProjectHeader({ p, needs }: { p: ProjectInfo; needs: number }) {
         </h1>
         {p.archived && <ArchivedBadge />}
         <span className="text-xs text-muted">
-          {p.priority} · {p.active} active · {p.runs} runs · {needs} need you
+          {p.priority} · {p.active} active · {p.runs} runs · {p.needs_you} need
+          you
         </span>
         <Link to={logsHref({ project: p.id })} className="text-xs">
           logs
@@ -711,20 +699,24 @@ export function Overview() {
       limit: 200,
     }),
   });
+  // Every run the server flags in this view, so a project's or subtree's
+  // "Needs you" has all of them (an old failure with an open alert can be
+  // outside the finished window).
+  const flagged = useWatch({
+    q: "runs",
+    ...composeFilter(state, { needs_you: true, limit: 1000 }),
+  });
   // App-wide "Needs you" (also the "All" / "No project" badges and the nav).
   const allNeedsYou = useNeedsYou();
-  const maxAgeMs = useNeedsYouMaxAgeMs();
-  const openAlerts = useWatch({ q: "alerts", open_only: true });
-  const alerted = alertedRuns(openAlerts.data?.alerts ?? []);
   const focusW = useWatch(state.under ? { q: "run", run: state.under } : null);
   const focusRoot = focusW.data?.summary;
-  const now = useNow(10_000);
   const [undo, setUndo] = useState<Undoable | null>(null);
 
   const runs = useMemo(() => {
     // By id; later lists win (active over finished, the focused run last).
     const m = new Map(
       [
+        ...(flagged.data?.runs ?? []),
         ...(finished.data?.runs ?? []),
         ...(active.data?.runs ?? []),
         ...(focusRoot ? [focusRoot] : []),
@@ -742,7 +734,14 @@ export function Overview() {
         ),
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active.data, finished.data, focusRoot, state.project, state.under]);
+  }, [
+    active.data,
+    finished.data,
+    flagged.data,
+    focusRoot,
+    state.project,
+    state.under,
+  ]);
 
   const selectedProject =
     state.project && state.project !== NO_PROJECT
@@ -750,29 +749,24 @@ export function Overview() {
       : undefined;
   const showHidden = selectedProject?.priority === "hidden";
   // Unfiltered, "Needs you" is exactly the app-wide list the nav badge counts;
-  // narrowed to a project or subtree, the same rule over this view's runs.
+  // narrowed to a project or subtree, the flagged runs of this view.
   const filtered = state.project !== null || state.under !== null;
   const needs = filtered
-    ? needsYouSorted(
-        runs,
-        prio,
-        now,
-        showHidden || state.under !== null,
-        alerted,
-        maxAgeMs,
-      )
+    ? needsYouSorted(runs, prio, showHidden || state.under !== null)
     : allNeedsYou.runs;
   const allNeeds = allNeedsYou.runs.length;
-  const needsBy = useMemo(
-    () => countByProject(allNeedsYou.runs),
-    [allNeedsYou.runs],
-  );
+  // Chips: each project's count is the server's; "No project" (which the
+  // server has no project for) counts the app-wide list's.
+  const needsBy = useMemo(() => {
+    const m = new Map<string | null, number>(
+      projects.map((p) => [p.id, p.needs_you]),
+    );
+    m.set(null, countByProject(allNeedsYou.runs).get(null) ?? 0);
+    return m;
+  }, [projects, allNeedsYou.runs]);
   // All projects: those with nothing going on can be left out of the list
   // (not of "needs you": an inactive project has nothing there).
-  const inactive = useMemo(
-    () => inactiveProjects(runs, allNeedsYou.runs),
-    [runs, allNeedsYou.runs],
-  );
+  const inactive = useMemo(() => inactiveProjects(projects), [projects]);
   const hidingInactive =
     state.hideInactive && state.project === null && state.under === null;
   const listed = hidingInactive
@@ -802,9 +796,7 @@ export function Overview() {
         allNeeds={allNeeds}
         needsBy={needsBy}
       />
-      {selectedProject && (
-        <ProjectHeader p={selectedProject} needs={needs.length} />
-      )}
+      {selectedProject && <ProjectHeader p={selectedProject} />}
       <FocusBar
         state={state}
         set={set}
@@ -900,7 +892,6 @@ export function Overview() {
           <Grouped
             runs={listed}
             projects={projects}
-            prio={prio}
             onSelect={(project) => set({ project, under: null })}
           />
         ) : (

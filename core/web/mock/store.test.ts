@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Message } from "../src/gen/Message";
 import type { Change } from "./store";
-import { Store } from "./store";
+import { Store, needsYouRule } from "./store";
 import { newWatch, updateFor } from "./watch";
 
 const T0 = Date.parse("2026-11-23T10:00:00Z");
@@ -321,4 +321,40 @@ test("projects: settings alone don't make a project; the last run leaving sends 
       p1.ok.reply === "projects" &&
       p1.ok.projects.find((x) => x.id === "p/q")?.needs_you,
   ).toBe(0);
+});
+
+// The server's rule and this copy are both checked against these cases.
+test("the mock's needs-you rule matches the server's cases", async () => {
+  const file = (await Bun.file(
+    `${import.meta.dir}/../../crates/claudash-server/tests/needs_cases.json`,
+  ).json()) as {
+    cases: {
+      name: string;
+      status: Parameters<typeof needsYouRule>[0]["status"];
+      age_h: number;
+      max_h: number;
+      agent?: boolean;
+      turn_ended?: boolean;
+      archived?: boolean;
+      dismissed?: boolean;
+      implicit?: boolean;
+      alerted?: boolean;
+      needs_you: boolean;
+    }[];
+  };
+  for (const c of file.cases) {
+    // The mock has no implicit runs; the server never flags them.
+    if (c.implicit) continue;
+    const got = needsYouRule({
+      status: c.status,
+      ageMs: c.age_h * 3_600_000,
+      maxAgeMs: c.max_h * 3_600_000,
+      agent: c.agent ?? false,
+      turnEnded: c.turn_ended ?? false,
+      archived: c.archived ?? false,
+      dismissed: c.dismissed ?? false,
+      alerted: c.alerted ?? false,
+    });
+    expect([c.name, got]).toEqual([c.name, c.needs_you]);
+  }
 });

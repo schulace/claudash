@@ -1,6 +1,7 @@
-//! Projects (§7a): counts per project, display order, and which runs need
-//! the user. Pure; used by both the query (rows read from the store) and
-//! the engine (live updates from memory), so both agree.
+//! Projects (§7a): counts per project, display order. Pure; used by both
+//! the query (rows read from the store) and the engine (live updates from
+//! memory), so both agree. Whether a run needs you is decided in
+//! [`crate::needs`]; this only counts the flag.
 
 use crate::docs::ProjectDoc;
 use claudash_proto::Attrs;
@@ -8,17 +9,6 @@ use claudash_proto::api::{ProjectInfo, ProjectPriority, RunStatus, attrs};
 use jiff::Timestamp;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// Does a run in this state need the user? Idle only for an agent
-/// ([`attrs::is_agent`]) once a turn ended (`turn_ended`): a session just
-/// opened, not yet given anything, doesn't; idle elsewhere is just idle.
-pub fn needs_you(agent: bool, status: RunStatus, turn_ended: bool) -> bool {
-  match status {
-    RunStatus::NeedsInput | RunStatus::Error | RunStatus::Silent | RunStatus::Lost => true,
-    RunStatus::Idle => agent && turn_ended,
-    _ => false,
-  }
-}
 
 /// A run's own project: a non-empty string `attrs.project`.
 pub fn own_project(a: &Attrs) -> Option<String> {
@@ -32,18 +22,14 @@ pub fn attr_str(a: &Attrs, key: &str) -> Option<String> {
 /// What a project's aggregate needs from one run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunRow {
-  /// An agent session ([`attrs::is_agent`]).
-  pub agent: bool,
   pub status: RunStatus,
   pub last_seen_us: i64,
   pub root: Option<String>,
   pub name: Option<String>,
-  /// Archived itself or by its project: not active, doesn't need you.
+  /// Archived itself or by its project: not active.
   pub archived: bool,
-  /// Dismissed from "needs you" until its status changes.
-  pub dismissed: bool,
-  /// An agent finished a turn ([`attrs::turn_ended`]).
-  pub turn_ended: bool,
+  /// In "needs you" ([`crate::needs`]).
+  pub needs_you: bool,
 }
 
 /// Aggregate one project's runs.
@@ -54,10 +40,10 @@ pub fn info<'a>(id: &str, settings: Option<&ProjectDoc>, runs: impl IntoIterator
   let mut named: Option<(i64, String)> = None;
   for r in runs {
     n += 1;
-    if !r.archived && !crate::docs::is_final(r.status) {
+    if !r.archived && !r.status.is_final() {
       active += 1;
     }
-    if !r.archived && !r.dismissed && needs_you(r.agent, r.status, r.turn_ended) {
+    if r.needs_you {
       needs += 1;
     }
     last = Some(last.map_or(r.last_seen_us, |l| l.max(r.last_seen_us)));
@@ -113,23 +99,22 @@ pub fn is_hidden(settings: &BTreeMap<String, ProjectDoc>, project: Option<&str>)
 mod tests {
   use super::*;
 
-  /// `source`: "agent" for an agent session, anything else for a job.
-  fn row(source: &str, status: RunStatus, t: i64, name: Option<&str>, root: Option<&str>) -> RunRow {
+  /// `_source` only labels the row; `needs_you` is set as the engine would
+  /// for a job in that status.
+  fn row(_source: &str, status: RunStatus, t: i64, name: Option<&str>, root: Option<&str>) -> RunRow {
     RunRow {
-      agent: source == "agent",
       status,
       last_seen_us: t,
       root: root.map(str::to_owned),
       name: name.map(str::to_owned),
       archived: false,
-      dismissed: false,
-      turn_ended: false,
+      needs_you: matches!(status, RunStatus::NeedsInput | RunStatus::Error | RunStatus::Silent | RunStatus::Lost),
     }
   }
 
   #[test]
   fn counts_and_names() {
-    let ended = RunRow { turn_ended: true, ..row("agent", RunStatus::Idle, 1, Some("old"), Some("c:/a")) };
+    let ended = RunRow { needs_you: true, ..row("agent", RunStatus::Idle, 1, Some("old"), Some("c:/a")) };
     let rows = [
       ended,
       row("train-seg", RunStatus::Idle, 2, None, Some("/home/a")),
@@ -137,10 +122,7 @@ mod tests {
       row("train-seg", RunStatus::Running, 4, None, None),
     ];
     let p = info("github.com/me/claudash", None, &rows);
-    assert_eq!((p.runs, p.active, p.needs_you), (4, 3, 2), "the agent's idle and the error need you; train idle doesn't");
-    // a session just opened (no turn ended yet) waits without needing you
-    let fresh = [row("agent", RunStatus::Idle, 1, None, None)];
-    assert_eq!(info("x", None, &fresh).needs_you, 0);
+    assert_eq!((p.runs, p.active, p.needs_you), (4, 3, 2), "the runs flagged as needing you");
     assert_eq!(p.name, "claudash", "the most recent project_name");
     assert_eq!(p.roots, ["/home/a", "c:/a"]);
     assert_eq!(p.last_seen, Some(crate::clock::from_us(4)));
@@ -148,9 +130,10 @@ mod tests {
     let p = info("github.com/me/claudash", Some(&s), &rows);
     assert_eq!((p.name.as_str(), p.priority), ("Dash!", ProjectPriority::High));
     assert_eq!(info("c:/x/proj", None, &[row("t", RunStatus::Running, 1, None, None)]).name, "proj");
-    // Archived runs count as runs, but not as active or needing you.
+    // Archived runs count as runs, but not as active (nor flagged).
     let mut archived = row("agent", RunStatus::NeedsInput, 5, None, None);
     archived.archived = true;
+    archived.needs_you = false;
     let p = info("x", None, &[archived]);
     assert_eq!((p.runs, p.active, p.needs_you), (1, 0, 0));
   }

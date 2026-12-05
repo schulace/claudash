@@ -21,7 +21,6 @@ import {
   toDurationString,
 } from "./time";
 import { buildTree } from "./tree";
-import { needsYou } from "./status";
 import type { RunSummary } from "../gen/RunSummary";
 
 describe("display", () => {
@@ -185,6 +184,7 @@ const run = (
   archived_at: null,
   waiting_on: null,
   dismissed: false,
+  needs_you: false,
   lock: null,
   status,
   status_since: since,
@@ -196,7 +196,7 @@ const run = (
   latest: {},
 });
 
-describe("tree and needs-you", () => {
+describe("tree", () => {
   test("nests under owners; missing owners become roots that remember them", () => {
     const t = buildTree([
       run(1, "cc/a", null),
@@ -229,26 +229,6 @@ describe("tree and needs-you", () => {
   test("owner cycles don't hang or drop runs", () => {
     const t = buildTree([run(1, "a/a", "b/b"), run(2, "b/b", "a/a")]);
     expect(t.length + t.reduce((s, n) => s + n.children.length, 0)).toBe(2);
-  });
-  test("needs-you: the right states, oldest first, old errors dropped", () => {
-    const now = Date.parse("2026-11-23T12:00:00Z");
-    const list = needsYou(
-      [
-        {
-          ...run(1, "claude-code/1", null, "idle", "2026-11-23T11:00:00Z"),
-          attrs: { agent: true, turn_ended: true },
-        },
-        // a session just opened, no turn ended yet: waits without needing you
-        run(7, "claude-code/fresh", null, "idle", "2026-11-23T08:00:00Z"),
-        run(6, "train/idle", null, "idle", "2026-11-23T09:00:00Z"), // idle only counts for agents
-        run(2, "a/2", null, "needs_input", "2026-11-23T10:00:00Z"),
-        run(3, "a/3", null, "running"),
-        run(4, "a/4", null, "error", "2026-11-20T10:00:00Z"),
-        run(5, "a/5", null, "lost", "2026-11-23T11:30:00Z"),
-      ],
-      now,
-    );
-    expect(list.map((r) => r.id)).toEqual([2, 1, 5]);
   });
 });
 

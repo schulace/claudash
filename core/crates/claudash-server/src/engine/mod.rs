@@ -20,7 +20,7 @@ use crate::runstate::Defaults;
 use crate::store::Store;
 use claudash_proto::api::{
   AlertRuleView, ApiError, Command, ErrorCode, EventView, FieldInfo, LeaseView, LinkHost, MuteTarget, MuteView, Reply, ResourceView, RunId,
-  RunSummary, SeriesData, SeriesInfo, ServerInfo,
+  RunSummary, SeriesData, SeriesInfo, ServerInfo, ServerSettings,
 };
 use claudash_proto::ingest::Batch;
 use claudash_proto::rules::{View, ViewScope};
@@ -63,6 +63,7 @@ pub enum Change {
   Unmuted(MuteTarget),
   Project(claudash_proto::api::ProjectInfo),
   LinkHosts(Vec<LinkHost>),
+  Settings(ServerSettings),
 }
 
 /// Everything one transaction changed.
@@ -199,6 +200,9 @@ pub struct Engine {
   /// Link hosts added from the UI (`Command::SetLinkHost`); the writer
   /// task changes it, queries read it.
   added_link_hosts: Arc<RwLock<Vec<String>>>,
+  /// Server-wide settings (`Command::PutSettings`); the writer task
+  /// changes them, queries read them.
+  settings: Arc<RwLock<ServerSettings>>,
 }
 
 /// The link allowlist: the config's hosts, then the ones added from the UI.
@@ -233,9 +237,10 @@ impl Engine {
     tokio::spawn(purge_task(store.clone(), purge_rx));
     let core = core::Core::new(store.clone(), clock.clone(), cfg.clone(), loaded, tx.downgrade(), purge, project_map.clone());
     let added_link_hosts = core.added_link_hosts.clone();
+    let settings = core.settings.clone();
     tokio::spawn(core::run(core, rx, bus.clone(), cfg.tick));
     let rules = RwLock::new(cfg.rule_views(&cfg.rules));
-    let engine = Arc::new(Engine { store, tx, bus, clock, info, cfg, rules, project_map, added_link_hosts });
+    let engine = Arc::new(Engine { store, tx, bus, clock, info, cfg, rules, project_map, added_link_hosts, settings });
     // Persist config-declared resources and settle states once.
     engine.tick().await;
     Ok(engine)
@@ -256,6 +261,11 @@ impl Engine {
   /// The link allowlist in effect.
   pub fn link_hosts(&self) -> Vec<LinkHost> {
     link_hosts(&self.cfg.link_hosts, &self.added_link_hosts.read().unwrap_or_else(|e| e.into_inner()))
+  }
+
+  /// The server-wide settings in effect.
+  pub fn settings(&self) -> ServerSettings {
+    self.settings.read().unwrap_or_else(|e| e.into_inner()).clone()
   }
 
   /// How often a waiting `acquire` renews its queued request.
