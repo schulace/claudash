@@ -26,6 +26,7 @@ claudash-server = { path = "core/crates/claudash-server" }
 claudash-relay = { path = "core/crates/claudash-relay" }
 claudash-mcp = { path = "core/crates/claudash-mcp" }
 claudash-claude-code = { path = "adapters/claude-code" }
+claudash-pi = { path = "adapters/pi" }
 ts-rs = { version = "12", features = ["serde-json-impl", "jiff-impl", "no-serde-warnings"] }
 
 # No debug info in dev and test builds: nothing here uses a debugger, and it

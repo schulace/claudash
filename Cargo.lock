@@ -324,6 +324,7 @@ dependencies = [
  "anyhow",
  "clap",
  "claudash-claude-code",
+ "claudash-pi",
  "claudash-relay",
  "claudash-server",
  "dirs",
@@ -363,6 +364,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "claudash-pi"
+version = "0.1.0"
+dependencies = [
+ "claudash-proto",
+ "claudash-relay",
 ]
 
 [[package]]

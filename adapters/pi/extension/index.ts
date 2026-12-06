@@ -151,7 +151,10 @@ export default function claudash(pi: ExtensionAPI) {
     const attrs: Json = {
       ...modelAttrs(ctx),
       cwd: ctx.cwd,
-      surface: ctx.mode === "tui" ? "pi" : `pi ${ctx.mode}`,
+      // A GUI host (pi-web, pi Desktop) names itself through these: its
+      // badge, and a link template like https://host/?session={id}.
+      surface: process.env.CLAUDASH_PI_SURFACE ?? (ctx.mode === "tui" ? "pi" : `pi ${ctx.mode}`),
+      ...(process.env.CLAUDASH_PI_SESSION_URL ? { session_url: process.env.CLAUDASH_PI_SESSION_URL.replaceAll("{id}", sm.getSessionId()) } : {}),
       resume: `cd "${ctx.cwd}" && pi --session ${sm.getSessionId()}`,
       turn_ended: false,
       ...(sm.getSessionName() ? { session_title: sm.getSessionName() } : {}),
@@ -225,6 +228,19 @@ export default function claudash(pi: ExtensionAPI) {
       msg({ kind: "event", name: "tool_use", msg: oneLine(detail ? `${name}: ${detail}` : name, MSG_LEN), attrs: { tool: name } }),
       ...(waiting ? [] : [state("running")]),
     ]);
+  });
+
+  // Hosts like pi-web run many sessions in one process, so process.env can
+  // only hold one session's id. Give each shell command this session's own,
+  // in front of the command (`tool_execution_start` above already recorded
+  // the command as the model wrote it).
+  pi.on("tool_call", async (event) => {
+    if (!run) return undefined;
+    const input = event.input as { command?: unknown };
+    if (typeof input.command !== "string") return undefined;
+    if (event.toolName === "bash") input.command = `export CLAUDASH_OWNER='${run}' CLAUDASH_AGENT=${SOURCE}; unset CLAUDE_CODE_SESSION_ID CLAUDECODE\n${input.command}`;
+    else if (event.toolName === "powershell") input.command = `$env:CLAUDASH_OWNER='${run}'; $env:CLAUDASH_AGENT='${SOURCE}'; Remove-Item Env:CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue\n${input.command}`;
+    return undefined;
   });
 
   pi.on("ui_prompt_start", async (event) => {

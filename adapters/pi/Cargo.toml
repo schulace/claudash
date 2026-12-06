@@ -1,0 +1,10 @@
+[package]
+name = "claudash-pi"
+description = "claudash adapter for pi (pi.dev): finds the pi session a shell runs in; the pi extension in extension/ reports the session itself"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+claudash-relay.workspace = true
+claudash-proto.workspace = true

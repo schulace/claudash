@@ -13,6 +13,7 @@ path = "src/main.rs"
 claudash-server.workspace = true
 claudash-relay.workspace = true
 claudash-claude-code.workspace = true
+claudash-pi.workspace = true
 tokio.workspace = true
 clap.workspace = true
 anyhow.workspace = true

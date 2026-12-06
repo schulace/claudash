@@ -29,8 +29,10 @@ enum Cmd {
   Configure(configure::ConfigureArgs),
 }
 
-/// The agent adapters linked into this binary.
-static ADAPTERS: &[&dyn claudash_relay::agents::Adapter] = &[&claudash_claude_code::ClaudeCode];
+/// The agent adapters linked into this binary. pi comes first: pi started
+/// from a Claude Code shell inherits its session id, and the innermost agent
+/// owns the command.
+static ADAPTERS: &[&dyn claudash_relay::agents::Adapter] = &[&claudash_pi::Pi, &claudash_claude_code::ClaudeCode];
 
 #[derive(Args)]
 struct Relay {
