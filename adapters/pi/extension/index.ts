@@ -8,6 +8,12 @@
 // passes to commands: `claudash relay run` and `relay describe` started by
 // the agent then nest under (or describe) this session.
 //
+// Nudges: it listens on 127.0.0.1 (a port and token of its own) and
+// registers that inbox with the relay daemon (POST /inbox). When a job of
+// this session goes silent, lost or fails, the daemon posts a short message
+// there, and it goes to the agent as a custom message: steering a running
+// turn, or starting one when idle.
+//
 // Load it with `pi -e <this file>`, or list this directory under
 // `extensions` in ~/.pi/agent/settings.json.
 
@@ -15,9 +21,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 
 const SOURCE = "pi";
 const INGEST = process.env.CLAUDASH_RELAY_INGEST ?? "http://127.0.0.1:7702/ingest";
+const INBOX = process.env.CLAUDASH_RELAY_INBOX ?? INGEST.replace(/\/ingest$/, "/inbox");
+const NUDGE_MAX = 16_000;
 const CLAUDASH = process.env.CLAUDASH_BIN ?? "claudash";
 // Agent sessions send no heartbeats; a long turn can go quiet for minutes.
 const EXPECT = "30m";
@@ -118,6 +128,77 @@ export default function claudash(pi: ExtensionAPI) {
   const state = (st: string, reason?: string, level = "info"): Json => msg({ kind: "state", state: st, level, ...(reason ? { reason } : {}) });
   const meta = (attrs: Json, title?: string): Json => msg({ kind: "run", attrs, expect: EXPECT, ...(title ? { title } : {}) });
 
+  // ---- nudges: an inbox the relay daemon posts to ----
+
+  const token = randomUUID();
+  let inboxUrl: Promise<string> | undefined;
+
+  function startInbox(): Promise<string> {
+    inboxUrl ??= new Promise((resolve, reject) => {
+      const server = createServer((req, res) => {
+        if (req.method !== "POST" || req.headers.authorization !== `Bearer ${token}`) {
+          res.writeHead(403).end();
+          return;
+        }
+        let body = "";
+        req.setEncoding("utf8");
+        req.on("data", (c: string) => {
+          body += c;
+          if (body.length > NUDGE_MAX) req.destroy();
+        });
+        req.on("error", () => {});
+        req.on("end", () => {
+          // Nothing here may throw: an exception in this callback would take pi down.
+          try {
+            let text = "";
+            try {
+              text = String((JSON.parse(body) as { text?: unknown }).text ?? "");
+            } catch {
+              // not JSON: refused below
+            }
+            if (!text) {
+              res.writeHead(400).end();
+              return;
+            }
+            // Returns nothing: the message is queued (steering a running
+            // turn) or starts a turn when idle.
+            pi.sendMessage({ customType: "claudash", content: text, display: true }, { triggerTurn: true, deliverAs: "steer" });
+            res.writeHead(204).end();
+          } catch {
+            try {
+              res.writeHead(500).end();
+            } catch {
+              // the connection is gone
+            }
+          }
+        });
+      });
+      // Before listening this fails the start; later it's a no-op, but the
+      // listener keeps a server error from crashing pi.
+      server.on("error", reject);
+      // Loopback only; the token keeps other local processes from posting.
+      server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}/nudge`));
+      server.unref(); // never keeps pi alive
+    });
+    return inboxUrl;
+  }
+
+  // Tell the daemon where this session takes nudges (`on: false` forgets it).
+  async function registerInbox(r: string, on: boolean): Promise<void> {
+    if (!r) return;
+    try {
+      const address = on ? { url: await startInbox(), token } : null;
+      await fetch(INBOX, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ run: r, adapter: SOURCE, address }),
+        signal: AbortSignal.timeout(2000),
+      });
+    } catch {
+      // no daemon (or an older one): no nudges; tried again after each turn
+    }
+  }
+
   function modelAttrs(ctx: ExtensionContext): Json {
     const a: Json = { agent: ctx.model?.id ?? true };
     if (ctx.thinkingLevel && ctx.thinkingLevel !== "off") a.effort = ctx.thinkingLevel;
@@ -137,7 +218,10 @@ export default function claudash(pi: ExtensionAPI) {
 
   pi.on("session_start", async (event, ctx) => {
     const sm = ctx.sessionManager;
+    const previous = run;
     run = `${SOURCE}/${sm.getSessionId()}`;
+    if (previous && previous !== run) void registerInbox(previous, false);
+    void registerInbox(run, true);
     process.env.CLAUDASH_OWNER = run;
     process.env.CLAUDASH_AGENT = SOURCE;
     // pi started from a Claude Code shell inherits that session's ids, and
@@ -266,6 +350,7 @@ export default function claudash(pi: ExtensionAPI) {
   pi.on("agent_settled", async (event) => {
     if (!run) return;
     waiting = false;
+    void registerInbox(run, true); // a daemon started (or restarted) since
     if (lastError && !event.aborted) {
       post([meta({ turn_ended: true }), state("error", oneLine(lastError, MSG_LEN), "error")]);
     } else {
@@ -277,7 +362,10 @@ export default function claudash(pi: ExtensionAPI) {
   pi.on("session_shutdown", async (event) => {
     if (!run) return;
     // A reload keeps the same session; anything else ends it in this process.
-    if (event.reason !== "reload") post([state("done")]);
+    if (event.reason !== "reload") {
+      post([state("done")]);
+      await registerInbox(run, false);
+    }
     await flushNow(1500);
   });
 }

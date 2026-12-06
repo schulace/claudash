@@ -991,6 +991,15 @@ an agent session when one of its jobs goes `silent`, `lost` or `error`
   `(run, status, status_since)`, remembered a day in `<state>/nudges.json`.
 - **Delivery** is the adapter's (`Adapter::deliver`), one message per
   session per pass, and each told job gets a `nudged_agent` event.
+- **Registering from outside a hook**: an adapter whose code runs inside
+  the agent (the pi extension) posts its inbox to the daemon's HTTP
+  listener, `POST /inbox {run, adapter, address}` (`address: null`
+  forgets it).
+- **Nearest session only**: a job is told to the nearest session above it
+  with an inbox (pi started from a Claude Code shell: pi's jobs go to pi).
+  The daemon also lists the agent runs under each inbox's session for this.
+- **pi**: the extension's own `127.0.0.1` listener (port and token in the
+  address); it hands the text to `pi.sendMessage` (steer, or start a turn).
 - **Claude Code**: JSON lines on the session's pipe/socket, an `auth` line
   then a `user` message. It lands between tool calls or starts a turn when
   idle; the agent sees it as a message from another session. The daemon

@@ -243,26 +243,66 @@ fn adapter_named(name: &str) -> Option<&'static dyn Adapter> {
   agents::adapters().iter().copied().find(|a| a.name() == name)
 }
 
+/// What one inbox's session has under it: its runs in trouble, and the
+/// agent sessions under it (another adapter's session it started, e.g. pi
+/// run from a Claude Code shell, or a subagent).
+struct Under {
+  troubles: Vec<RunSummary>,
+  agents: HashSet<RunRef>,
+}
+
+async fn runs_under(client: &Client, session: &RunRef, filter: RunFilter) -> Option<Vec<RunSummary>> {
+  let filter = RunFilter { descendants_of: Some(session.clone()), ..filter };
+  match client.call(&Request::Query(Query::Runs(filter)), QUERY_TIMEOUT).await {
+    Ok(Reply::Runs { runs }) => Some(runs),
+    Ok(_) => None,
+    Err(e) => {
+      tracing::debug!(%session, "nudges: can't list the session's runs: {e}");
+      None
+    }
+  }
+}
+
+/// Each job is told to the nearest session above it that has an inbox: an
+/// inbox's troubles leave out those of any inbox's session under it (pi
+/// started from a Claude Code shell tells pi, not the Claude session).
+fn nearest_only(inbox: &RunRef, under: &HashMap<RunRef, Under>) -> Vec<RunSummary> {
+  let Some(mine) = under.get(inbox) else { return Vec::new() };
+  let theirs: HashSet<&RunRef> = under
+    .iter()
+    .filter(|(run, _)| *run != inbox && mine.agents.contains(*run))
+    .flat_map(|(run, u)| std::iter::once(run).chain(u.troubles.iter().map(|r| &r.run)))
+    .collect();
+  mine.troubles.iter().filter(|r| !theirs.contains(&r.run)).cloned().collect()
+}
+
 /// One pass over the registered inboxes. `failures` counts failed
 /// deliveries per inbox, across passes.
 async fn nudge_once(client: &Client, server: &str, state_dir: &Path, pipeline: &Pipeline, failures: &mut HashMap<RunRef, u32>) {
   let mut told = Told::load(state_dir);
   let mut changed = false;
-  for inbox in inboxes(state_dir) {
-    let Some(adapter) = adapter_named(&inbox.adapter) else { continue };
-    let filter = RunFilter {
-      descendants_of: Some(inbox.run.clone()),
-      status: vec![RunStatus::Silent, RunStatus::Lost, RunStatus::Error],
+  let all = inboxes(state_dir);
+  let mut under = HashMap::new();
+  for inbox in &all {
+    let trouble = RunFilter { status: vec![RunStatus::Silent, RunStatus::Lost, RunStatus::Error], ..Default::default() };
+    let Some(troubles) = runs_under(client, &inbox.run, trouble).await else { continue };
+    let agent = RunFilter {
+      attrs: vec![claudash_proto::api::AttrFilter {
+        path: vec![attrs::AGENT.into()],
+        op: claudash_proto::api::AttrOp::Exists,
+        value: serde_json::Value::Null,
+      }],
       ..Default::default()
     };
-    let runs = match client.call(&Request::Query(Query::Runs(filter)), QUERY_TIMEOUT).await {
-      Ok(Reply::Runs { runs }) => runs,
-      Ok(_) => continue,
-      Err(e) => {
-        tracing::debug!(session = %inbox.run, "nudges: can't list the session's jobs: {e}");
-        continue;
-      }
-    };
+    let agents = runs_under(client, &inbox.run, agent).await.unwrap_or_default().into_iter().map(|r| r.run).collect();
+    under.insert(inbox.run.clone(), Under { troubles, agents });
+  }
+  for inbox in all {
+    let Some(adapter) = adapter_named(&inbox.adapter) else { continue };
+    if !under.contains_key(&inbox.run) {
+      continue;
+    }
+    let runs = nearest_only(&inbox.run, &under);
     let now = Timestamp::now();
     let jobs = pick(&runs, &inbox, &told.set(), now);
     if jobs.is_empty() {
@@ -414,6 +454,29 @@ mod tests {
     // Within the grace period only the silent job is told.
     assert_eq!(names(&pick(&runs, &inbox(), &HashSet::new(), t("10:31:00"))), vec!["train/q"]);
     assert_eq!(names(&pick(&runs, &inbox(), &HashSet::new(), t("10:31:31"))), vec!["train/f", "train/q"]);
+  }
+
+  /// pi started from a Claude Code shell: pi's job is told to pi only; the
+  /// Claude session keeps its own job and one under its subagent (no inbox).
+  #[test]
+  fn the_nearest_session_with_an_inbox_is_told() {
+    let claude: RunRef = "claude-code/s".parse().unwrap();
+    let pi: RunRef = "pi/p".parse().unwrap();
+    let own = job("train/own", "claude-code/s", RunStatus::Error, "10:30:00");
+    let by_sub = job("train/sub", "claude-code/s/a1", RunStatus::Lost, "10:30:00");
+    let pis = job("bash/pi-job", "pi/p", RunStatus::Error, "10:30:00");
+    let mut under = HashMap::new();
+    under.insert(
+      claude.clone(),
+      Under {
+        troubles: vec![own.clone(), by_sub.clone(), pis.clone()],
+        agents: ["pi/p", "claude-code/s/a1"].iter().map(|r| r.parse().unwrap()).collect(),
+      },
+    );
+    under.insert(pi.clone(), Under { troubles: vec![pis.clone()], agents: HashSet::new() });
+    let names = |v: Vec<RunSummary>| v.into_iter().map(|r| r.run.to_string()).collect::<Vec<_>>();
+    assert_eq!(names(nearest_only(&claude, &under)), vec!["train/own", "train/sub"]);
+    assert_eq!(names(nearest_only(&pi, &under)), vec!["bash/pi-job"]);
   }
 
   #[test]

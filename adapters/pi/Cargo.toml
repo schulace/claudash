@@ -8,3 +8,5 @@ license.workspace = true
 [dependencies]
 claudash-relay.workspace = true
 claudash-proto.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true

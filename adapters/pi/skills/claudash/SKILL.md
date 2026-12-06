@@ -81,7 +81,9 @@ claudash relay adopt pi/<old session id>      # or claude-code/<id>
 ## Jobs that went wrong
 
 A job of yours that goes silent, lost or fails sits in the user's "needs
-you" list. Look into it: read its log, and fix or restart it if that's
+you" list. If the relay daemon runs on this machine, it also messages you
+about it ("[claudash, automated] …"); a failure waits 90 s first, so a
+failure you saw yourself can be dismissed before that. Look into it: read its log, and fix or restart it if that's
 yours to do. If it needs the user's decision, tell them. Once dealt with,
 clear it and say what you did:
 

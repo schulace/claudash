@@ -96,6 +96,34 @@ struct HttpState {
   pipeline: Pipeline,
   owner: Option<RunRef>,
   relay: String,
+  state_dir: PathBuf,
+}
+
+/// `POST /inbox`: an agent session's inbox, for nudges ([`crate::nudge`]),
+/// from an adapter that has no hook process of its own to write it (the pi
+/// extension lives inside pi). `address: null` forgets it.
+#[derive(serde::Deserialize)]
+struct InboxReq {
+  run: RunRef,
+  adapter: String,
+  #[serde(default)]
+  address: Option<serde_json::Value>,
+}
+
+async fn http_inbox(State(st): State<HttpState>, Json(req): Json<InboxReq>) -> StatusCode {
+  match req.address {
+    Some(a) if !a.is_null() => match crate::nudge::register(&st.state_dir, &req.run, &req.adapter, a) {
+      Ok(()) => StatusCode::NO_CONTENT,
+      Err(e) => {
+        tracing::warn!(run = %req.run, "inbox not registered: {e:#}");
+        StatusCode::INTERNAL_SERVER_ERROR
+      }
+    },
+    _ => {
+      crate::nudge::unregister(&st.state_dir, &req.run);
+      StatusCode::NO_CONTENT
+    }
+  }
 }
 
 #[derive(Serialize)]
@@ -117,7 +145,12 @@ async fn http_health(State(st): State<HttpState>) -> Json<serde_json::Value> {
 }
 
 fn router(st: HttpState) -> Router {
-  Router::new().route("/", post(http_ingest)).route("/ingest", post(http_ingest)).route("/health", get(http_health)).with_state(st)
+  Router::new()
+    .route("/", post(http_ingest))
+    .route("/ingest", post(http_ingest))
+    .route("/inbox", post(http_inbox))
+    .route("/health", get(http_health))
+    .with_state(st)
 }
 
 async fn udp_loop(sock: UdpSocket, pipeline: Pipeline, owner: Option<RunRef>, errors: Arc<ErrorReporter>, mut stop: watch::Receiver<bool>) {
@@ -335,7 +368,8 @@ pub async fn daemon(ctx: &Ctx, env: &dyn Env, stop: Option<watch::Receiver<bool>
     let l = tokio::net::TcpListener::bind(a).await.with_context(|| format!("binding HTTP {a}"))?;
     http_bound = Some(l.local_addr()?.to_string());
     tracing::info!("listening on http://{}", l.local_addr()?);
-    let app = router(HttpState { pipeline: pipeline.clone(), owner: owner.clone(), relay: relay.clone() });
+    let app =
+      router(HttpState { pipeline: pipeline.clone(), owner: owner.clone(), relay: relay.clone(), state_dir: ctx.state_dir.clone() });
     let mut rx = stop_rx.clone();
     tasks.push(tokio::spawn(async move {
       let _ = axum::serve(l, app).with_graceful_shutdown(async move { wait_stop(&mut rx).await }).await;

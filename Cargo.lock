@@ -370,8 +370,10 @@ dependencies = [
 name = "claudash-pi"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "claudash-proto",
  "claudash-relay",
+ "serde_json",
 ]
 
 [[package]]
