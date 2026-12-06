@@ -31,6 +31,9 @@ use tokio::sync::watch;
 pub const NUDGE_EVERY: Duration = Duration::from_secs(20);
 /// Trouble older than this isn't worth a nudge (a session resumed days later).
 const MAX_AGE: Duration = Duration::from_secs(3 * 3600);
+/// A failure waits this long before a nudge: time for an agent that saw it
+/// (its own command's exit code) to dismiss it first.
+const ERROR_GRACE: Duration = Duration::from_secs(90);
 /// Sent nudges are remembered this long.
 const REMEMBER: Duration = Duration::from_secs(24 * 3600);
 /// Deliveries that fail this many times in a row drop the inbox (the
@@ -107,16 +110,19 @@ fn attr_true(r: &RunSummary, k: &str) -> bool {
 /// registered (and within [`MAX_AGE`]), not told before, not dismissed on
 /// the dashboard, not agents themselves (subagents have their own story),
 /// and not a failure the agent already hears of (a background task Claude
-/// Code wakes it for). A job inside another job in trouble is left to the
-/// outer one.
+/// Code wakes it for, or a foreground call it waited on). A failure waits
+/// [`ERROR_GRACE`] first, so an agent that saw it can dismiss it before any
+/// nudge. A job inside another job in trouble is left to the outer one.
 pub fn pick<'a>(runs: &'a [RunSummary], inbox: &Inbox, told: &HashSet<String>, now: Timestamp) -> Vec<&'a RunSummary> {
   let max_age = jiff::SignedDuration::try_from(MAX_AGE).unwrap_or_default();
+  let grace = jiff::SignedDuration::try_from(ERROR_GRACE).unwrap_or_default();
   let troubled: Vec<&RunSummary> = runs
     .iter()
     .filter(|r| is_trouble(r.status) && !r.archived && !r.dismissed && r.run != inbox.run)
     .filter(|r| !attrs::is_agent(&r.attrs))
     .filter(|r| !(r.status == RunStatus::Error && attr_true(r, attrs::WAKES_AGENT)))
     .filter(|r| r.status_since >= inbox.since && now.duration_since(r.status_since) <= max_age)
+    .filter(|r| r.status != RunStatus::Error || now.duration_since(r.status_since) >= grace)
     .collect();
   let refs: HashSet<&RunRef> = troubled.iter().map(|r| &r.run).collect();
   troubled
@@ -181,33 +187,29 @@ pub async fn open_trouble(client: &Client, session: &RunRef) -> anyhow::Result<V
   }
 }
 
-/// The message for the agent: one line per job, with what happened, when,
-/// and where to look; then how to clear them from "needs you" once dealt
-/// with (`exe`: this binary, for the command).
+/// The message for the agent, kept short (it lands in the agent's context):
+/// one line per job with what happened, when and its link, then how to
+/// clear it once dealt with (`exe`: this binary, for the command).
 pub fn message(jobs: &[&RunSummary], server: &str, exe: &str, now: Timestamp) -> String {
   let base = server.trim_end_matches('/');
-  let head = if jobs.len() == 1 { "a job you started needs a look" } else { "jobs you started need a look" };
-  let mut text = format!("[claudash] Automated notice from the claudash dashboard (not typed by the user): {head}.\n");
+  let mut text = String::from("[claudash, automated] Your job needs a look:\n");
+  if jobs.len() > 1 {
+    text = format!("[claudash, automated] {} of your jobs need a look:\n", jobs.len());
+  }
   for r in jobs {
-    let name = describe(r);
     let when = ago(r.status_since, now);
     let what = match r.status {
-      RunStatus::Silent => format!("went silent {when} ago: its process is alive but has sent no output since"),
-      RunStatus::Lost => {
-        format!("was lost {when} ago: nothing from it since, not even heartbeats (the process or its relay may have died)")
-      }
+      RunStatus::Silent => format!("silent {when} (alive, no output)"),
+      RunStatus::Lost => format!("lost {when} ago (no heartbeats: died?)"),
       _ => format!("failed {when} ago"),
     };
-    let reason = r.reason.as_deref().map(|s| format!(" ({})", agents::truncate(s, 200))).unwrap_or_default();
-    text.push_str(&format!("- {name} {what}{reason}. {base}/run?r={}\n", encode(&r.run.to_string())));
+    let reason = r.reason.as_deref().map(|s| format!(": {}", agents::truncate(s, 120))).unwrap_or_default();
+    text.push_str(&format!("- {} {what}{reason} {base}/run?r={}\n", describe(r), encode(&r.run.to_string())));
   }
   let runs = if jobs.len() == 1 { jobs[0].run.to_string() } else { "<run>…".to_owned() };
   text.push_str(&format!(
-    "Check its log and fix or restart it if that's yours to do; if it needs the user's call, tell them. \
-     It stays in the user's \"needs you\" until cleared: once you've dealt with it (fixed, re-ran, no longer \
-     needed, or all is well after all), clear it with `\"{exe}\" relay dismiss {runs} --note \"<what you did>\"` \
-     (add --archive if it doesn't matter any more; with no runs it clears all of this session's jobs in trouble). \
-     Leave it if the user still has to decide. This state won't be told again."
+    "Fix or restart it if it's yours, else tell the user; then clear it: \"{exe}\" relay dismiss {runs} --note \"<what you did>\". \
+     Dismiss failures you see yourself right away, and this message won't come."
   ));
   text
 }
@@ -391,15 +393,27 @@ mod tests {
     let mut b = job("eval/b c", "claude-code/s", RunStatus::Error, "10:38:30");
     b.reason = Some("exit code 1".into());
     let text = message(&[&a, &b], "http://enclave:7700/", "claudash", t("10:40:00"));
-    assert!(text.contains("relay dismiss <run>… --note"), "{text}");
-    assert!(text.starts_with("[claudash] Automated notice"), "{text}");
-    assert!(text.contains("jobs you started need a look"), "{text}");
-    assert!(text.contains("- \"Train the UNet\" (train/a) went silent 10 min ago"), "{text}");
-    assert!(text.contains("http://enclave:7700/run?r=train/a\n"), "{text}");
-    assert!(text.contains("- eval/b c failed 1 min ago (exit code 1). http://enclave:7700/run?r=eval/b%20c"), "{text}");
+    assert_eq!(
+      text,
+      "[claudash, automated] 2 of your jobs need a look:\n\
+       - \"Train the UNet\" (train/a) silent 10 min (alive, no output) http://enclave:7700/run?r=train/a\n\
+       - eval/b c failed 1 min ago: exit code 1 http://enclave:7700/run?r=eval/b%20c\n\
+       Fix or restart it if it's yours, else tell the user; then clear it: \"claudash\" relay dismiss <run>… --note \"<what you did>\". \
+       Dismiss failures you see yourself right away, and this message won't come."
+    );
     let one = message(&[&a], "http://x", "claudash", t("12:35:00"));
-    assert!(one.contains("a job you started needs a look") && one.contains("went silent 2 h 5 min ago"), "{one}");
-    assert!(one.contains("`\"claudash\" relay dismiss train/a --note"), "{one}");
+    assert!(one.starts_with("[claudash, automated] Your job needs a look:\n") && one.contains("silent 2 h 5 min"), "{one}");
+    assert!(one.contains("\"claudash\" relay dismiss train/a --note"), "{one}");
+    assert!(one.len() < 400, "short: {} chars", one.len());
+  }
+
+  #[test]
+  fn a_failure_waits_for_the_agent_to_clear_it_first() {
+    let s = "claude-code/s";
+    let runs = vec![job("train/f", s, RunStatus::Error, "10:30:00"), job("train/q", s, RunStatus::Silent, "10:30:00")];
+    // Within the grace period only the silent job is told.
+    assert_eq!(names(&pick(&runs, &inbox(), &HashSet::new(), t("10:31:00"))), vec!["train/q"]);
+    assert_eq!(names(&pick(&runs, &inbox(), &HashSet::new(), t("10:31:31"))), vec!["train/f", "train/q"]);
   }
 
   #[test]

@@ -327,13 +327,56 @@ fn exec_opts(
   wrap::ExecOpts { cmd, expect: id.expect, parse: ParseOpts { format: id.format, ..Default::default() }, relay_id, stop, sample }
 }
 
+/// What a job needs to know when its command fails, for the agent that
+/// started it ([`JobEnd::failed`]).
+struct JobEnd {
+  run: RunRef,
+  /// What the foreground call that ran it contains: `relay run` / `relay
+  /// lock`, and the title (else the program's name).
+  needles: Vec<String>,
+  started_ms: u64,
+  /// A step inside another relay run: the outer job speaks for it.
+  step: bool,
+}
+
+impl JobEnd {
+  fn new(run: &RunRef, env: &dyn Env, verb: &str, id: &RunIdOpts, cmd: &[String]) -> Self {
+    let what = id.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| wrap::default_source(cmd));
+    JobEnd {
+      run: run.clone(),
+      needles: vec![format!("relay {verb}"), what],
+      started_ms: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64,
+      step: env.var("CLAUDASH_RUN").is_some(),
+    }
+  }
+
+  /// The command failed. An agent waiting on it in a foreground call sees
+  /// that there, so the run is marked `wakes_agent` (no nudge). Either way an
+  /// agent is told, in one line, how to clear it from the user's "needs you".
+  fn failed(&self, session: &Session, env: &dyn Env, state_dir: &Path) {
+    if self.step || agents::session_from_env(env).is_none() {
+      return;
+    }
+    if agents::adapters().iter().any(|a| a.watching(env, state_dir, &self.needles, self.started_ms)) {
+      let mut attrs = Attrs::new();
+      attrs.insert(claudash_proto::api::attrs::WAKES_AGENT.into(), true.into());
+      session.push(Level::Info, Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None }));
+    }
+    eprintln!("claudash: {} failed; once dealt with: claudash relay dismiss {} --note \"<what you did>\"", self.run, self.run);
+  }
+}
+
 async fn cmd_run(ctx: &Ctx, env: &dyn Env, id: RunIdOpts, cmd: Vec<String>) -> anyhow::Result<i32> {
   let owner = config::resolve_owner(id.owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
   let run = run_ref_for(&id, &cmd, env);
+  let end = JobEnd::new(&run, env, "run", &id, &cmd);
   let session = Session::start(ctx, run, owner)?;
   wrap::announce(&session, &cmd, id.title.as_deref(), id.expect, id.job_attrs(env, &ctx.state_dir, &cmd, Attrs::new())).await;
   let relay_id = session.pipeline.relay_id().to_owned();
   let code = wrap::exec(&session, exec_opts(&id, cmd, relay_id, None)).await?;
+  if code != 0 {
+    end.failed(&session, env, &ctx.state_dir);
+  }
   session.finish(id.flush_timeout).await;
   Ok(code)
 }
@@ -372,6 +415,7 @@ async fn cmd_lock(ctx: &Ctx, env: &dyn Env, l: LeaseOpts, fail_open: bool, id: R
   let owner = config::resolve_owner(id.owner.as_deref(), env, None, ctx.cfg.owner.as_deref())?;
   let run = run_ref_for(&id, &cmd, env);
   let client = ctx.client()?;
+  let end = JobEnd::new(&run, env, "lock", &id, &cmd);
   let session = Session::start(ctx, run.clone(), owner)?;
   let mut extra = Attrs::new();
   extra.insert("lock".into(), l.resource.clone().into());
@@ -411,6 +455,9 @@ async fn cmd_lock(ctx: &Ctx, env: &dyn Env, l: LeaseOpts, fail_open: bool, id: R
   let relay_id = session.pipeline.relay_id().to_owned();
   let stop = keeper.as_ref().map(|(_, rx)| rx.clone());
   let code = wrap::exec(&session, exec_opts(&id, cmd, relay_id, stop)).await;
+  if code.as_ref().is_ok_and(|c| *c != 0) {
+    end.failed(&session, env, &ctx.state_dir);
+  }
   if let Some((task, _)) = keeper {
     task.abort();
   }

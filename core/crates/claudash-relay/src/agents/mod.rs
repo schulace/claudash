@@ -40,6 +40,13 @@ pub trait Adapter: Sync {
   fn launched_in_background(&self, _env: &dyn crate::config::Env, _state_dir: &Path, _needles: &[String], _now_ms: u64) -> bool {
     false
   }
+  /// Is the agent session whose shell this runs in waiting, right now, on a
+  /// foreground call that started this (all of `needles` in its command,
+  /// begun by `started_ms`)? Then it sees how the job ends in that call's
+  /// result, and a failure needs no nudge.
+  fn watching(&self, _env: &dyn crate::config::Env, _state_dir: &Path, _needles: &[String], _started_ms: u64) -> bool {
+    false
+  }
   /// The session has a title in the agent's own app, which wins over
   /// `relay describe --title`.
   fn has_app_title(&self, _env: &dyn crate::config::Env) -> bool {
