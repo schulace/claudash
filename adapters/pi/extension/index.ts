@@ -1,0 +1,267 @@
+// claudash adapter for pi (https://pi.dev): reports each pi session to the
+// claudash dashboard as the run `pi/<session id>`, the way the Claude Code
+// hooks do for `claude-code/<session id>`.
+//
+// It speaks the relay daemon's NDJSON ingest (POST 127.0.0.1:7702/ingest,
+// see adapters/README.md), so it needs no new claudash binary. It also
+// exports CLAUDASH_OWNER into pi's process environment, which pi's bash tool
+// passes to commands: `claudash relay run` and `relay describe` started by
+// the agent then nest under (or describe) this session.
+//
+// Load it with `pi -e <this file>`, or list this directory under
+// `extensions` in ~/.pi/agent/settings.json.
+
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const SOURCE = "pi";
+const INGEST = process.env.CLAUDASH_RELAY_INGEST ?? "http://127.0.0.1:7702/ingest";
+const CLAUDASH = process.env.CLAUDASH_BIN ?? "claudash";
+// Agent sessions send no heartbeats; a long turn can go quiet for minutes.
+const EXPECT = "30m";
+const TITLE_LEN = 60;
+const MSG_LEN = 200;
+
+type Json = Record<string, unknown>;
+
+function oneLine(s: string, n: number): string {
+  const t = s.split(/\s+/).filter(Boolean).join(" ");
+  return t.length <= n ? t : t.slice(0, n) + "…";
+}
+
+// ---- delivery: ordered, fire-and-forget, never throws into pi ----
+
+let queue: string[] = [];
+let sending = false;
+let downUntil = 0;
+const MAX_BACKLOG = 2000;
+
+function post(lines: Json[]): void {
+  for (const l of lines) queue.push(JSON.stringify({ id: randomUUID(), ts: new Date().toISOString(), ...l }));
+  if (queue.length > MAX_BACKLOG) queue = queue.slice(queue.length - MAX_BACKLOG);
+  void flush();
+}
+
+async function flush(): Promise<void> {
+  if (sending || queue.length === 0) return;
+  if (Date.now() < downUntil) {
+    setTimeout(() => void flush(), downUntil - Date.now() + 10).unref?.();
+    return;
+  }
+  sending = true;
+  const batch = queue.slice(0, 200);
+  try {
+    const res = await fetch(INGEST, { method: "POST", body: batch.join("\n") + "\n", signal: AbortSignal.timeout(2000) });
+    // 400 means every line was rejected: drop them rather than retry forever.
+    if (res.ok || res.status === 400) queue = queue.slice(batch.length);
+    else downUntil = Date.now() + 5000;
+  } catch {
+    downUntil = Date.now() + 5000; // daemon down: keep the backlog, retry later
+  } finally {
+    sending = false;
+  }
+  if (queue.length > 0) void flush();
+}
+
+async function flushNow(ms: number): Promise<void> {
+  const end = Date.now() + ms;
+  downUntil = 0;
+  while (queue.length > 0 && Date.now() < end) {
+    await flush();
+    if (queue.length > 0) await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+// ---- project attrs, from `claudash relay project <dir>` ----
+
+const projects = new Map<string, Promise<Json>>();
+
+function projectAttrs(cwd: string): Promise<Json> {
+  let p = projects.get(cwd);
+  if (!p) {
+    p = new Promise((resolve) => {
+      execFile(CLAUDASH, ["relay", "project", cwd], { timeout: 5000, windowsHide: true }, (err, stdout) => {
+        if (err) return resolve({});
+        const kv: Record<string, string> = {};
+        for (const line of String(stdout).split(/\r?\n/)) {
+          const m = /^(\w+):\s*(.*)$/.exec(line);
+          if (m) kv[m[1]] = m[2].trim();
+        }
+        const out: Json = {};
+        if (kv.id) out.project = kv.id;
+        if (kv.name) out.project_name = kv.name;
+        if (kv.root) out.project_root = kv.root === "." ? cwd : kv.root;
+        if (kv.location) out.project_loc = kv.location;
+        resolve(out);
+      });
+    });
+    projects.set(cwd, p);
+  }
+  return p;
+}
+
+// ---- the adapter ----
+
+export default function claudash(pi: ExtensionAPI) {
+  // An owner from outside (pi launched by another session's job) is kept as
+  // the parent of this session's run; our own value is not.
+  const inheritedOwner = process.env.CLAUDASH_OWNER?.startsWith(`${SOURCE}/`) ? undefined : process.env.CLAUDASH_OWNER;
+
+  let run = "";
+  let titled = false; // a title came from the first prompt, /name or `relay describe`
+  let goalSet = false;
+  let waiting = false; // in a ui prompt
+
+  const msg = (body: Json): Json => ({ run, level: "info", ...(inheritedOwner ? { owner: inheritedOwner } : {}), ...body });
+  const state = (st: string, reason?: string, level = "info"): Json => msg({ kind: "state", state: st, level, ...(reason ? { reason } : {}) });
+  const meta = (attrs: Json, title?: string): Json => msg({ kind: "run", attrs, expect: EXPECT, ...(title ? { title } : {}) });
+
+  function modelAttrs(ctx: ExtensionContext): Json {
+    const a: Json = { agent: ctx.model?.id ?? true };
+    if (ctx.thinkingLevel && ctx.thinkingLevel !== "off") a.effort = ctx.thinkingLevel;
+    return a;
+  }
+
+  function idOfSessionFile(file: string | undefined): string | undefined {
+    if (!file) return undefined;
+    try {
+      const first = readFileSync(file, "utf8").split("\n", 1)[0];
+      const h = JSON.parse(first);
+      return typeof h.id === "string" ? h.id : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  pi.on("session_start", async (event, ctx) => {
+    const sm = ctx.sessionManager;
+    run = `${SOURCE}/${sm.getSessionId()}`;
+    process.env.CLAUDASH_OWNER = run;
+    process.env.CLAUDASH_AGENT = SOURCE;
+    // pi started from a Claude Code shell inherits that session's ids, and
+    // claudash finds Claude Code's session from them before CLAUDASH_OWNER:
+    // `relay describe` would then describe the Claude session, not this one.
+    for (const k of Object.keys(process.env)) if (/^CLAUDE_CODE_(\w+_)?SESSION_ID$|^CLAUDE_CODE_ENTRYPOINT$|^CLAUDECODE$/.test(k)) delete process.env[k];
+    titled = !!sm.getSessionName();
+    goalSet = false;
+    waiting = false;
+
+    const attrs: Json = {
+      ...modelAttrs(ctx),
+      cwd: ctx.cwd,
+      surface: ctx.mode === "tui" ? "pi" : `pi ${ctx.mode}`,
+      resume: `cd "${ctx.cwd}" && pi --session ${sm.getSessionId()}`,
+      turn_ended: false,
+      ...(sm.getSessionName() ? { session_title: sm.getSessionName() } : {}),
+    };
+    // Report before awaiting anything: pi may start the first prompt while
+    // this handler waits, and its `running` must come after this `idle`.
+    post([meta(attrs, sm.getSessionName()), state("idle")]);
+    const thisRun = run;
+    void projectAttrs(ctx.cwd).then((p) => {
+      if (Object.keys(p).length > 0 && run === thisRun) post([meta(p)]);
+    });
+
+    // A fork carries on the old session's work: take over its open jobs.
+    if (event.reason === "fork") {
+      const prev = idOfSessionFile(event.previousSessionFile);
+      if (prev) execFile(CLAUDASH, ["relay", "adopt", `${SOURCE}/${prev}`], { timeout: 5000, windowsHide: true, env: process.env }, () => {});
+    }
+    if (ctx.hasUI) ctx.ui.setStatus("claudash", `claudash: ${run}`);
+  });
+
+  pi.on("session_info_changed", async (event) => {
+    if (!run) return;
+    if (event.name) titled = true;
+    post([meta({ session_title: event.name ?? null }, event.name)]);
+  });
+
+  pi.on("model_select", async (_e, ctx) => {
+    if (run) post([meta(modelAttrs(ctx))]);
+  });
+  pi.on("thinking_level_select", async (_e, ctx) => {
+    if (run) post([meta({ ...modelAttrs(ctx), effort: ctx.thinkingLevel && ctx.thinkingLevel !== "off" ? ctx.thinkingLevel : null })]);
+  });
+
+  pi.on("before_agent_start", async (event, ctx) => {
+    if (!run) return;
+    const out: Json[] = [];
+    if (!titled && event.messageType === "user" && event.prompt) {
+      const line = event.prompt.split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+      if (line) {
+        titled = true;
+        out.push(meta({}, oneLine(line, TITLE_LEN)));
+      }
+    }
+    out.push(meta({ ...modelAttrs(ctx), turn_ended: false }), state("running"));
+    post(out);
+
+    // Tell the model how this session reports, and nudge for a goal until it has one.
+    const lines = [
+      `This pi session reports to the claudash dashboard as the run ${run} (CLAUDASH_OWNER is set in your shell).`,
+      `Run long jobs (over a minute: training, generation, big builds, servers) as \`claudash relay run --title "<short title>" --goal "<one sentence>" -- <command>\` so they nest under this session; take the GPU with \`claudash relay lock gpu0 --exclusive -- <command>\`.`,
+    ];
+    if (!goalSet)
+      lines.push(
+        `This session has no goal on the dashboard yet. As soon as you understand the task, run: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>". Run it again when the task changes.`,
+      );
+    event.systemPromptOptions.sections ??= {};
+    event.systemPromptOptions.sections["claudash"] = lines.join("\n");
+  });
+
+  pi.on("tool_execution_start", async (event) => {
+    if (!run) return;
+    const input = (event as { args?: Json; input?: Json }).args ?? (event as { input?: Json }).input ?? {};
+    const name = event.toolName;
+    let detail = "";
+    if (typeof input.command === "string") detail = input.command;
+    else if (typeof input.path === "string") detail = input.path;
+    else if (typeof input.file_path === "string") detail = input.file_path;
+    else if (typeof input.pattern === "string") detail = input.pattern;
+    if (name === "bash" && /claudash(\.exe)?\s+relay\s+describe\b[^\n]*--goal/.test(detail)) goalSet = true;
+    post([
+      msg({ kind: "event", name: "tool_use", msg: oneLine(detail ? `${name}: ${detail}` : name, MSG_LEN), attrs: { tool: name } }),
+      ...(waiting ? [] : [state("running")]),
+    ]);
+  });
+
+  pi.on("ui_prompt_start", async (event) => {
+    if (!run) return;
+    waiting = true;
+    post([state("needs_input", oneLine(event.title ? `${event.kind}: ${event.title}` : `waiting for you (${event.kind})`, MSG_LEN), "warn")]);
+  });
+  pi.on("ui_prompt_end", async (_e, ctx) => {
+    if (!run) return;
+    waiting = false;
+    post([ctx.isIdle() ? state("idle") : state("running")]);
+  });
+
+  let lastError: string | undefined;
+  pi.on("agent_end", async (event) => {
+    lastError = undefined;
+    const last = [...(event.messages ?? [])].reverse().find((m: { role?: string }) => m.role === "assistant") as
+      | { stopReason?: string; errorMessage?: string }
+      | undefined;
+    if (last?.stopReason === "error") lastError = last.errorMessage ?? "the turn failed";
+  });
+
+  pi.on("agent_settled", async (event) => {
+    if (!run) return;
+    waiting = false;
+    if (lastError && !event.aborted) {
+      post([meta({ turn_ended: true }), state("error", oneLine(lastError, MSG_LEN), "error")]);
+    } else {
+      post([meta({ turn_ended: true }), state("idle", event.aborted ? "stopped by you" : undefined)]);
+    }
+    lastError = undefined;
+  });
+
+  pi.on("session_shutdown", async (event) => {
+    if (!run) return;
+    // A reload keeps the same session; anything else ends it in this process.
+    if (event.reason !== "reload") post([state("done")]);
+    await flushNow(1500);
+  });
+}
