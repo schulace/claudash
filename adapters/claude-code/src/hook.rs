@@ -74,6 +74,11 @@ pub struct SessionState {
   /// for `relay run` to tell whether the agent awaits it.
   #[serde(default)]
   pub background: Vec<BackgroundLaunch>,
+  /// Bash/PowerShell calls running in the foreground now, by tool_use_id:
+  /// the agent waits on them and sees how a job they ran ended, so a
+  /// failure there needs no nudge (`relay run` asks, see `watching`).
+  #[serde(default)]
+  pub foreground: BTreeMap<String, BackgroundLaunch>,
   /// The Claude app's file for this chat (found once) and the mtime its
   /// title was last read at, and that title.
   #[serde(default)]
@@ -106,6 +111,17 @@ impl SessionState {
     let extra = self.background.len().saturating_sub(MAX_BACKGROUND);
     self.background.drain(..extra);
   }
+}
+
+/// Foreground calls remembered per session (the rest are dropped oldest first).
+const MAX_FOREGROUND: usize = 32;
+
+/// The command of a Bash/PowerShell call made without `run_in_background`.
+fn foreground_command(p: &Value) -> Option<String> {
+  let tool = s(p, "tool_name")?;
+  let input = p.get("tool_input")?;
+  let background = input.get("run_in_background").and_then(Value::as_bool) == Some(true);
+  (matches!(tool, "Bash" | "PowerShell") && !background).then(|| s(input, "command").map(|c| truncate(c, BACKGROUND_COMMAND_LEN))).flatten()
 }
 
 /// The command of a Bash/PowerShell call made with `run_in_background`.
@@ -379,6 +395,15 @@ pub fn map_hook(
           st.started.remove(&k);
         }
       }
+      // A command the agent waits on: how a job it runs ends shows in the
+      // call's result, until PostToolUse.
+      if let (Some(id), Some(cmd)) = (s(p, "tool_use_id"), foreground_command(p)) {
+        st.foreground.insert(id.to_owned(), BackgroundLaunch { at_ms: now_ms(), command: cmd });
+        while st.foreground.len() > MAX_FOREGROUND {
+          let oldest = st.foreground.iter().min_by_key(|(_, l)| l.at_ms).map(|(k, _)| k.clone()).unwrap_or_default();
+          st.foreground.remove(&oldest);
+        }
+      }
       // A command the agent runs in the background: Claude Code wakes the
       // agent when it exits, so a `relay run` it starts is awaited.
       if agent.is_none()
@@ -394,6 +419,9 @@ pub fn map_hook(
       let resp = p.get("tool_response").cloned().unwrap_or(Value::Null);
       let summary = input_summary(tool, &input);
       let started = s(p, "tool_use_id").and_then(|id| st.started.remove(id));
+      if let Some(id) = s(p, "tool_use_id") {
+        st.foreground.remove(id);
+      }
       let duration_ms = p.get("duration_ms").and_then(Value::as_u64).or_else(|| started.map(|t| now_ms().saturating_sub(t)));
       st.tool_calls += 1;
       let mut attrs = Attrs::new();
@@ -453,6 +481,11 @@ pub fn map_hook(
       }
     }
     HookEvent::Stop => {
+      // The turn is over: nothing of the main agent's is still running
+      // in the foreground (an interrupted call never gets its PostToolUse).
+      if agent.is_none() {
+        st.foreground.clear();
+      }
       let mut attrs = Attrs::new();
       attrs.insert(keys::TURN_ENDED.into(), true.into());
       msgs.push(to_session(Level::Info, Body::Run(RunMeta { title: None, attrs, expect: None, silent_after: None })));

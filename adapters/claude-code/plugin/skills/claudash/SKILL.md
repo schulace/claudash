@@ -89,7 +89,10 @@ The old session's id is in its `claudash relay describe` output
 
 A job of yours that goes silent, lost or fails sits in the user's "needs
 you" list on the dashboard. If the relay daemon runs on this machine, it
-also sends you a message about it ("[claudash] Automated notice …").
+also messages you about it ("[claudash, automated] …"), unless you clear
+it first: a failure waits 90 s, and one you ran in the foreground (you
+waited on the command) isn't messaged at all. A failing `relay run`
+prints the exact `relay dismiss` line to use.
 Look into it: read its log, and fix or restart it if that's yours to do.
 If it needs the user's decision, tell them.
 

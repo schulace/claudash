@@ -100,6 +100,19 @@ pub fn launched_in_background(env: &dyn Env, state_dir: &Path, needles: &[String
     .any(|b| now.saturating_sub(b.at_ms) < BACKGROUND_WINDOW_MS && needles.iter().any(|n| !n.is_empty() && b.command.contains(n.as_str())))
 }
 
+/// Is the Claude Code session this runs in still inside a foreground
+/// Bash/PowerShell call that started this job (it contains all of
+/// `needles` and began by `started_ms`)? Then the call's result shows the
+/// agent how the job ended. Read without the lock (a quick look).
+pub fn watching(env: &dyn Env, state_dir: &Path, needles: &[String], started_ms: u64) -> bool {
+  let Some(session) = env.var("CLAUDE_CODE_SESSION_ID") else { return false };
+  let path = state_path(state_dir, STATE_DIR, &session);
+  let Some(st) = fs::read(path).ok().and_then(|b| serde_json::from_slice::<SessionState>(&b).ok()) else {
+    return false;
+  };
+  st.foreground.values().any(|c| c.at_ms <= started_ms && !needles.is_empty() && needles.iter().all(|n| c.command.contains(n.as_str())))
+}
+
 /// `export CLAUDASH_OWNER=…` in a form both bash and Claude Code's PowerShell
 /// import accept (a plain assignment when the value is simple).
 pub fn env_export(name: &str, value: &str) -> String {
@@ -190,6 +203,9 @@ impl Adapter for ClaudeCode {
   }
   fn launched_in_background(&self, env: &dyn Env, state_dir: &Path, needles: &[String], now_ms: u64) -> bool {
     launched_in_background(env, state_dir, needles, now_ms)
+  }
+  fn watching(&self, env: &dyn Env, state_dir: &Path, needles: &[String], started_ms: u64) -> bool {
+    watching(env, state_dir, needles, started_ms)
   }
   fn has_app_title(&self, env: &dyn Env) -> bool {
     has_app_title(env)
@@ -301,6 +317,39 @@ mod tests {
     mark_described(d.path(), &run("claude-code/s1/a1"), &Described { title: true, ..Default::default() }).unwrap();
     mark_described(d.path(), &run("train/x"), &Described { title: true, ..Default::default() }).unwrap();
     assert!(!state_path(d.path(), STATE_DIR, "s1_a1").exists() && !state_path(d.path(), STATE_DIR, "x").exists());
+  }
+
+  /// A job knows the agent saw it end while the foreground call that ran it
+  /// is still open; not for a background call, nor once the call returned
+  /// or the turn ended.
+  #[test]
+  fn a_foreground_call_watches_the_job_it_runs() {
+    let d = tempfile::tempdir().unwrap();
+    let env = claudash_relay::testkit::TestEnv::new(&[("CLAUDE_CODE_SESSION_ID", "s1")]);
+    let mut st = SessionState::default();
+    let call = |ev: &str, id: &str, cmd: &str, bg: bool| {
+      serde_json::json!({"session_id":"s1","hook_event_name":ev,"tool_name":"Bash","tool_use_id":id,
+        "tool_input":{"command":cmd,"run_in_background":bg}})
+    };
+    let hook = |st: &mut SessionState, p: Value| {
+      let ev = p["hook_event_name"].as_str().unwrap().to_owned();
+      map_hook(&ev, &p, st, None, &mut |_| None);
+      fs::create_dir_all(d.path().join(STATE_DIR)).unwrap();
+      fs::write(state_path(d.path(), STATE_DIR, "s1"), serde_json::to_vec(st).unwrap()).unwrap();
+    };
+    let needles = |t: &str| vec!["relay run".to_owned(), t.to_owned()];
+    let later = now_ms() + 60_000;
+    hook(&mut st, call("PreToolUse", "t1", "claudash relay run --title \"Train UNet\" -- python train.py", false));
+    hook(&mut st, call("PreToolUse", "t2", "claudash relay run --title \"Eval\" -- python eval.py", true));
+    assert!(watching(&env, d.path(), &needles("Train UNet"), later), "in the foreground, still running");
+    assert!(!watching(&env, d.path(), &needles("Eval"), later), "a background call isn't waited on");
+    assert!(!watching(&env, d.path(), &needles("Other job"), later), "another job");
+    assert!(!watching(&env, d.path(), &needles("Train UNet"), 0), "a job older than the call");
+    hook(&mut st, call("PostToolUse", "t1", "claudash relay run --title \"Train UNet\" -- python train.py", false));
+    assert!(!watching(&env, d.path(), &needles("Train UNet"), later), "the call returned");
+    hook(&mut st, call("PreToolUse", "t3", "claudash relay run --title \"Train UNet\" -- python train.py", false));
+    hook(&mut st, serde_json::json!({"session_id":"s1","hook_event_name":"Stop"}));
+    assert!(!watching(&env, d.path(), &needles("Train UNet"), later), "the turn ended");
   }
 
   #[test]

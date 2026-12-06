@@ -363,8 +363,11 @@ disk when the server is unreachable. The daemon adds:
   message per job state, and only for trouble that started while the
   session was open (at most 3 h ago). Left out: subagents, jobs dismissed
   on the dashboard, a job inside another job that is in trouble (the
-  outer one is told), and a failed background task (Claude Code already
-  wakes the agent when it exits). Each nudge shows on the job's run page
+  outer one is told), and a failure the agent saw itself: a background
+  task (Claude Code wakes the agent when it exits) or a job it ran in a
+  foreground call it was still waiting on. Other failures wait 90 s, so an
+  agent that already saw one can dismiss it first; a failing `relay run`
+  in an agent's shell prints the `relay dismiss` line for that. Each nudge shows on the job's run page
   as a `nudged_agent` event. Turn it off with `nudge_agents = false` in
   `relay.toml`.
 

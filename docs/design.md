@@ -983,7 +983,11 @@ an agent session when one of its jobs goes `silent`, `lost` or `error`
 - **Which jobs** (`nudge::pick`): trouble since the inbox was registered
   and at most 3 h old, not dismissed, not archived, not agents, not inside
   another job in trouble, and not a failed background task (`wakes_agent`
-  attr: the agent's own runtime wakes it on exit). Told once per
+  attr: the agent's own runtime wakes it on exit, or the job ran in a
+  foreground call the agent was still waiting on when it failed — the
+  hooks keep a session's open foreground calls, and `relay run` asks the
+  adapter, `Adapter::watching`). Failures wait 90 s before a nudge, so an
+  agent that saw one can dismiss it first. Told once per
   `(run, status, status_since)`, remembered a day in `<state>/nudges.json`.
 - **Delivery** is the adapter's (`Adapter::deliver`), one message per
   session per pass, and each told job gets a `nudged_agent` event.
