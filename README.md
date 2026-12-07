@@ -2,7 +2,7 @@
 
 A self-hosted dashboard for long-running jobs and coding-agent sessions. The
 server (`claudash serve`, port 7700) shows runs, their logs, progress,
-process stats, resource locks and alerts. The client, `claudash relay`,
+process stats and resource locks. The client, `claudash relay`,
 wraps your commands and an agent's hooks and reports to the server. Claude
 Code is supported out of the box. The core is agent-neutral, so other agents
 plug in through the same attrs ([adapters/README.md](adapters/README.md)).
@@ -45,10 +45,10 @@ What's missing, so you know what you're trusting:
   machines. On a LAN, anyone on it who can sniff the traffic gets the tokens.
 - **One all-powerful UI token, no rate limit.** Anyone who has it (or a
   logged-in browser, for 30 days) can see everything and change anything:
-  archive and delete runs, mute alerts, edit the link allowlist. Login
+  archive and delete runs, edit the link allowlist. Login
   attempts aren't throttled, and there are no users or roles.
 - **Secrets on disk in plain text.** `tokens.toml` and `sessions.json` in
-  the data dir, `claudash.toml` (webhook URLs and headers), and each
+  the data dir, `claudash.toml` (if you put secrets in it), and each
   machine's `relay.toml` (its ingest token). Anyone who can read those
   files has the keys.
 - **`0.0.0.0` means the whole network.** `bind = "0.0.0.0:7700"` (the
@@ -56,12 +56,12 @@ What's missing, so you know what you're trusting:
   LAN and Wi-Fi included, not just the tailnet. To limit it to the tailnet,
   bind the machine's tailnet IP instead, or firewall the port.
 - **Ingest tokens trust the sender.** An ingest token (all sources by
-  default) can write any run: fake another machine's agent, set states that
-  fire alerts, set attrs. The UI only links session URLs on allowed hosts
+  default) can write any run: fake another machine's agent, set states,
+  set attrs. The UI only links session URLs on allowed hosts
   and only shows producer text as text, but anything a relay says is taken
   as true. You can limit a token with `sources = ["train-*"]`.
-- **The agent (MCP) token can act.** Besides reading, it can ack alerts,
-  mute, and archive runs.
+- **The agent (MCP) token can act.** Besides reading, it can archive
+  and dismiss runs.
 - **The relay daemon listens locally without auth.** UDP `127.0.0.1:7701`
   and HTTP `127.0.0.1:7702` take messages from any process on that
   machine, and forward them with the machine's ingest token.
@@ -181,8 +181,7 @@ docker run --rm -v claudash_claudash-data:/v:ro alpine cat /v/tokens.toml
 
 (The volume name follows the folder you ran `docker compose` in.)
 Machine-specific settings go in `./claudash.env` (not committed), e.g.
-`CLAUDASH_PUBLIC_URL=http://192.168.1.10:7700`. `docker compose --profile ntfy up -d`
-also starts a self-hosted ntfy server for push notifications.
+`CLAUDASH_PUBLIC_URL=http://192.168.1.10:7700`.
 
 ### Native Windows (boot task, no Docker)
 
@@ -236,7 +235,7 @@ server reads `./claudash.toml` if present. Every key can also be set as
 ```toml
 bind = "0.0.0.0:7700"                     # default 127.0.0.1:7700 (this machine only)
 data_dir = '/path/to/data'                # default ./data
-public_url = "http://192.168.1.16:7700"   # base URL for links in notifications and MCP replies
+public_url = "http://192.168.1.16:7700"   # base URL for links in MCP replies
 
 [links]
 # Agent session links on these hosts (and subdomains) open without asking.
@@ -292,8 +291,8 @@ A run `test/hello` should appear on the dashboard.
 (Another agent: see [adapters/README.md](adapters/README.md).)
 
 Each session then shows up as a run under its project (the git repo it
-works in), with live status, its task list as a progress bar, and an alert
-when it waits on you. Jobs it starts through `claudash relay run` nest under
+works in), with live status, its task list as a progress bar, and a flag
+in "Needs you" when it waits on you. Jobs it starts through `claudash relay run` nest under
 it.
 
 Pick **one** of these, not both (or every event is reported twice).

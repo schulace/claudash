@@ -4,8 +4,8 @@ A self-hosted dashboard for coding agents and the programs they spawn. Agents
 and processes push small messages (stats, state changes, logs) through a
 relay. claudash stores them, graphs every metric over time, tracks each run's
 state and its owner, hands out locks on shared resources such as the GPU,
-and alerts a human when something needs attention: an agent waiting for
-input or done with its turn, a run that went silent, a loss that turned NaN.
+and shows what needs a human: an agent waiting for input or done with
+its turn, a run that went silent or failed.
 
 Status: draft v0.3, 2026-11-23.
 **Wire types: `core/crates/claudash-proto` is the source of truth.** This document
@@ -35,7 +35,6 @@ summarizes them and must follow the code.
   exclusive access for benchmarks.
 - **One API, two transports**: the same typed requests over HTTP and
   WebSocket, with live updates on WebSocket.
-- Alerts to a phone (ntfy), webhooks and the browser.
 - SQLite storage using only features Postgres also has, so a Postgres
   backend is possible later.
 - OTLP as an optional input (milestone M5).
@@ -57,11 +56,10 @@ summarizes them and must follow the code.
 | **run** | One instance of a source, identified by `source/run`: an agent session, a training run, a process invocation. Has a status, schemaless `attrs`, an optional **owner** (the run that launched it), timestamps, and a **message counter `n`**. |
 | **record** | A bag of raw fields from one line the relay read. Interpreted by ingest rules, then discarded. |
 | **series** | One metric in one run: `(run, name)`. Points are `(ts, n, step?, value)`. All points from one message share `n`, which lets views plot any series against any other. |
-| **event** | A timestamped JSON document on a run: a log line, a tool call, a state change, an alert. |
+| **event** | A timestamped JSON document on a run: a log line, a tool call, a state change. |
 | **ingest rule** | Server-side, per source and field: how incoming fields are stored. Applies to new data only. |
 | **view** | Client-side, per source or run: how stored series are displayed (time formats, x-axis, units, progress bars). Applies to all data. |
 | **resource / lease** | A named lockable thing (`gpu0`) and one run's hold on it or place in its queue. |
-| **rule / alert** | An alert rule matches runs and a condition; an alert is one rule firing for one run. |
 
 **Attrs attach to runs and events, not to series.** No per-point labels,
 so no cardinality blow-up.
@@ -182,10 +180,10 @@ Types: [`claudash-proto/src/api.rs`](../core/crates/claudash-proto/src/api.rs) a
 enum Request { Query(Query), Command(Command) }
 ```
 
-- **`Query`** (read): `runs`, `run`, `series`, `events`, `alerts`,
+- **`Query`** (read): `runs`, `run`, `series`, `events`,
   `resources`, `lease`, `fields`, `ingest_rules`, `views`, `server`,
   `settings`, and more (see `api.rs`).
-- **`Command`** (write): `ingest`, `ack_alert`, `mute`, `acquire`, `renew`,
+- **`Command`** (write): `ingest`, `acquire`, `renew`,
   `release`, `put_ingest_rules`, `put_view`, `delete_view`,
   `create_attr_index`, `drop_attr_index`, `delete_run`, `put_settings`, and
   more (see `api.rs`).
@@ -491,8 +489,6 @@ projection to 100% and a band for the spread. Metric charts can show the
 projected finish time as a vertical marker. `RunSummary.latest` carries the
 latest value of every series, so overview bars need no extra query.
 
-Alerting on progress uses ordinary series rules (`flat_for` on `epoch`).
-
 ---
 
 ## 7a. Projects, drill-down and priorities
@@ -557,10 +553,7 @@ bookmarked (`/?project=github.com/you/claudash&under=claude-code/8c1e…`):
   folded away.
 
 **Priorities:** "Needs you" is sorted by project priority, then by how long
-each item has waited; overview groups follow the same order. **`hidden`
-also silences notifications**: alerts for runs in a hidden project are
-still recorded and shown on the Alerts page, but no channel (ntfy, webhook,
-browser) is sent and `AlertView.browser` is false.
+each item has waited; overview groups follow the same order.
 
 ---
 
@@ -583,8 +576,8 @@ devices. The run's own choice wins over its source's, which wins over the
 guess, and clearing a choice falls back one step.
 
 **Dismiss** (`Command::DismissRun`, the overview card's right-click menu,
-long-press or ⋯): takes one run out of "Needs you" without hiding it. Its
-alerts resolve and the project chip and nav stop counting it, so the counts
+long-press or ⋯): takes one run out of "Needs you" without hiding it. The
+project chip and nav stop counting it, so the counts
 still agree. It lasts until the run's status changes (`RunDoc.dismissed` is
 cleared whenever the status does), so the next time it waits on you it shows
 again. `dismissed: false` undoes it; the overview offers that right after.
@@ -613,8 +606,7 @@ run, name, message) that follows new events until you scroll up.
 
 The daemon reports `host.*` on its own run. Stats are stored as series but
 don't count as activity, so a hung process that still reports memory goes
-`silent`. An alert like "CPU flat at 0 while alive" can use `flat_for` on
-`proc.cpu_cores`. Views display `*_bytes` as bytes and `*_cores` with the
+`silent`. Views display `*_bytes` as bytes and `*_cores` with the
 unit "cores" by default.
 
 ---
@@ -656,8 +648,7 @@ example, a benchmark gets the GPU to itself.
   `--fail-open` is given.
 - **Durable:** leases and queues are stored, so a server restart doesn't
   drop them. On restart, expiry clocks continue from the stored times.
-- **UI:** a Resources page shows holders, the queue, and wait times. An alert
-  rule condition `waiting_for` ("queued longer than N") is available.
+- **UI:** a Resources page shows holders, the queue, and wait times.
 - **Limits:** only programs that ask for the lock are coordinated.
 - Later, other "resources" could use the same mechanism: handing out free
   ports for dev servers, or a scratch directory per agent.
@@ -670,19 +661,18 @@ Reported: `running`, `idle`, `needs_input`, `error`, `done`. Worked out by
 the server:
 - `queued`: waiting in a lock's queue (one of its leases is queued). It
   replaces `running`, `silent` and `idle`: a job stuck behind the GPU is
-  neither quiet nor finished, so it doesn't alert as either and isn't in
+  neither quiet nor finished, so it isn't flagged as either and isn't in
   "Needs you" (only `lost` still wins). `RunSummary.lock` gives the lock it
   waits for, with its place in line, or else the one it holds; the overview
   shows it next to the status ("🔒 waiting for gpu0 · next in line",
   "🔒 holds gpu0"). Getting the lock counts as activity, so `silent` counts
-  from the grant, not from before the wait. The separate "stuck waiting for
-  a lock" rule (20 min) still fires.
+  from the grant, not from before the wait.
 - `waiting`: an idle agent with an awaited child (`attrs.awaited = true`)
   that is still busy: `running`, `silent` (alive, just quiet), `queued`
   behind a lock, or itself `waiting` on its own job. It isn't in "Needs
-  you" and doesn't alert. It shows "waiting on <child>"
+  you". It shows "waiting on <child>"
   (`RunSummary.waiting_on`), and is back to `idle`, and so needing you,
-  when the child ends. A silent child alerts as quiet on its own, so its
+  when the child ends. A silent child is flagged on its own, so its
   agent keeps waiting. Lost children don't count (the job died), nor do
   `idle`, `needs_input` or `error`.
   **Awaited** is decided when the job starts: `relay run` / `relay lock` set
@@ -733,74 +723,29 @@ a dismissal and, for `done`, `error` and `lost`, the run's leases) is
 `runstate::enter`. The engine only keeps its books around them.
 
 Other lifecycles are tables in the same way: leases (`locks::lease_step`,
-§8), alerts (`alerts::engine::alert_step`, §10), the hook event → reported
+§8), the hook event → reported
 state map (`hook::state_report`, §6.4), how a wrapped command's ending is
 reported (`wrap::Ending`), and the web client's connection state
 (`nextConnState` in `core/web/src/api/ws.ts`).
 
 ---
 
-## 10. Alerting
+## 10. Needs you
 
-Rules in TOML (`[[rules]]`), reloaded when the file changes, shown read-only
-in the UI. Defaults shipped:
-
-```toml
-[[rules]]
-name = "agent needs me"
-match = { agent = true }     # agent sessions; also source = "glob", run = "...", attrs.key = "value"
-when  = { state = ["needs_input"] }
-for   = "30s"                          # debounce: answer within 30 s and there's no ping
-notify = ["phone", "browser"]
-priority = "high"
-
-[[rules]]
-name = "agent finished its turn"
-match = { agent = true, attrs.turn_ended = true }   # not a session just opened or resumed
-when  = { state = ["idle"] }
-for   = "30s"
-notify = ["phone", "browser"]
-
-[[rules]]
-name = "run went quiet"
-when = { state = ["silent", "lost"] }
-notify = ["phone"]
-
-[[rules]]
-name = "loss blew up"
-match = { source = "train-*" }
-when  = { metric = "loss*", nan = true }
-notify = ["phone"]
-
-[[rules]]
-name = "stuck waiting for a lock"
-when  = { waiting_for = "20m" }
-notify = ["browser"]
-```
-
-Conditions: `state` (in a set, for a duration), `threshold`
-(`op`/`value`/`for`), `nan`, `flat_for`, `absent`, `waiting_for` (a queued
-lease). Metric conditions are checked as points arrive and by the timer
-wheel, against small in-memory windows; they never query storage.
-
-Lifecycle: `pending` (inside `for`) → `firing` (notify) → `resolved`. At
-most one open alert per `(rule, run)`; optional `repeat`; ack stops repeats;
-mute per run, source or rule for a duration. Every transition is an event
-and an `Update::Alert`.
-
-**Archived runs have no open alerts.** Archiving a run (or its project)
-resolves its alerts, and no rule matches it while it stays archived;
-unarchiving re-checks the rules. A hidden project's alerts are still
-recorded but send nothing.
+There is no alerting: no rules, no notification channels, no Alerts page.
+It was built (TOML rules, a pending → firing → resolved lifecycle, ack and
+mute, ntfy and webhook channels, browser notifications) and removed on
+2026-12-06 because nothing used it; "Needs you" covers what mattered. A
+rebuild would be a new design, not a restore. An `alerts` table from older
+databases is dropped by migration 7.
 
 **"Needs you" is one flag, worked out once on the server.** The engine
 decides it for every run ([`needs.rs`](../core/crates/claudash-server/src/needs.rs))
 and keeps it on the run (`RunSummary.needs_you`, a `runs` column). A run
 needs you when it isn't archived, dismissed or implicit, and either its
 status wants a person (`needs_input`; `idle` for an agent whose turn ended;
-`silent`; `error` or `lost` for `needs_you_for`, default 3 h) or it has an
-open, unacknowledged alert. The engine re-decides it for the runs each
-commit touches (status, archive, dismiss, alerts, acks) and for every run
+`silent`; `error` or `lost` for `needs_you_for`, default 3 h). The engine re-decides it for the runs each
+commit touches (status, archive, dismiss) and for every run
 on the timer and when the setting changes, so a failure ages out on its own.
 
 Everything else counts that flag and nothing else: `ProjectInfo.needs_you`
@@ -808,7 +753,7 @@ Everything else counts that flag and nothing else: `ProjectInfo.needs_you`
 (the UI's app-wide list behind the nav badge, the "All" and "No project"
 chips and the strip; MCP's `needs_attention`). Only the app-wide list leaves
 hidden projects out; a project's own count includes them. So no two places
-can disagree. The Alerts page lists the alerts themselves.
+can disagree.
 
 `needs_you_for` is a server setting (`ServerSettings`, `Query::Settings`,
 `Command::PutSettings`, stored as `meta.settings`, edited on the Settings
@@ -820,7 +765,7 @@ final statuses is checked against `core/web/src/gen/status_facts.json`,
 which the proto crate writes from `RunStatus::is_final`.
 
 **Leaving "needs you" without the user.** A dismissed run is out of it
-until its status changes (and its alerts resolve). Besides the user's own
+until its status changes. Besides the user's own
 dismiss in the UI:
 
 - **The agent that ran the job** dismisses it once dealt with, with a
@@ -832,12 +777,6 @@ dismiss in the UI:
   ones; one that is `running` only `lost` and `silent` ones (a restart; a
   failure waits for a success). Each gets a `dismissed` event naming the
   newer run.
-
-Channels: `ntfy` (title, priority, tags, a click URL to the run page),
-`webhook` (templates: json, slack, discord, or custom), `browser`
-(WebSocket plus the browser Notification API while a tab is open). Three
-retries with backoff; failures are recorded as events. Web Push later.
-Secrets can be given as `env:NAME` or `file:/path`.
 
 ---
 
@@ -881,7 +820,6 @@ and indexes.
 | `events` | `id`, `run_id`, `ts_us`, `level`, `name`, `doc` | indexes `(run_id, ts_us)`, `(level, ts_us)` |
 | `fields` | PK `(source, field)`, `doc` | field catalog (§5.2) |
 | `rules` | PK `(kind, scope)`, `doc` | ingest rules and views |
-| `alerts` | `id`, `rule`, `run_id`, `state`, `since_us`, `doc` | |
 | `resources` | PK `name`, `doc` | |
 | `leases` | `id`, `resource`, `holder_run_id`, `state`, `fence`, `requested_us`, `expires_us`, `doc` | index `(resource, state, priority, requested_us)` |
 | `relay_hwm` | PK `relay`, `seq` | |
@@ -962,8 +900,8 @@ same queries as HTTP. Works on a phone.
   level, held and waiting leases.
 - **Fields page (per source):** the field catalog with suggestions and the
   "store as" (ingest rule) and "display as" (view) controls.
-- **Compare**, **Resources**, **Alerts**, **Settings** (tokens, rules,
-  channels with a test send, relay stats, attr indexes).
+- **Compare**, **Resources**, **Settings** (tokens, relay stats,
+  attr indexes).
 
 **Nudges (the first dashboard → agent channel).** The relay daemon tells
 an agent session when one of its jobs goes `silent`, `lost` or `error`
@@ -1028,8 +966,8 @@ structured content, not raw data.
   Tools go through the same `Request` dispatcher as `/rpc` (behind a small
   `ApiHandle` trait), so there is no second data path.
 - **Auth:** a new **agent token** (generated into `tokens.toml` as
-  `[[agent]]`). It allows every `Query`, plus the commands `AckAlert`,
-  `Mute`, `Unmute`, `ArchiveRun` and `DismissRun`. Nothing else: no deletes, locks,
+  `[[agent]]`). It allows every `Query`, plus the commands
+  `ArchiveRun` and `DismissRun`. Nothing else: no deletes, locks,
   priorities, rules or ingest.
 - **"This project":** tools take the agent's `cwd`. The server matches it
   against the checkout roots it has seen (`ProjectInfo.roots`, longest
@@ -1048,7 +986,7 @@ structured content, not raw data.
 
 | Tool | Answers |
 |---|---|
-| `dashboard_url {cwd?, project?, run?, page?}` | a link to the project overview, a run, logs, resources or alerts |
+| `dashboard_url {cwd?, project?, run?, page?}` | a link to the project overview, a run, logs, or resources |
 | `needs_attention {cwd?, project?}` | what's waiting on the user, in priority order: why, for how long, a link |
 | `project_status {cwd?, project?}` | counts, then one line per active run: status, progress, ETA |
 | `progress {cwd?, project?, run?}` | progress bars with ETA across active runs ("how far along is training") |
@@ -1056,8 +994,7 @@ structured content, not raw data.
 | `recent_logs {run?, cwd?, project?, min_level?, text?, limit?}` | the last N log lines |
 | `metric_history {run, names, window?}` | first/last/min/max/trend, optionally ≤ 50 downsampled points |
 | `locks {}` | resources, holders, queues |
-| `alerts {open_only?}` | firing and pending alerts |
-| `ack_alert {alert}`, `mute {target, for}`, `archive_run {run, archived}`, `dismiss_run {run, note?, dismissed?}` | the safe actions (dismiss: an agent clears a job it dealt with from "needs you") |
+| `archive_run {run, archived}`, `dismiss_run {run, note?, dismissed?}` | the safe actions (dismiss: an agent clears a job it dealt with from "needs you") |
 
 ---
 
@@ -1067,8 +1004,7 @@ structured content, not raw data.
    Bash command (subagents, resumed sessions)? Also the Notification type
    values and the todo/task tool's name and input shape. Fallback: the hook
    writes `cwd → session` to a file the relay looks up.
-Settled: alert rules in TOML for v1; no Python client; idle alerts on by
-default with a 30 s debounce; our own API enums; two-layer interpretation; `n` counted per run;
+Settled: no Python client; our own API enums; two-layer interpretation; `n` counted per run;
 lease ttl 5 min by default, renewed every ttl/3.
 
 ---
@@ -1081,7 +1017,7 @@ claudash/
   core/                      # agent-neutral
     crates/
       claudash-proto/        # SOURCE OF TRUTH: ingest.rs, api.rs, ws.rs, rules.rs, names.rs, time.rs
-      claudash-server/       # axum transports, engine (run state, alerts, locks), store, MCP mount
+      claudash-server/       # axum transports, engine (run state, locks), store, MCP mount
       claudash-relay/        # run, watch, send, lock, daemon, spool, shipper; agents/ = what adapters share
       claudash-mcp/          # the MCP tools
       claudash/              # the binary (clap): links the adapters in and adds their commands
@@ -1090,7 +1026,7 @@ claudash/
     claude-code/             # hooks → messages, session links, app archive sync, install-hooks, plugin/
   docs/
   Dockerfile
-  docker-compose.yml         # claudash + optional ntfy
+  docker-compose.yml         # claudash
   decisions.md
 ```
 
@@ -1113,7 +1049,7 @@ amd64 and arm64.
 | **M0** | Workspace, `claudash serve` with the lock and health check, config and auth skeleton, placeholder UI built in, Dockerfile and compose, CI | `docker compose up` serves the page; a second `claudash serve` refuses with a clear message |
 | **M1** | Store (SQLite with the portable subset, all tables), ingest with default interpretation, run state (silent/lost), the request API over `/rpc` and `/ws` with watch, ts-rs types, UI overview and run page with live charts, views (x-axis, display, progress bars with ETA) | `curl` records in; a chart updates live; a numeric `time` field displayed as a time via a view; a progress bar with ETA; a killed producer goes `lost` |
 | **M2** | Relay: send, run, watch, daemon, parsers (logfmt, json, text, tqdm), level rules, owner propagation, spool, cursors, dedupe; Claude Code hooks (including the todo list) + install-hooks; field catalog, suggestions, ingest rules editable in the UI | A bash script writing logfmt and a Claude Code session both show up, the script nested under the session; the agent's task list is a progress bar; a server restart loses nothing |
-| **M3** | Locks: resources, leases, queue, fencing, expiry, `relay lock`; alerts: conditions, ntfy, webhook, browser, ack and mute | Two agents run `relay lock gpu0 --exclusive` and take turns; phone ping when an agent is waiting or done |
+| **M3** | Locks: resources, leases, queue, fencing, expiry, `relay lock`; (alerting, built here, was later removed) | Two agents run `relay lock gpu0 --exclusive` and take turns |
 | **M4** | Buckets, retention, compare view, smoothing, attr indexes from the UI, criterion benchmarks | A month-long chart loads in < 200 ms; an attr filter uses its index |
 | **M5** | OTLP/HTTP ingest | Claude Code's native token and cost metrics appear on its run |
 | Later | Postgres dialect, migrate (reinterpret stored data), rules editable in the UI, Web Push, control channel, OTLP export | — |

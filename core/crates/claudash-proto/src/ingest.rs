@@ -249,7 +249,7 @@ pub enum ReportedState {
 #[serde(deny_unknown_fields)]
 pub struct StateChange {
   pub state: ReportedState,
-  /// Shown in the UI and in alerts, e.g. "Permission: Bash(cargo build)".
+  /// Shown in the UI, e.g. "Permission: Bash(cargo build)".
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub reason: Option<String>,
 }

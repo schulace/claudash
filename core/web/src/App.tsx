@@ -6,12 +6,10 @@ import { Overview } from "./pages/Overview";
 import { RunPage } from "./pages/Run";
 import { FieldsPage } from "./pages/Fields";
 import { ResourcesPage } from "./pages/Resources";
-import { AlertsPage } from "./pages/Alerts";
 import { SettingsPage } from "./pages/Settings";
 import { LogsPage } from "./pages/Logs";
 import { ArchivedPage } from "./pages/Archived";
 import { Login } from "./pages/Login";
-import { Notifier } from "./components/Notifier";
 import { TooltipLayer } from "./components/Tooltip";
 import { Empty } from "./components/bits";
 import type { ConnState } from "./api/ws";
@@ -91,16 +89,13 @@ function Nav() {
         <nav className="flex flex-wrap items-center gap-1">
           <NavLink to="/" end className={linkCls}>
             Overview
+            <NeedsYouCount />
           </NavLink>
           <NavLink to="/resources" className={linkCls}>
             Resources
           </NavLink>
           <NavLink to="/logs" className={linkCls}>
             Logs
-          </NavLink>
-          <NavLink to="/alerts" className={linkCls}>
-            Alerts
-            <NeedsYouCount />
           </NavLink>
           <NavLink to="/settings" className={linkCls}>
             Settings
@@ -141,7 +136,6 @@ export function App() {
   return (
     <div className="min-h-dvh bg-base">
       <Nav />
-      <Notifier />
       <TooltipLayer />
       <DevDot />
       <main className="mx-auto max-w-[1600px] px-4 py-4">
@@ -150,7 +144,6 @@ export function App() {
           <Route path="/run" element={<RunPage />} />
           <Route path="/fields/:source" element={<FieldsPage />} />
           <Route path="/resources" element={<ResourcesPage />} />
-          <Route path="/alerts" element={<AlertsPage />} />
           <Route path="/logs" element={<LogsPage />} />
           <Route path="/archived" element={<ArchivedPage />} />
           <Route path="/settings" element={<SettingsPage />} />

@@ -26,9 +26,6 @@ export type UpdateOf<K extends Update["update"]> = Extract<
  */
 export const COMMAND_REPLY = {
   ingest: "ingested",
-  ack_alert: "ok",
-  mute: "ok",
-  unmute: "ok",
   acquire: "lease",
   renew: "lease",
   release: "ok",

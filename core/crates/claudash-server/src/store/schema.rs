@@ -154,5 +154,9 @@ CREATE TABLE relay_hwm (
     "ALTER TABLE runs ADD COLUMN needs_you SMALLINT NOT NULL DEFAULT 0;\n\
          CREATE INDEX runs_needs_you ON runs (needs_you);"
       .to_owned(),
+    // 7: alerting was removed; its table and the mutes go.
+    "DROP TABLE IF EXISTS alerts;\n\
+         DELETE FROM meta WHERE key = 'mutes';"
+      .to_owned(),
   ]
 }

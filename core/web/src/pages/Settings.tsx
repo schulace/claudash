@@ -20,7 +20,6 @@ import {
   parseTs,
   toDurationString,
 } from "../lib/time";
-import { notifyEnabled, setNotifyEnabled } from "../components/Notifier";
 import { Card, ErrorNote, Section } from "../components/bits";
 import { usePutSettings, useServerSettings } from "../api/needs";
 import { useSetLinkHost } from "../api/links";
@@ -205,41 +204,6 @@ function DeviceCard() {
           </option>
         ))}
       </select>
-    </Card>
-  );
-}
-
-function NotifyCard() {
-  const [on, setOn] = useState(notifyEnabled);
-  const [perm, setPerm] = useState(
-    typeof Notification === "undefined"
-      ? "unsupported"
-      : Notification.permission,
-  );
-  const toggle = async () => {
-    if (
-      !on &&
-      typeof Notification !== "undefined" &&
-      Notification.permission === "default"
-    )
-      setPerm(await Notification.requestPermission());
-    setNotifyEnabled(!on);
-    setOn(!on);
-  };
-  return (
-    <Card>
-      <div className="mb-1 font-semibold">Browser notifications</div>
-      <p className="mt-0 text-sm text-subtext1">
-        Notify on newly firing alerts while a claudash tab is open (permission:{" "}
-        {perm}).
-      </p>
-      <button
-        className="btn text-sm"
-        onClick={() => void toggle()}
-        disabled={perm === "unsupported" || perm === "denied"}
-      >
-        {on ? "turn off" : "turn on"}
-      </button>
     </Card>
   );
 }
@@ -436,7 +400,6 @@ export function SettingsPage() {
     <Section title="Settings">
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         <ThemeCard />
-        <NotifyCard />
         <NeedsYouCard />
         <DeviceCard />
         <LinkHostsCard />

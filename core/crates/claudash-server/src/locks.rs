@@ -196,11 +196,6 @@ impl LockManager {
     self.resources.keys()
   }
 
-  /// Queued leases: (lease, holder, requested), for `waiting_for` alerts.
-  pub fn queued(&self) -> impl Iterator<Item = &LeaseDoc> {
-    self.leases.values().filter(|l| l.phase == LeasePhase::Queued)
-  }
-
   /// The lock `holder` waits for (its earliest queued request), else the
   /// one it has held longest.
   pub fn run_lock(&self, holder: &RunRef) -> Option<RunLock> {

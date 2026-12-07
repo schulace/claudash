@@ -112,7 +112,9 @@ export function stackRepeats(nodes: readonly RunNode[]): Stack[] {
   const byKey = new Map<string, Stack>();
   for (const n of nodes) {
     const t = n.run.title;
-    const key = t ? `${n.run.run.slice(0, n.run.run.indexOf("/"))}\u0000${t}` : null;
+    const key = t
+      ? `${n.run.run.slice(0, n.run.run.indexOf("/"))}\u0000${t}`
+      : null;
     const s = key ? byKey.get(key) : undefined;
     if (s) {
       s.rest.push(n);

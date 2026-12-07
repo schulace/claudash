@@ -1,6 +1,6 @@
 [package]
 name = "claudash-server"
-description = "claudash server: store, API (HTTP + WebSocket), run state, alerts, locks"
+description = "claudash server: store, API (HTTP + WebSocket), run state, locks"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -15,7 +15,6 @@ tracing.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
-humantime.workspace = true
 thiserror.workspace = true
 async-trait = "0.1"
 axum = { version = "0.8", features = ["ws"] }

@@ -19,7 +19,7 @@ const INSTRUCTIONS: &str = "claudash is the user's dashboard for coding agents a
 (training runs, builds, benchmarks, Claude Code sessions). Each tool answers one question in one call \
 with a short readable answer and a link. Always pass your current working directory as `cwd` so answers \
 are about this project. Read-only tools: dashboard_url, needs_attention, project_status, progress, \
-run_status, recent_logs, metric_history, locks, alerts. Tools that change state: ack_alert, mute, archive_run, dismiss_run.";
+run_status, recent_logs, metric_history, locks. Tools that change state: archive_run, dismiss_run.";
 
 /// Scope only.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -43,7 +43,7 @@ pub struct DashboardUrlArgs {
   /// Optional: a run (`source/run` ref, or words from its title) to link to instead of the project.
   #[serde(default)]
   pub run: Option<String>,
-  /// Optional page: `overview` (default), `logs`, `resources`, `alerts` or `settings`.
+  /// Optional page: `overview` (default), `logs`, `resources` or `settings`.
   #[serde(default)]
   pub page: Option<String>,
 }
@@ -112,46 +112,6 @@ pub struct MetricHistoryArgs {
   /// Optional: also return up to this many evenly spaced points per series (max 50).
   #[serde(default)]
   pub points: Option<u32>,
-  /// Your current working directory (absolute path), to find the run in this project.
-  #[serde(default)]
-  pub cwd: Option<String>,
-  /// Optional: a project id, name or label, instead of `cwd`.
-  #[serde(default)]
-  pub project: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
-pub struct AlertsArgs {
-  /// Only firing and pending alerts (default true); false also lists resolved ones.
-  #[serde(default)]
-  pub open_only: Option<bool>,
-  /// Optional: your current working directory, to show only this project's alerts.
-  #[serde(default)]
-  pub cwd: Option<String>,
-  /// Optional: a project id, name or label, instead of `cwd`.
-  #[serde(default)]
-  pub project: Option<String>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct AckAlertArgs {
-  /// The alert id (from the `alerts` or `needs_attention` tools).
-  pub alert: u64,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MuteArgs {
-  /// What to mute: a run (`source/run` ref or words from its title), a source (`train-seg`), or a rule name. Prefixes `run:`, `source:`, `rule:` make it explicit.
-  pub target: String,
-  /// Optional: `run`, `source` or `rule` (else guessed from `target`).
-  #[serde(default)]
-  pub kind: Option<String>,
-  /// How long, e.g. `30m`, `2h` (default `1h`).
-  #[serde(default, rename = "for")]
-  pub for_: Option<String>,
-  /// Remove the mute instead.
-  #[serde(default)]
-  pub unmute: Option<bool>,
   /// Your current working directory (absolute path), to find the run in this project.
   #[serde(default)]
   pub cwd: Option<String>,
@@ -248,7 +208,7 @@ impl ClaudashMcp {
   }
 
   #[tool(
-    description = "Link to the claudash dashboard: this project's overview, one run's page, or the logs / resources / alerts pages. Use for \"pull up the dashboard\". Always pass your current working directory as `cwd`.",
+    description = "Link to the claudash dashboard: this project's overview, one run's page, or the logs / resources pages. Use for \"pull up the dashboard\". Always pass your current working directory as `cwd`.",
     annotations(read_only_hint = true, open_world_hint = false)
   )]
   async fn dashboard_url(
@@ -340,35 +300,6 @@ impl ClaudashMcp {
   )]
   async fn locks(&self, Extension(parts): Extension<Parts>) -> Result<CallToolResult, ErrorData> {
     Ok(result(answers::locks(&self.ctx(&parts)).await))
-  }
-
-  #[tool(
-    description = "Firing and pending alerts with their ids (for ack_alert), rule, run and message. Pass `cwd` for this project's alerts only.",
-    annotations(read_only_hint = true, open_world_hint = false)
-  )]
-  async fn alerts(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<AlertsArgs>) -> Result<CallToolResult, ErrorData> {
-    Ok(result(answers::alerts(&self.ctx(&parts), opt(&a.cwd), opt(&a.project), a.open_only).await))
-  }
-
-  #[tool(
-    description = "CHANGES STATE: acknowledge an alert so it stops repeating. Only when the user asked. Does not need `cwd`.",
-    annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
-  )]
-  async fn ack_alert(
-    &self,
-    Extension(parts): Extension<Parts>,
-    Parameters(a): Parameters<AckAlertArgs>,
-  ) -> Result<CallToolResult, ErrorData> {
-    Ok(result(answers::ack_alert(&self.ctx(&parts), a.alert).await))
-  }
-
-  #[tool(
-    description = "CHANGES STATE: mute notifications for a run, a source or an alert rule for a while (default 1h), or unmute. Only when the user asked. Pass your current working directory as `cwd` so a run can be found by name.",
-    annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
-  )]
-  async fn mute(&self, Extension(parts): Extension<Parts>, Parameters(a): Parameters<MuteArgs>) -> Result<CallToolResult, ErrorData> {
-    let ctx = self.ctx(&parts);
-    Ok(result(answers::mute(&ctx, opt(&a.cwd), opt(&a.project), &a.target, opt(&a.kind), opt(&a.for_), a.unmute.unwrap_or(false)).await))
   }
 
   #[tool(

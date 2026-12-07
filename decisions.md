@@ -354,3 +354,11 @@ After the first build (2026-11-23):
   alert inputs would still differ between places). Where a copy has to
   stay, it is checked against the server: the web mock's rule against
   `needs_cases.json`, the web's final statuses against `status_facts.json`.
+- **2026-12-06: Alerting removed.** The rules (TOML), alert lifecycle, ack and
+  mute, ntfy/webhook/browser channels, the Alerts page, the MCP tools `alerts`,
+  `ack_alert` and `mute`, and `[alerts]`/`[channels]` config are gone: nothing
+  used them, and "Needs you" already covers what mattered. "Needs you" no
+  longer has an alert input (an open alert used to flag a running job). The
+  nav badge moved to the Overview link. Migration 7 drops the `alerts` table
+  and the stored mutes. Slack/Discord messages for failures may come back as
+  a new design. Earlier entries above describe the removed system.

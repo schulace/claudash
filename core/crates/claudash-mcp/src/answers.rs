@@ -10,13 +10,12 @@ use crate::progress::{
 };
 use crate::resolve::{LIST_MAX, ProjectMatch, RunPick, is_active, match_cwd, match_project, parse_ref, pick_run, title_of};
 use claudash_proto::api::{
-  AlertState, AlertView, ApiError, ArchivedFilter, Command, ErrorCode, EventQuery, EventView, LeaseState, LeaseView, LockMode, MuteTarget,
-  ProjectInfo, ProjectPriority, Query, Reply, Request, ResourceView, Response, RunDetail, RunFilter, RunStatus, RunSummary, SeriesData,
-  SeriesQuery, attrs,
+  ApiError, ArchivedFilter, Command, ErrorCode, EventQuery, EventView, LeaseState, LeaseView, LockMode, ProjectInfo, ProjectPriority,
+  Query, Reply, Request, ResourceView, Response, RunDetail, RunFilter, RunStatus, RunSummary, SeriesData, SeriesQuery, attrs,
 };
 use claudash_proto::ingest::{Level, stats};
 use claudash_proto::rules::{ProgressDef, SeriesView, View, ViewScope};
-use claudash_proto::{Duration, MetricName, RunRef, Source};
+use claudash_proto::{Duration, MetricName, RunRef};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::Serialize;
@@ -690,7 +689,7 @@ async fn find_run(ctx: &Ctx<'_>, scope: &Scope, q: &str, strict: bool) -> Result
 // ================================================================= tools
 
 /// `dashboard_url`: a link to the project overview, a run, logs, resources
-/// or alerts.
+/// or settings.
 pub async fn dashboard_url(
   ctx: &Ctx<'_>,
   cwd: Option<&str>,
@@ -734,14 +733,12 @@ pub async fn dashboard_url(
     let url = match page.as_deref() {
       Some("logs") => ctx.links.logs(id, None, None, None),
       Some("resources" | "locks") => ctx.links.resources(),
-      Some("alerts") => ctx.links.alerts(),
       Some("settings") => ctx.links.page("/settings", &[]),
       _ => ctx.links.overview(id),
     };
     let what = match page.as_deref() {
       Some("logs") => "Logs",
       Some("resources" | "locks") => "Resources and locks",
-      Some("alerts") => "Alerts",
       Some("settings") => "Settings",
       _ => "Dashboard",
     };
@@ -1459,164 +1456,6 @@ pub async fn locks(ctx: &Ctx<'_>) -> Result<Answer, Fail> {
     }
   }
   Ok(Answer { text: text.trim_end().to_owned(), data: json!({ "resources": resources, "url": url }) })
-}
-
-fn alert_state_name(s: AlertState) -> &'static str {
-  match s {
-    AlertState::Pending => "pending",
-    AlertState::Firing => "firing",
-    AlertState::Resolved => "resolved",
-  }
-}
-
-/// `alerts`: firing and pending alerts (optionally resolved too).
-pub async fn alerts(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&str>, open_only: Option<bool>) -> Result<Answer, Fail> {
-  let open_only = open_only.unwrap_or(true);
-  let mut list: Vec<AlertView> = match ctx.query(Query::Alerts { open_only }).await? {
-    Reply::Alerts { alerts } => alerts,
-    other => return Err(unexpected(&other)),
-  };
-  let scope = if cwd.is_some() || project.is_some() {
-    let projects = ctx.projects().await?;
-    match resolve_scope(ctx, &projects, cwd, project) {
-      Ok(s) => s,
-      Err(a) => return Ok(a),
-    }
-  } else {
-    Scope::All { note: None }
-  };
-  if let Some(id) = scope.id() {
-    let runs = ctx
-      .runs(RunFilter { project: Some(id.to_owned()), archived: ArchivedFilter::Include, limit: Some(5000), ..Default::default() })
-      .await?;
-    let refs: BTreeSet<RunRef> = runs.into_iter().map(|r| r.run).collect();
-    list.retain(|a| refs.contains(&a.run));
-  }
-  let rank = |s: AlertState| match s {
-    AlertState::Firing => 0,
-    AlertState::Pending => 1,
-    AlertState::Resolved => 2,
-  };
-  list.sort_by(|a, b| rank(a.state).cmp(&rank(b.state)).then(b.since.cmp(&a.since)));
-  let url = ctx.links.alerts();
-  let where_ = scope.name().map(|n| format!(" in {n}")).unwrap_or_default();
-  let mut text = String::new();
-  if list.is_empty() {
-    let _ = write!(text, "No {}alerts{where_}. {url}", if open_only { "open " } else { "" });
-  } else {
-    let firing = list.iter().filter(|a| a.state == AlertState::Firing).count();
-    let _ = writeln!(text, "**{} alerts{where_}** ({firing} firing) → {url}", list.len());
-    for a in list.iter().take(20) {
-      let _ = writeln!(
-        text,
-        "- {} {}: {} — {}: {} (id {}{})",
-        alert_state_name(a.state),
-        ctx.ago(a.since),
-        a.rule,
-        a.run,
-        fmt::truncate(&a.message, 120),
-        a.id,
-        if a.acked { ", acked" } else { "" }
-      );
-    }
-    if list.len() > 20 {
-      let _ = writeln!(text, "{}", fmt::more(list.len() - 20));
-    }
-  }
-  let items: Vec<Json> = list
-    .iter()
-    .take(50)
-    .map(|a| {
-      json!({ "id": a.id, "rule": a.rule, "run": a.run.to_string(), "state": a.state, "since": fmt::rfc3339(a.since), "acked": a.acked,
-            "message": a.message, "url": ctx.links.run(&a.run.to_string()) })
-    })
-    .collect();
-  Ok(Answer {
-    text: with_note(&scope, text.trim_end().to_owned()),
-    data: json!({ "scope": scope.json(), "count": list.len(), "alerts": items, "url": url }),
-  })
-}
-
-/// `ack_alert`: stop an alert's repeats.
-pub async fn ack_alert(ctx: &Ctx<'_>, alert: u64) -> Result<Answer, Fail> {
-  let known = match ctx.query(Query::Alerts { open_only: false }).await {
-    Ok(Reply::Alerts { alerts }) => alerts.into_iter().find(|a| a.id == alert),
-    _ => None,
-  };
-  ctx.command(Command::AckAlert { alert }).await?;
-  let what = known.as_ref().map(|a| format!(" ({} on {}, {})", a.rule, a.run, alert_state_name(a.state))).unwrap_or_default();
-  Ok(Answer { text: format!("Acknowledged alert {alert}{what}. It won't repeat."), data: json!({ "acked": alert, "ok": true }) })
-}
-
-/// `mute`: silence a run, a source or a rule for a while (or unmute).
-pub async fn mute(
-  ctx: &Ctx<'_>,
-  cwd: Option<&str>,
-  project: Option<&str>,
-  target: &str,
-  kind: Option<&str>,
-  for_: Option<&str>,
-  unmute: bool,
-) -> Result<Answer, Fail> {
-  let target = target.trim();
-  let kind = kind.map(|k| k.trim().to_lowercase()).filter(|k| !k.is_empty());
-  let (kind, value) = match (kind, target.split_once(':')) {
-    (Some(k), _) => (k, target.to_owned()),
-    (None, Some((k, v))) if matches!(k.trim(), "run" | "source" | "rule") => (k.trim().to_owned(), v.trim().to_owned()),
-    (None, _) if target.contains('/') => ("run".to_owned(), target.to_owned()),
-    (None, _) => {
-      // A rule name, a source, or a run search, in that order.
-      let rules: Vec<String> = match ctx.query(Query::AlertRules).await {
-        Ok(Reply::AlertRules { rules }) => rules.into_iter().map(|r| r.name).collect(),
-        _ => Vec::new(),
-      };
-      if let Some(r) = rules.iter().find(|r| r.eq_ignore_ascii_case(target)) {
-        ("rule".to_owned(), r.clone())
-      } else if Source::new(target).is_ok()
-        && !ctx
-          .runs(RunFilter { source: Some(target.to_owned()), limit: Some(1), archived: ArchivedFilter::Include, ..Default::default() })
-          .await?
-          .is_empty()
-      {
-        ("source".to_owned(), target.to_owned())
-      } else {
-        ("run".to_owned(), target.to_owned())
-      }
-    }
-  };
-  let mt = match kind.as_str() {
-    "rule" => MuteTarget::Rule { rule: value.clone() },
-    "source" => MuteTarget::Source { source: Source::new(value.as_str()).map_err(|e| format!("bad source `{value}`: {e}"))? },
-    "run" => {
-      let projects = ctx.projects().await?;
-      let scope = match resolve_scope(ctx, &projects, cwd, project) {
-        Ok(s) => s,
-        Err(a) => return Ok(a),
-      };
-      match find_run(ctx, &scope, &value, true).await? {
-        Found::Run { detail, .. } => MuteTarget::Run { run: detail.summary.run },
-        Found::Stop(a) => return Ok(a),
-      }
-    }
-    other => return Err(format!("unknown mute kind `{other}`: use run, source or rule")),
-  };
-  let desc = match &mt {
-    MuteTarget::Run { run } => format!("run {run}"),
-    MuteTarget::Source { source } => format!("source {source}"),
-    MuteTarget::Rule { rule } => format!("rule “{rule}”"),
-  };
-  if unmute {
-    ctx.command(Command::Unmute { target: mt.clone() }).await?;
-    return Ok(Answer { text: format!("Unmuted {desc}."), data: json!({ "unmuted": mt, "ok": true }) });
-  }
-  let f = for_.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("1h");
-  let d: Duration = f.parse().map_err(|e| format!("bad duration `{f}` ({e}); use e.g. \"30m\", \"2h\""))?;
-  ctx.command(Command::Mute { target: mt.clone(), for_: d }).await?;
-  let until = ctx.now.checked_add(jiff::SignedDuration::try_from(d.as_std()).unwrap_or_default()).unwrap_or(ctx.now);
-  Ok(Answer {
-    text: format!("Muted {desc} for {d} (until {}). Alerts are still recorded; notifications are not sent.", ctx.clock(until)),
-    data: json!({ "muted": mt, "for": d, "until": fmt::rfc3339(until), "ok": true }),
-  })
 }
 
 /// `archive_run`: hide a run from the overview (data kept), or bring it back.

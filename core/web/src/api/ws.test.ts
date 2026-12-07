@@ -176,7 +176,7 @@ describe("WsClient", () => {
 
   test("reconnects with backoff and re-watches everything, keeping old data as stale", async () => {
     client.subscribe(q, () => {});
-    client.subscribe({ q: "alerts", open_only: true }, () => {});
+    client.subscribe({ q: "resources" }, () => {});
     const s = sockets[0]!;
     s.hello();
     const id = watches(s)[0]!.id;
@@ -330,7 +330,7 @@ describe("reducers", () => {
       [4, 1],
     ]);
   });
-  test("events newest first with the limit; alerts open_only drops resolved", () => {
+  test("events newest first with the limit", () => {
     const qe: Query = { q: "events", run: "s/r", limit: 2 };
     const ev = (ts: string) => ({
       run: "s/r",
@@ -349,25 +349,6 @@ describe("reducers", () => {
     expect(
       r !== "resync" && r.reply === "events" && r.events.map((e) => e.msg),
     ).toEqual(["2026-01-03T00:00:00Z", "2026-01-02T00:00:00Z"]);
-    const a = {
-      id: 1,
-      rule: "x",
-      run: "s/r",
-      state: "firing" as const,
-      since: "t",
-      acked: false,
-      message: "",
-      notify: [],
-      browser: false,
-    };
-    const r2 = applyUpdate(
-      { q: "alerts", open_only: true },
-      { reply: "alerts", alerts: [a] },
-      { update: "alert", ...a, state: "resolved" },
-    );
-    expect(r2 !== "resync" && r2.reply === "alerts" && r2.alerts.length).toBe(
-      0,
-    );
   });
   test("views upsert by scope; resync is reported", () => {
     const v = {
@@ -389,7 +370,7 @@ describe("reducers", () => {
 });
 
 describe("new updates", () => {
-  test("view_removed drops the view; mute / unmuted keep the mutes list", () => {
+  test("view_removed drops the view", () => {
     const v = {
       scope: { scope: "source" as const, source: "a" },
       x_axis: { x: "time" as const },
@@ -400,26 +381,6 @@ describe("new updates", () => {
       { update: "view_removed", scope: v.scope },
     );
     expect(r !== "resync" && r.reply === "views" && r.views).toEqual([]);
-    const qm: Query = { q: "mutes" };
-    const t = { mute: "rule" as const, rule: "x" };
-    let m = applyUpdate(
-      qm,
-      { reply: "mutes", mutes: [] },
-      { update: "mute", target: t, until: "2026-11-23T11:00:00Z" },
-    );
-    m = applyUpdate(qm, m as Exclude<typeof m, "resync">, {
-      update: "mute",
-      target: t,
-      until: "2026-11-23T12:00:00Z",
-    });
-    expect(
-      m !== "resync" && m.reply === "mutes" && m.mutes.map((x) => x.until),
-    ).toEqual(["2026-11-23T12:00:00Z"]);
-    m = applyUpdate(qm, m as Exclude<typeof m, "resync">, {
-      update: "unmuted",
-      target: t,
-    });
-    expect(m !== "resync" && m.reply === "mutes" && m.mutes.length).toBe(0);
   });
 });
 

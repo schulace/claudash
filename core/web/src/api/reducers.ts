@@ -8,7 +8,6 @@ import type { RunSummary } from "../gen/RunSummary";
 import type { EventView } from "../gen/EventView";
 import type { View } from "../gen/View";
 import type { ViewScope } from "../gen/ViewScope";
-import type { MuteTarget } from "../gen/MuteTarget";
 import type { RunFilter } from "../gen/RunFilter";
 import { globMatch } from "../lib/glob";
 import { sortProjects } from "../lib/projects";
@@ -26,19 +25,6 @@ export function viewScopeKey(s: ViewScope): string {
       return `run:${s.run}`;
     default:
       return assertNever(s);
-  }
-}
-
-export function muteTargetKey(t: MuteTarget): string {
-  switch (t.mute) {
-    case "run":
-      return `run:${t.run}`;
-    case "source":
-      return `source:${t.source}`;
-    case "rule":
-      return `rule:${t.rule}`;
-    default:
-      return assertNever(t);
   }
 }
 
@@ -216,17 +202,6 @@ export function applyUpdate(
         ),
       };
     }
-    case "alerts": {
-      if (update.update !== "alert") return reply;
-      const a = stripTag(update);
-      const openOnly = query.q === "alerts" && query.open_only;
-      if (openOnly && a.state === "resolved")
-        return { ...reply, alerts: reply.alerts.filter((x) => x.id !== a.id) };
-      return {
-        ...reply,
-        alerts: upsertBy(reply.alerts, a, (x) => x.id === a.id),
-      };
-    }
     case "resources": {
       if (update.update !== "resource") return reply;
       const r = stripTag(update);
@@ -297,30 +272,6 @@ export function applyUpdate(
         old.priority !== p.priority || old.needs_you !== p.needs_you;
       return { ...reply, projects: reorder ? sortProjects(out) : out };
     }
-    case "mutes":
-      switch (update.update) {
-        case "mute": {
-          const m = stripTag(update);
-          const k = muteTargetKey(m.target);
-          return {
-            ...reply,
-            mutes: upsertBy(
-              reply.mutes,
-              m,
-              (x) => muteTargetKey(x.target) === k,
-            ),
-          };
-        }
-        case "unmuted": {
-          const k = muteTargetKey(update.target);
-          return {
-            ...reply,
-            mutes: reply.mutes.filter((x) => muteTargetKey(x.target) !== k),
-          };
-        }
-        default:
-          return reply;
-      }
     case "link_hosts":
       return update.update === "link_hosts"
         ? { ...reply, hosts: update.hosts }

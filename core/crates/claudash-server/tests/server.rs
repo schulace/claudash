@@ -15,9 +15,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 fn config(dir: &Path) -> Config {
-  let mut c = Config { bind: "127.0.0.1:0".parse().unwrap(), data_dir: dir.to_path_buf(), ..Default::default() };
-  c.alerts.retry_delay = claudash_proto::Duration::from_millis(10);
-  c
+  Config { bind: "127.0.0.1:0".parse().unwrap(), data_dir: dir.to_path_buf(), ..Default::default() }
 }
 
 async fn start(dir: &Path) -> Server {
@@ -463,42 +461,12 @@ async fn locks_queue_wait_and_release() {
   s.stop().await;
 }
 
-/// A webhook receiver for notification tests.
-async fn webhook_sink() -> (String, tokio::sync::mpsc::Receiver<J>) {
-  use axum::routing::post;
-  let (tx, rx) = tokio::sync::mpsc::channel(16);
-  let app = axum::Router::new().route(
-    "/hook",
-    post(move |body: axum::body::Bytes| {
-      let tx = tx.clone();
-      async move {
-        let _ = tx.send(serde_json::from_slice::<J>(&body).unwrap_or(J::Null)).await;
-        "ok"
-      }
-    }),
-  );
-  let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-  let url = format!("http://{}/hook", l.local_addr().unwrap());
-  tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-  (url, rx)
-}
-
 #[tokio::test]
-async fn state_machine_and_alerts_with_a_manual_clock() {
+async fn state_machine_with_a_manual_clock() {
   let dir = tempfile::tempdir().unwrap();
-  let (hook, mut hooks) = webhook_sink().await;
   let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
   let mut cfg = config(dir.path());
   cfg.runs.tick = claudash_proto::Duration::from_secs(0);
-  cfg.channels.insert(
-    "phone".into(),
-    claudash_server::config::ChannelConfig::Webhook {
-      url: claudash_server::config::Secret(hook),
-      template: claudash_server::config::WebhookTemplate::Json,
-      body: None,
-      headers: Default::default(),
-    },
-  );
   let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
   let c = Client::new(&s);
   let status = |runs: &[claudash_proto::api::RunSummary], name: &str| runs.iter().find(|r| r.run.to_string() == name).unwrap().status;
@@ -511,9 +479,6 @@ async fn state_machine_and_alerts_with_a_manual_clock() {
   )
   .await;
   c.rpc(json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": "train-seg/a"}})).await;
-  let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-  assert_eq!(alerts.len(), 1);
-  assert_eq!(alerts[0].state, claudash_proto::api::AlertState::Pending);
 
   clock.advance(Duration::from_secs(31));
   s.engine.tick().await;
@@ -521,19 +486,8 @@ async fn state_machine_and_alerts_with_a_manual_clock() {
   assert_eq!(status(&runs, "train-seg/a"), RunStatus::Lost, "3x expect without messages");
   let Reply::Resources { resources } = c.rpc(json!({"query": {"q": "resources"}})).await else { panic!() };
   assert!(resources[0].holders.is_empty(), "a lost holder loses its lease");
-  let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-  let firing: Vec<_> = alerts.iter().filter(|a| a.state == claudash_proto::api::AlertState::Firing).map(|a| a.rule.as_str()).collect();
-  assert!(firing.contains(&"agent needs me") && firing.contains(&"run went quiet"), "{alerts:?}");
-  let mut rules = Vec::new();
-  for _ in 0..2 {
-    let n = tokio::time::timeout(Duration::from_secs(10), hooks.recv()).await.unwrap().unwrap();
-    assert_eq!(n["state"], "firing");
-    rules.push(n["rule"].as_str().unwrap().to_owned());
-  }
-  rules.sort();
-  assert_eq!(rules, ["agent needs me", "run went quiet"]);
 
-  // A heartbeat brings it back; the alert resolves.
+  // A heartbeat brings it back.
   c.ingest("{\"kind\":\"heartbeat\",\"run\":\"train-seg/a\",\"level\":\"trace\",\"alive\":true}\n").await;
   assert_eq!(status(&c.runs(json!({})).await, "train-seg/a"), RunStatus::Running);
   // Alive but quiet for 5 minutes (heartbeats only): silent.
@@ -571,41 +525,6 @@ async fn state_machine_and_alerts_with_a_manual_clock() {
   assert!(events.last().unwrap().event.attrs["from"].is_null(), "the first status event has from: null");
   let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "train-seg/a", "name": "reopened"}})).await else { panic!() };
   assert_eq!(events.len(), 1);
-
-  // Ack and mute.
-  let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-  let a = alerts.iter().find(|a| a.rule == "agent needs me").unwrap();
-  c.rpc(json!({"command": {"cmd": "ack_alert", "alert": a.id}})).await;
-  let (st, _) = c.rpc_raw(json!({"command": {"cmd": "ack_alert", "alert": 9999}})).await;
-  assert_eq!(st, 404);
-  assert!(a.notify == ["phone", "browser"] && a.browser, "{a:?}");
-
-  let mut ws = ws_connect(&s, ("Authorization", format!("Bearer {}", s.tokens.ui))).await;
-  send(&mut ws, json!({"op": "watch", "id": 1, "query": {"q": "mutes"}})).await;
-  let ServerFrame::Reply { id: 1, response: Response::Ok(Reply::Mutes { mutes }) } = next_frame(&mut ws).await else { panic!() };
-  assert!(mutes.is_empty());
-  let target = json!({"mute": "source", "source": "claude-code"});
-  c.rpc(json!({"command": {"cmd": "mute", "target": target, "for": "1h"}})).await;
-  let ServerFrame::Update { id: 1, update: Update::Mute(m) } = next_frame(&mut ws).await else { panic!() };
-  assert_eq!(m.until, clock.now() + jiff::SignedDuration::from_secs(3600));
-  let Reply::Mutes { mutes } = c.rpc(json!({"query": {"q": "mutes"}})).await else { panic!() };
-  assert_eq!(mutes.len(), 1);
-  c.rpc(json!({"command": {"cmd": "unmute", "target": target}})).await;
-  assert!(matches!(next_frame(&mut ws).await, ServerFrame::Update { id: 1, update: Update::Unmuted { .. } }));
-  // A mute that runs out is sent as `unmuted`.
-  c.rpc(json!({"command": {"cmd": "mute", "target": {"mute": "rule", "rule": "run went quiet"}, "for": "1m"}})).await;
-  assert!(matches!(next_frame(&mut ws).await, ServerFrame::Update { id: 1, update: Update::Mute(_) }));
-  clock.advance(Duration::from_secs(61));
-  s.engine.tick().await;
-  let ServerFrame::Update { id: 1, update: Update::Unmuted { target } } = next_frame(&mut ws).await else { panic!() };
-  assert_eq!(serde_json::to_value(target).unwrap(), json!({"mute": "rule", "rule": "run went quiet"}));
-  let Reply::Mutes { mutes } = c.rpc(json!({"query": {"q": "mutes"}})).await else { panic!() };
-  assert!(mutes.is_empty());
-
-  // The rules in effect, read-only.
-  let Reply::AlertRules { rules } = c.rpc(json!({"query": {"q": "alert_rules"}})).await else { panic!() };
-  assert_eq!(rules.len(), 5);
-  assert!(rules[0].browser && rules[0].rule["when"]["state"][0] == "needs_input");
   s.stop().await;
 }
 
@@ -856,38 +775,35 @@ async fn renewing_a_lease_keeps_a_lock_only_holder_alive() {
 }
 
 #[tokio::test]
-async fn archiving_resolves_alerts_records_when_and_titles_are_editable() {
+async fn archiving_leaves_needs_you_records_when_and_titles_are_editable() {
   let dir = tempfile::tempdir().unwrap();
   let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
   let mut cfg = config(dir.path());
   cfg.runs.tick = claudash_proto::Duration::from_secs(0);
   let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
   let c = Client::new(&s);
-  let open = || async {
-    let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-    alerts.into_iter().filter(|a| a.run.to_string() == "claude-code/s1").count()
-  };
   let summary = || async {
     let runs = c.runs(json!({"archived": "include"})).await;
     runs.into_iter().find(|r| r.run.to_string() == "claude-code/s1").unwrap()
   };
-  // An agent waits for its user: an alert opens.
+  let open = || async { usize::from(summary().await.needs_you) };
+  // An agent waits for its user: it needs you.
   c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "title": "wyd rn", "attrs": {"agent": true}}))).await;
   c.ingest(&line(json!({"kind": "state", "run": "claude-code/s1", "level": "warn", "state": "needs_input"}))).await;
   clock.advance(Duration::from_secs(40));
   s.engine.tick().await;
   assert_eq!(open().await, 1);
 
-  // Archive it: the alert resolves, and the time is kept.
+  // Archive it: it stops needing you, and the time is kept.
   clock.advance(Duration::from_secs(5));
   c.rpc(json!({"command": {"cmd": "archive_run", "run": "claude-code/s1", "archived": true}})).await;
-  assert_eq!(open().await, 0, "archived runs have no open alerts");
+  assert_eq!(open().await, 0, "archived runs don't need you");
   let r = summary().await;
   assert_eq!(r.archived_at.map(|t| t.to_string()).as_deref(), Some("2026-11-23T10:00:45Z"));
   clock.advance(Duration::from_secs(60));
   s.engine.tick().await;
-  assert_eq!(open().await, 0, "and none open while it stays archived");
-  // Unarchive: re-checked, still waiting, so it alerts again.
+  assert_eq!(open().await, 0, "and still not while it stays archived");
+  // Unarchive: still waiting, so it needs you again.
   c.rpc(json!({"command": {"cmd": "archive_run", "run": "claude-code/s1", "archived": false}})).await;
   clock.advance(Duration::from_secs(40));
   s.engine.tick().await;
@@ -920,10 +836,6 @@ async fn a_dismissed_run_stops_needing_you_until_its_status_changes() {
   cfg.runs.tick = claudash_proto::Duration::from_secs(0);
   let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
   let c = Client::new(&s);
-  let open = || async {
-    let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-    alerts.into_iter().filter(|a| a.run.to_string() == "claude-code/s1").count()
-  };
   let needs = || async {
     let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
     projects.iter().find(|p| p.id == "p").map_or(0, |p| p.needs_you)
@@ -934,14 +846,14 @@ async fn a_dismissed_run_stops_needing_you_until_its_status_changes() {
   c.ingest(&state("needs_input")).await;
   clock.advance(Duration::from_secs(40));
   s.engine.tick().await;
-  assert_eq!((open().await, needs().await), (1, 1));
+  assert_eq!(needs().await, 1);
 
-  // Dismiss: the alert resolves, the project stops counting it, and it stays so.
+  // Dismiss: the project stops counting it, and it stays so.
   c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": true}})).await;
-  assert_eq!((open().await, needs().await, dismissed().await), (0, 0, true));
+  assert_eq!((needs().await, dismissed().await), (0, true));
   clock.advance(Duration::from_secs(60));
   s.engine.tick().await;
-  assert_eq!((open().await, needs().await), (0, 0));
+  assert_eq!(needs().await, 0);
 
   // A new status ends the dismissal: the next wait for you counts again.
   c.ingest(&state("running")).await;
@@ -949,7 +861,7 @@ async fn a_dismissed_run_stops_needing_you_until_its_status_changes() {
   c.ingest(&state("needs_input")).await;
   clock.advance(Duration::from_secs(40));
   s.engine.tick().await;
-  assert_eq!((open().await, needs().await), (1, 1));
+  assert_eq!(needs().await, 1);
 
   // A note (an agent saying what it did) is kept as an event.
   c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": true, "note": "re-ran it as s2"}})).await;
@@ -962,13 +874,13 @@ async fn a_dismissed_run_stops_needing_you_until_its_status_changes() {
   c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "claude-code/s1", "dismissed": false}})).await;
   clock.advance(Duration::from_secs(40));
   s.engine.tick().await;
-  assert_eq!((open().await, needs().await, dismissed().await), (1, 1, false));
+  assert_eq!((needs().await, dismissed().await), (1, false));
   s.stop().await;
 }
 
 /// One rule, one flag: `RunSummary.needs_you`, the `needs_you` filter and the
 /// project count always agree, failures age out on the server's own
-/// setting, and an open alert counts until it's acknowledged.
+/// setting.
 #[tokio::test(flavor = "multi_thread")]
 async fn needs_you_is_one_flag_the_counts_and_filters_agree_on() {
   let dir = tempfile::tempdir().unwrap();
@@ -1018,17 +930,6 @@ async fn needs_you_is_one_flag_the_counts_and_filters_agree_on() {
   c.ingest(&run("claude-code/s", json!({"turn_ended": true}))).await;
   assert_eq!(flagged().await, ["claude-code/s", "train/fail"]);
   c.ingest(&state("claude-code/s", "running")).await;
-
-  // An open alert counts, whatever the status, until it's acknowledged.
-  c.ingest(&run("train-seg/nan", json!({"project": "q"}))).await;
-  c.ingest(&state("train-seg/nan", "running")).await;
-  c.ingest(&line(json!({"kind": "record", "run": "train-seg/nan", "level": "info", "fields": {"loss": "NaN"}}))).await;
-  s.engine.tick().await;
-  assert_eq!(flagged().await, ["train-seg/nan", "train/fail"], "running, but its loss blew up");
-  let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-  let a = alerts.iter().find(|a| a.run.to_string() == "train-seg/nan").unwrap();
-  c.rpc(json!({"command": {"cmd": "ack_alert", "alert": a.id}})).await;
-  assert_eq!(flagged().await, ["train/fail"]);
 
   // Kept across a restart.
   s.stop().await;
@@ -1091,10 +992,6 @@ async fn a_run_waiting_for_a_lock_is_queued_not_quiet_or_idle() {
     let c = &c;
     async move { c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == name).unwrap() }
   };
-  let open_alerts = || async {
-    let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-    alerts.into_iter().map(|a| format!("{} {}", a.rule, a.run)).collect::<Vec<_>>()
-  };
   let Reply::Lease(a) = c.rpc(acquire("train/a")).await else { panic!() };
   // A job that's alive (heartbeats) but can't start: it waits for the GPU.
   let beat = line(json!({"kind": "heartbeat", "run": "job/b", "level": "trace", "alive": true}));
@@ -1105,7 +1002,7 @@ async fn a_run_waiting_for_a_lock_is_queued_not_quiet_or_idle() {
   c.ingest(&line(json!({"kind": "run", "run": "claude-code/s", "level": "info", "attrs": {"agent": true, "turn_ended": true}}))).await;
   c.ingest(&line(json!({"kind": "state", "run": "claude-code/s", "level": "info", "state": "idle"}))).await;
   let Reply::Lease(sl) = c.rpc(acquire("claude-code/s")).await else { panic!() };
-  // Ten minutes: past `silent_after`, and the idle alert's 30 s.
+  // Ten minutes: past `silent_after`.
   for _ in 0..20 {
     clock.advance(Duration::from_secs(30));
     c.ingest(&beat).await;
@@ -1120,7 +1017,6 @@ async fn a_run_waiting_for_a_lock_is_queued_not_quiet_or_idle() {
   assert_eq!((lock.resource.as_str(), lock.holding, lock.position), ("gpu0", false, Some(1)));
   assert_eq!(run("claude-code/s").await.status, RunStatus::Queued, "not idle: it waits for gpu0");
   assert_eq!(run("train/a").await.lock.map(|l| (l.resource.to_string(), l.holding)), Some(("gpu0".into(), true)));
-  assert_eq!(open_alerts().await, Vec::<String>::new(), "no quiet or idle alerts while waiting for a lock");
 
   // The GPU frees up: b gets it and runs again, holding it.
   c.rpc(json!({"command": {"cmd": "release", "lease": a.id}})).await;
@@ -1173,10 +1069,6 @@ async fn an_agent_waiting_on_its_job_is_waiting_not_needing_you() {
   let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
   let c = Client::new(&s);
   let summary = |runs: &[claudash_proto::api::RunSummary], name: &str| runs.iter().find(|r| r.run.to_string() == name).unwrap().clone();
-  let alerts = || async {
-    let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-    alerts.iter().filter(|a| a.run.to_string() == "claude-code/s").count()
-  };
   let job = |name: &str, awaited: bool| {
     line(json!({"kind": "run", "run": name, "owner": "claude-code/s", "level": "info", "attrs": {"awaited": awaited, "project": "p"}}))
       + &line(json!({"kind": "heartbeat", "run": name, "level": "trace", "expect": "30s", "alive": true}))
@@ -1198,17 +1090,15 @@ async fn an_agent_waiting_on_its_job_is_waiting_not_needing_you() {
   let agent = summary(&runs, "claude-code/s");
   assert_eq!(agent.status, RunStatus::Waiting);
   assert_eq!(agent.waiting_on.map(|r| r.to_string()).as_deref(), Some("train/needed"), "the awaited job, not the service");
-  assert_eq!(alerts().await, 0, "no 'finished its turn' while it waits");
+  assert!(!agent.needs_you, "doesn't need you while it waits");
   let Reply::Projects { projects } = c.rpc(json!({"query": {"q": "projects"}})).await else { panic!() };
   assert_eq!(projects[0].needs_you, 0);
 
-  // The job finishes: the agent is idle again, needs you, and alerts after the debounce.
+  // The job finishes: the agent is idle again and needs you.
   c.ingest(&line(json!({"kind": "state", "run": "train/needed", "level": "info", "state": "done"}))).await;
   let runs = c.runs(json!({})).await;
   assert_eq!(summary(&runs, "claude-code/s").status, RunStatus::Idle);
-  clock.advance(Duration::from_secs(40));
-  s.engine.tick().await;
-  assert_eq!(alerts().await, 1);
+  assert!(summary(&runs, "claude-code/s").needs_you);
   s.stop().await;
 }
 
@@ -1437,53 +1327,6 @@ async fn a_project_continues_when_its_folder_gets_git_and_a_renamed_remote() {
   assert_eq!(runs, 5);
   c.ingest(&session("claude-code/s4", loc)).await;
   assert_eq!(project_of(&c.runs(json!({})).await, "claude-code/s4").as_deref(), Some(loc));
-  s.stop().await;
-}
-
-#[tokio::test]
-async fn hidden_projects_are_quiet() {
-  let dir = tempfile::tempdir().unwrap();
-  let (hook, mut hooks) = webhook_sink().await;
-  let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
-  let mut cfg = config(dir.path());
-  cfg.runs.tick = claudash_proto::Duration::from_secs(0);
-  cfg.channels.insert(
-    "phone".into(),
-    claudash_server::config::ChannelConfig::Webhook {
-      url: claudash_server::config::Secret(hook),
-      template: claudash_server::config::WebhookTemplate::Json,
-      body: None,
-      headers: Default::default(),
-    },
-  );
-  let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
-  let c = Client::new(&s);
-  c.rpc(json!({"command": {"cmd": "put_project", "id": "github.com/me/secret", "priority": "hidden"}})).await;
-  let mut body = String::new();
-  for (run, project) in [("claude-code/quiet", "github.com/me/secret"), ("claude-code/loud", "github.com/me/claudash")] {
-    body += &line(json!({"kind": "run", "run": run, "level": "info", "attrs": {"project": project, "agent": true}}));
-    body += &line(json!({"kind": "state", "run": run, "level": "warn", "state": "needs_input"}));
-  }
-  c.ingest(&body).await;
-  clock.advance(Duration::from_secs(31));
-  s.engine.tick().await;
-  let Reply::Alerts { alerts } = c.rpc(json!({"query": {"q": "alerts", "open_only": true}})).await else { panic!() };
-  let by = |run: &str| alerts.iter().find(|a| a.run.to_string() == run).unwrap().clone();
-  let (quiet, loud) = (by("claude-code/quiet"), by("claude-code/loud"));
-  assert_eq!(quiet.state, claudash_proto::api::AlertState::Firing, "still recorded");
-  assert!(!quiet.browser && loud.browser);
-  let n = tokio::time::timeout(Duration::from_secs(10), hooks.recv()).await.unwrap().unwrap();
-  assert_eq!(n["run"], "claude-code/loud");
-  assert!(tokio::time::timeout(Duration::from_millis(500), hooks.recv()).await.is_err(), "nothing sent for the hidden project");
-  let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "claude-code/quiet", "name": "alert"}})).await else {
-    panic!()
-  };
-  assert!(!events.is_empty(), "the transition is still an event");
-  // Un-hiding doesn't send the old alert.
-  c.rpc(json!({"command": {"cmd": "put_project", "id": "github.com/me/secret", "priority": "normal"}})).await;
-  clock.advance(Duration::from_secs(60));
-  s.engine.tick().await;
-  assert!(tokio::time::timeout(Duration::from_millis(500), hooks.recv()).await.is_err());
   s.stop().await;
 }
 
@@ -1844,12 +1687,12 @@ async fn commands_are_audited() {
   let mut ws = ws_connect(&s, ("Cookie", pair)).await;
   send(&mut ws, json!({"op": "call", "id": 1, "request": {"command": {"cmd": "archive_run", "run": "t/a", "archived": true}}})).await;
   let ServerFrame::Reply { id: 1, response: Response::Ok(_) } = next_frame(&mut ws).await else { panic!() };
-  send(&mut ws, json!({"op": "call", "id": 2, "request": {"command": {"cmd": "ack_alert", "alert": 999}}})).await;
+  send(&mut ws, json!({"op": "call", "id": 2, "request": {"command": {"cmd": "dismiss_run", "run": "t/999", "dismissed": true}}})).await;
   let ServerFrame::Reply { id: 2, response: Response::Error(_) } = next_frame(&mut ws).await else { panic!() };
   let a = audits(&c, "t/a").await;
   assert_eq!((a[0].event.attrs["cmd"].as_str(), a[0].event.attrs["via"].as_str()), (Some("archive_run"), Some("ui-cookie")));
   let a = audits(&c, "claudash/server").await;
-  assert_eq!(a[0].event.attrs["cmd"], "ack_alert");
+  assert_eq!(a[0].event.attrs["cmd"], "dismiss_run");
   assert_eq!(a[0].event.attrs["ok"], false);
   assert!(a[0].event.attrs["error"].as_str().unwrap().contains("999"));
 

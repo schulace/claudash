@@ -1,6 +1,5 @@
 //! claudash server. Entry point: [`run`]. See `docs/design.md` §4 and §9–§12.
 
-pub mod alerts;
 pub mod api;
 pub mod auth;
 pub mod catalog;
@@ -32,7 +31,7 @@ use instance::{Health, InstanceLock, LockInfo};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use store::sqlite::SqliteStore;
 use store::{Cutoffs, Store};
 use tokio::sync::oneshot;
@@ -227,7 +226,7 @@ pub struct Server {
   _lock: InstanceLock,
 }
 
-fn engine_config(cfg: &Config, rules: Vec<alerts::rules::Rule>) -> anyhow::Result<EngineConfig> {
+fn engine_config(cfg: &Config) -> anyhow::Result<EngineConfig> {
   let mut resources = std::collections::BTreeMap::new();
   for (name, r) in &cfg.resources {
     let n = ResourceName::new(name.clone()).with_context(|| format!("[resources.{name}]"))?;
@@ -236,41 +235,10 @@ fn engine_config(cfg: &Config, rules: Vec<alerts::rules::Rule>) -> anyhow::Resul
   Ok(EngineConfig {
     defaults: runstate::Defaults { silent_after: cfg.runs.silent_after, expect: cfg.runs.expect },
     resources,
-    rules,
-    channels: cfg.channels.clone(),
-    public_url: cfg.public_url.clone(),
-    retry_delay: cfg.alerts.retry_delay,
     tick: cfg.runs.tick,
     queued_keepalive: cfg.runs.queued_keepalive,
     link_hosts: cfg.links.hosts(),
     app_schemes: cfg.links.app_schemes(),
-  })
-}
-
-fn mtime(p: &std::path::Path) -> Option<SystemTime> {
-  std::fs::metadata(p).and_then(|m| m.modified()).ok()
-}
-
-/// Reload `[[rules]]` when the file changes (polling works on every OS and
-/// in Docker bind mounts).
-fn watch_rules(engine: Arc<Engine>, path: PathBuf) -> JoinHandle<()> {
-  tokio::spawn(async move {
-    let mut last = mtime(&path);
-    loop {
-      tokio::time::sleep(Duration::from_secs(2)).await;
-      let now = mtime(&path);
-      if now == last {
-        continue;
-      }
-      last = now;
-      match alerts::load_rules_file(&path) {
-        Ok(rules) => {
-          tracing::info!("alert rules reloaded from {} ({} rules)", path.display(), rules.len());
-          engine.set_alert_rules(rules).await;
-        }
-        Err(e) => tracing::error!("alert rules not reloaded, keeping the old ones: {e}"),
-      }
-    }
   })
 }
 
@@ -315,7 +283,6 @@ impl Server {
         cfg.bind
       );
     }
-    let rules = alerts::load_rules_file(&cfg.rules_file()).map_err(anyhow::Error::msg)?;
     let store = Arc::new(SqliteStore::open(&cfg.db_path()).await?);
     let loaded = auth::Auth::load_or_create(&cfg)?;
     if let Some(path) = &loaded.created {
@@ -325,7 +292,7 @@ impl Server {
         eprintln!("  ingest token (relays):      {}  sources {:?}", t.token, t.sources);
       }
     }
-    let engine = Engine::start(store.clone() as Arc<dyn Store>, clock.clone(), engine_config(&cfg, rules)?).await?;
+    let engine = Engine::start(store.clone() as Arc<dyn Store>, clock.clone(), engine_config(&cfg)?).await?;
     let listener = tokio::net::TcpListener::bind(cfg.bind).await.with_context(|| format!("binding {}", cfg.bind))?;
     let addr = listener.local_addr()?;
     lock.write_info(&LockInfo {
@@ -370,7 +337,7 @@ impl Server {
         tracing::error!("http server: {e}");
       }
     });
-    let background = vec![watch_rules(engine.clone(), cfg.rules_file()), retention(store.clone(), clock, cfg.retention.clone())];
+    let background = vec![retention(store.clone(), clock, cfg.retention.clone())];
     let new_agent_token = loaded.new_agent.clone();
     Ok(Server {
       addr,

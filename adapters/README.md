@@ -104,17 +104,6 @@ A session that takes over another one's jobs (a fork, a handoff) runs
 `claudash relay adopt <source>/<old session id>`: the old session's open
 runs move under it, and runs that name the old session later go there too.
 
-## Alerts
-
-The default rules match agents by attr, not by source:
-
-```toml
-match = { agent = true }                           # "agent needs me": needs_input for 30 s
-match = { agent = true, attrs.turn_ended = true }  # "agent finished its turn": idle for 30 s
-```
-
-So a new agent gets phone and browser alerts with no rule changes.
-
 ## Session links
 
 `[links] allowed_hosts` in `claudash.toml` lists the hosts whose

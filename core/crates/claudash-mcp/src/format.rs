@@ -295,7 +295,7 @@ fn encode_query_value(s: &str) -> String {
 }
 
 /// Dashboard links (`web/src`: `/?project=&under=`, `/run?r=`,
-/// `/logs?project=&run=&children=1&level=&q=`, `/resources`, `/alerts`).
+/// `/logs?project=&run=&children=1&level=&q=`, `/resources`).
 #[derive(Debug, Clone)]
 pub struct Links {
   pub base: String,
@@ -331,10 +331,6 @@ impl Links {
 
   pub fn resources(&self) -> String {
     self.page("/resources", &[])
-  }
-
-  pub fn alerts(&self) -> String {
-    self.page("/alerts", &[])
   }
 }
 

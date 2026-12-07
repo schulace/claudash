@@ -321,7 +321,7 @@ describe("filter composition", () => {
 test("needs you is the server's flag, nothing else", () => {
   const prio = priorityLookup([]);
   const runs = [
-    // An open alert on a running job: the server flags it.
+    // Running, but the server flags it.
     run(1, "train/nan", { needs_you: true }),
     run(2, "claude-code/s", { status: "needs_input", needs_you: true }),
     // Waiting for input but dismissed: the server doesn't.

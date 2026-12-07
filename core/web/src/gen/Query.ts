@@ -9,7 +9,7 @@ import type { ViewScope } from "./ViewScope";
 /**
  * Every query can be watched: its first reply is the same as over HTTP.
  */
-export type Query = { "q": "runs" } & RunFilter | { "q": "run", run: RunRef, } | { "q": "series" } & SeriesQuery | { "q": "events" } & EventQuery | { "q": "alerts", open_only: boolean, } | { "q": "resources" } | { "q": "lease", lease: number, } | { "q": "fields", source: Source, } | { "q": "ingest_rules", source: Source, } | { "q": "views", scope: ViewScope | null, } | { "q": "server" } | { "q": "alert_rules" } | { "q": "mutes" } | { "q": "attr_indexes" } | { "q": "projects", 
+export type Query = { "q": "runs" } & RunFilter | { "q": "run", run: RunRef, } | { "q": "series" } & SeriesQuery | { "q": "events" } & EventQuery | { "q": "resources" } | { "q": "lease", lease: number, } | { "q": "fields", source: Source, } | { "q": "ingest_rules", source: Source, } | { "q": "views", scope: ViewScope | null, } | { "q": "server" } | { "q": "attr_indexes" } | { "q": "projects", 
 /**
  * Also list archived projects.
  */

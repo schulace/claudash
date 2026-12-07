@@ -4,7 +4,7 @@
 mod common;
 
 use claudash_mcp::answers;
-use claudash_proto::api::{Command, MuteTarget};
+use claudash_proto::api::Command;
 use common::{ADF, DASH, Fake, ctx};
 
 const WIN_CWD: &str = r"C:\Users\me\prog\adfucker\src";
@@ -25,7 +25,6 @@ async fn dump_all_answers() {
     answers::recent_logs(&c, None, Some("claudash"), None, None, None, None).await,
     answers::metric_history(&c, None, None, "train-seg/seg-23a", &["loss".into(), "epoch*".into()], Some("30m"), Some(5)).await,
     answers::locks(&c).await,
-    answers::alerts(&c, None, None, None).await,
     answers::dashboard_url(&c, Some(WIN_CWD), None, None, None).await,
     answers::dashboard_url(&c, None, None, Some("77aa"), None).await,
   ];
@@ -168,17 +167,11 @@ async fn logs_and_history() {
 }
 
 #[tokio::test]
-async fn locks_and_alerts() {
+async fn locks() {
   let f = Fake::default();
   let a = answers::locks(&ctx(&f)).await.unwrap();
   assert!(a.text.contains("- **gpu0** (capacity 1): held by train-seg/seg-23a (exclusive, held 20m, “python train.py”)"), "{}", a.text);
   assert!(a.text.contains("  queued: bench/next (exclusive, #1 in queue, waiting 5m, “cargo bench”)"), "{}", a.text);
-
-  let a = answers::alerts(&ctx(&f), None, None, None).await.unwrap();
-  assert!(a.text.starts_with("**2 alerts** (1 firing)"), "{}", a.text);
-  assert!(a.text.contains("- firing 3m: agent needs me — claude-code/8c1e: Permission: Bash(git push) (id 42)"), "{}", a.text);
-  let a = answers::alerts(&ctx(&f), Some(WIN_CWD), None, None).await.unwrap();
-  assert_eq!(a.data["count"], 1, "{}", a.text);
 }
 
 #[tokio::test]
@@ -198,20 +191,12 @@ async fn dashboard_links() {
 #[tokio::test]
 async fn actions_send_the_right_commands() {
   let f = Fake::default();
-  answers::ack_alert(&ctx(&f), 42).await.unwrap();
   answers::archive_run(&ctx(&f), Some(WIN_CWD), None, "segmenter", true).await.unwrap();
-  answers::mute(&ctx(&f), None, None, "agent needs me", None, Some("30m"), false).await.unwrap();
-  answers::mute(&ctx(&f), None, None, "train-seg", None, None, false).await.unwrap();
-  answers::mute(&ctx(&f), Some(WIN_CWD), None, "run:8c1e", None, None, true).await.unwrap();
   answers::dismiss_run(&ctx(&f), Some(WIN_CWD), None, "segmenter", Some("re-ran as seg-24"), true).await.unwrap();
   let cmds = f.commands();
-  assert_eq!(cmds[0], Command::AckAlert { alert: 42 });
-  assert_eq!(cmds[1], Command::ArchiveRun { run: "train-seg/seg-23a".parse().unwrap(), archived: true });
-  assert_eq!(cmds[2], Command::Mute { target: MuteTarget::Rule { rule: "agent needs me".into() }, for_: "30m".parse().unwrap() });
-  assert_eq!(cmds[3], Command::Mute { target: MuteTarget::Source { source: "train-seg".parse().unwrap() }, for_: "1h".parse().unwrap() });
-  assert_eq!(cmds[4], Command::Unmute { target: MuteTarget::Run { run: "claude-code/8c1e".parse().unwrap() } });
+  assert_eq!(cmds[0], Command::ArchiveRun { run: "train-seg/seg-23a".parse().unwrap(), archived: true });
   assert_eq!(
-    cmds[5],
+    cmds[1],
     Command::DismissRun { run: "train-seg/seg-23a".parse().unwrap(), dismissed: true, note: Some("re-ran as seg-24".into()) }
   );
   assert!(cmds.iter().all(claudash_mcp::allowed));

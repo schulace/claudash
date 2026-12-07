@@ -147,28 +147,11 @@ test("watches: runs filter adds and removes; series watch gets points", () => {
   ).toEqual(["points"]);
 });
 
-test("mutes: mute, list, unmute and expiry send mute / unmuted; delete_view sends view_removed", () => {
-  const { s, set } = mk();
+test("delete_view sends view_removed", () => {
+  const { s } = mk();
   const changes: Change[] = [];
   s.onChange((c) => changes.push(c));
-  const mw = newWatch({ q: "mutes" }, s);
   const vw = newWatch({ q: "views", scope: null }, s);
-  s.command({ cmd: "mute", target: { mute: "rule", rule: "x" }, for: "1m" });
-  s.command({
-    cmd: "mute",
-    target: { mute: "run", run: "train/a" },
-    for: "1h",
-  });
-  const m = s.query({ q: "mutes" });
-  expect("ok" in m && m.ok.reply === "mutes" && m.ok.mutes.length).toBe(2);
-  s.command({ cmd: "unmute", target: { mute: "run", run: "train/a" } });
-  set(T0 + 61_000);
-  s.tick();
-  const ups = changes
-    .map((c) => updateFor(mw, c, s))
-    .filter(Boolean)
-    .map((u) => u!.update);
-  expect(ups).toEqual(["mute", "mute", "unmuted", "unmuted"]);
   s.command({
     cmd: "put_view",
     scope: { scope: "source", source: "train" },
@@ -186,14 +169,8 @@ test("mutes: mute, list, unmute and expiry send mute / unmuted; delete_view send
   ).toEqual(["view", "view_removed"]);
 });
 
-test("new queries: alert rules (with channels), attr indexes", () => {
+test("new queries: attr indexes", () => {
   const { s } = mk();
-  const r = s.query({ q: "alert_rules" });
-  expect(
-    "ok" in r &&
-      r.ok.reply === "alert_rules" &&
-      r.ok.rules.find((x) => x.name === "agent needs me")?.browser,
-  ).toBe(true);
   s.command({ cmd: "create_attr_index", path: ["opt", "lr"] });
   const a = s.query({ q: "attr_indexes" });
   expect("ok" in a && a.ok.reply === "attr_indexes" && a.ok.paths).toEqual([
@@ -247,25 +224,6 @@ test("projects: own attr wins, children inherit (and follow), filter, settings, 
       .map((x) => updateFor(pw, x, s))
       .some((u) => u?.update === "project"),
   ).toBe(true);
-  // Hidden: alerts are recorded but not sent to the browser.
-  ing("claude-code/h", {
-    kind: "run",
-    owner: "cc/agent",
-    attrs: { agent: true },
-  });
-  ing("claude-code/h", { kind: "state", state: "needs_input" });
-  s.now = () => T0 + 60_000;
-  s.tick();
-  const al = s.query({ q: "alerts", open_only: true });
-  if (!("ok" in al) || al.ok.reply !== "alerts") throw new Error();
-  const a = al.ok.alerts.find(
-    (x) => x.run === "claude-code/h" && x.rule === "agent needs me",
-  )!;
-  expect([a.state, a.notify.includes("browser"), a.browser]).toEqual([
-    "firing",
-    true,
-    false,
-  ]);
 });
 
 test("projects: settings alone don't make a project; the last run leaving sends runs: 0", () => {
@@ -338,7 +296,6 @@ test("the mock's needs-you rule matches the server's cases", async () => {
       archived?: boolean;
       dismissed?: boolean;
       implicit?: boolean;
-      alerted?: boolean;
       needs_you: boolean;
     }[];
   };
@@ -353,7 +310,6 @@ test("the mock's needs-you rule matches the server's cases", async () => {
       turnEnded: c.turn_ended ?? false,
       archived: c.archived ?? false,
       dismissed: c.dismissed ?? false,
-      alerted: c.alerted ?? false,
     });
     expect([c.name, got]).toEqual([c.name, c.needs_you]);
   }

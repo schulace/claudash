@@ -18,7 +18,6 @@ use crate::time::{Duration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 pub type RunId = u64;
-pub type AlertId = u64;
 pub type LeaseId = u64;
 
 /// How long a lease lasts without renewal unless [`AcquireReq::ttl`] says
@@ -50,11 +49,6 @@ pub enum Query {
   Series(SeriesQuery),
   /// → [`Reply::Events`]; updates: `event`.
   Events(EventQuery),
-  /// → [`Reply::Alerts`]; updates: `alert`.
-  Alerts {
-    #[serde(default)]
-    open_only: bool,
-  },
   /// → [`Reply::Resources`]; updates: `resource`.
   Resources,
   /// → [`Reply::Lease`]; updates: `lease`. How a waiting client learns it
@@ -69,11 +63,6 @@ pub enum Query {
   Views { scope: Option<ViewScope> },
   /// → [`Reply::Server`].
   Server,
-  /// Alert rules in effect, read-only (they live in TOML).
-  /// → [`Reply::AlertRules`].
-  AlertRules,
-  /// Active mutes. → [`Reply::Mutes`]; updates: `mute`, `unmuted`.
-  Mutes,
   /// Attr indexes created with [`Command::CreateAttrIndex`].
   /// → [`Reply::AttrIndexes`].
   AttrIndexes,
@@ -247,20 +236,6 @@ fn default_event_limit() -> u32 {
 pub enum Command {
   /// → [`Reply::Ingested`].
   Ingest(Batch),
-  /// → [`Reply::Ok`].
-  AckAlert {
-    alert: AlertId,
-  },
-  /// → [`Reply::Ok`].
-  Mute {
-    target: MuteTarget,
-    #[serde(rename = "for")]
-    for_: Duration,
-  },
-  /// → [`Reply::Ok`].
-  Unmute {
-    target: MuteTarget,
-  },
   /// → [`Reply::Lease`]: granted, or queued with its position. With
   /// `wait`, an HTTP call blocks up to that long for a grant and then
   /// returns the lease as it is (still `queued` if the wait ran out, so
@@ -329,7 +304,7 @@ pub enum Command {
     from: RunRef,
     to: RunRef,
   },
-  /// Take a run out of "needs you" (and resolve its alerts) until its status
+  /// Take a run out of "needs you" until its status
   /// changes, or bring it back with `dismissed: false`. `note`: why (e.g. an
   /// agent saying what it did about it), kept as a `dismissed` event.
   /// → [`Reply::Ok`].
@@ -391,7 +366,7 @@ impl Default for ServerSettings {
 }
 
 /// How much the user cares about a project. Orders the dashboard; `hidden`
-/// also stops its alerts from notifying (they're still recorded).
+/// keeps it out of the app-wide "needs you" list.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -415,15 +390,6 @@ pub struct ProjectSettings {
   /// Display name instead of the repo name.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub label: Option<String>,
-}
-
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mute", rename_all = "snake_case", deny_unknown_fields)]
-pub enum MuteTarget {
-  Run { run: RunRef },
-  Source { source: Source },
-  Rule { rule: String },
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -510,9 +476,6 @@ pub enum Reply {
   Events {
     events: Vec<EventView>,
   },
-  Alerts {
-    alerts: Vec<AlertView>,
-  },
   Resources {
     resources: Vec<ResourceView>,
   },
@@ -529,12 +492,6 @@ pub enum Reply {
     accepted: u32,
     duplicates: u32,
     rejected: Vec<Rejected>,
-  },
-  AlertRules {
-    rules: Vec<AlertRuleView>,
-  },
-  Mutes {
-    mutes: Vec<MuteView>,
   },
   /// Each index is a path of keys into run attrs.
   AttrIndexes {
@@ -569,17 +526,12 @@ pub enum Update {
   SeriesAdded(SeriesInfo),
   Points(SeriesData),
   Event(EventView),
-  Alert(AlertView),
   Resource(ResourceView),
   Lease(LeaseView),
   Field(FieldInfo),
   View(View),
   ViewRemoved {
     scope: ViewScope,
-  },
-  Mute(MuteView),
-  Unmuted {
-    target: MuteTarget,
   },
   /// A project's counts or settings changed (or it appeared).
   Project(ProjectInfo),
@@ -802,45 +754,6 @@ pub struct FieldInfo {
   pub suggestion: Option<crate::rules::FieldUse>,
 }
 
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AlertState {
-  /// Condition true, still inside the rule's `for` window.
-  Pending,
-  Firing,
-  Resolved,
-}
-
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AlertView {
-  pub id: AlertId,
-  pub rule: String,
-  pub run: RunRef,
-  pub state: AlertState,
-  pub since: Timestamp,
-  pub acked: bool,
-  pub message: String,
-  /// Channel names from the rule's `notify`.
-  pub notify: Vec<String>,
-  /// One of `notify` is a `browser` channel: the UI should raise a
-  /// browser notification.
-  pub browser: bool,
-}
-
-/// An alert rule as loaded from TOML, for read-only display.
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AlertRuleView {
-  pub name: String,
-  pub notify: Vec<String>,
-  pub browser: bool,
-  pub priority: Option<String>,
-  /// The whole rule as JSON (`match`, `when`, `for`, `repeat`, ...).
-  pub rule: serde_json::Value,
-}
-
 /// A host session links may point at without asking.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -896,13 +809,6 @@ pub fn https_link_host(url: &str) -> Option<String> {
 /// host or one of its subdomains?
 pub fn link_allowed<S: AsRef<str>>(url: &str, hosts: &[S]) -> bool {
   https_link_host(url).is_some_and(|h| hosts.iter().any(|a| h == a.as_ref() || h.ends_with(&format!(".{}", a.as_ref()))))
-}
-
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MuteView {
-  pub target: MuteTarget,
-  pub until: Timestamp,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -1020,10 +926,6 @@ pub mod events {
   /// `DismissRun` took the run out of "needs you" (or brought it back).
   /// attrs: `{dismissed, note?}`; msg: the note, if any.
   pub const DISMISSED: &str = "dismissed";
-  /// Alert transition. attrs: `{alert, rule, state, acked}`.
-  pub const ALERT: &str = "alert";
-  /// A notification channel failed after retries.
-  pub const ALERT_NOTIFY_FAILED: &str = "alert_notify_failed";
   /// A record's free text. attrs: `{stream}`.
   pub const LOG: &str = "log";
   /// A wrapped process exited (relay). attrs: `{code, stderr_tail}`.

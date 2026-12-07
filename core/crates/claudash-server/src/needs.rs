@@ -22,11 +22,9 @@ pub struct Facts {
   pub dismissed: bool,
   /// Known only as an owner or lease holder (the server's own run too).
   pub implicit: bool,
-  /// It has an open (pending or firing) alert nobody acknowledged.
-  pub alerted: bool,
 }
 
-/// Does a run in this status want a person, leaving alerts aside? `age`:
+/// Does a run in this status want a person? `age`:
 /// how long it has had the status; `max_age`: how long a failure counts
 /// (`ServerSettings::needs_you_for`).
 pub fn wants_you(status: RunStatus, agent: bool, turn_ended: bool, age: std::time::Duration, max_age: std::time::Duration) -> bool {
@@ -43,10 +41,10 @@ pub fn wants_you(status: RunStatus, agent: bool, turn_ended: bool, age: std::tim
 }
 
 /// Is the run in "needs you"? Never when archived, dismissed or implicit;
-/// otherwise when its status wants you or an alert on it is open.
+/// otherwise when its status wants you.
 pub fn needs_you(f: &Facts, now: Timestamp, max_age: std::time::Duration) -> bool {
   let age = now.duration_since(f.status_since).try_into().unwrap_or(std::time::Duration::ZERO);
-  !f.implicit && !f.archived && !f.dismissed && (f.alerted || wants_you(f.status, f.agent, f.turn_ended, age, max_age))
+  !f.implicit && !f.archived && !f.dismissed && wants_you(f.status, f.agent, f.turn_ended, age, max_age)
 }
 
 #[cfg(test)]
@@ -71,8 +69,6 @@ mod tests {
     dismissed: bool,
     #[serde(default)]
     implicit: bool,
-    #[serde(default)]
-    alerted: bool,
     needs_you: bool,
   }
 
@@ -95,7 +91,6 @@ mod tests {
         archived: c.archived,
         dismissed: c.dismissed,
         implicit: c.implicit,
-        alerted: c.alerted,
       };
       let now = since + jiff::SignedDuration::from_secs_f64(c.age_h * 3600.0);
       let max_age = std::time::Duration::from_secs_f64(c.max_h * 3600.0);

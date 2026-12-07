@@ -70,7 +70,7 @@ async fn initialized(fake: Arc<Fake>) -> Server {
   s
 }
 
-const TOOLS: [&str; 13] = [
+const TOOLS: [&str; 10] = [
   "dashboard_url",
   "needs_attention",
   "project_status",
@@ -79,9 +79,6 @@ const TOOLS: [&str; 13] = [
   "recent_logs",
   "metric_history",
   "locks",
-  "alerts",
-  "ack_alert",
-  "mute",
   "archive_run",
   "dismiss_run",
 ];
@@ -104,12 +101,10 @@ async fn lists_tools_with_cwd_guidance() {
       assert!(desc.contains("cwd"), "{name}: {desc}");
       assert!(props["cwd"]["description"].as_str().unwrap().contains("working directory"), "{name}");
     }
-    let changes = ["ack_alert", "mute", "archive_run", "dismiss_run"].contains(&name);
+    let changes = ["archive_run", "dismiss_run"].contains(&name);
     assert_eq!(desc.starts_with("CHANGES STATE"), changes, "{name}: {desc}");
     assert_eq!(t["annotations"]["readOnlyHint"], !changes, "{name}");
   }
-  let mute = tools.iter().find(|t| t["name"] == "mute").unwrap();
-  assert!(mute["inputSchema"]["properties"]["for"].is_object(), "{mute}");
 }
 
 #[tokio::test]
@@ -139,13 +134,13 @@ async fn public_url_wins_and_actions_forward_commands() {
 
   let r = s.call(6, "archive_run", json!({ "run": "train-seg/seg-23a", "cwd": "/mnt/c/Users/me/prog/adfucker" })).await;
   assert!(r["content"][0]["text"].as_str().unwrap().starts_with("Archived train-seg/seg-23a"), "{r}");
-  let r = s.call(7, "mute", json!({ "target": "rule:agent needs me", "for": "2h" })).await;
+  let r = s.call(7, "dismiss_run", json!({ "run": "train-seg/seg-23a", "note": "re-ran", "cwd": "/mnt/c/Users/me/prog/adfucker" })).await;
   assert_eq!(r["structuredContent"]["ok"], true, "{r}");
   assert_eq!(
     fake.commands(),
     vec![
       Command::ArchiveRun { run: "train-seg/seg-23a".parse().unwrap(), archived: true },
-      Command::Mute { target: claudash_proto::api::MuteTarget::Rule { rule: "agent needs me".into() }, for_: "2h".parse().unwrap() },
+      Command::DismissRun { run: "train-seg/seg-23a".parse().unwrap(), dismissed: true, note: Some("re-ran".into()) },
     ]
   );
   // bad input is a tool error the agent can read, not a protocol error

@@ -1,7 +1,7 @@
 //! A fake [`ApiHandle`] with fixture data: two projects (a Windows root and
 //! a WSL-style root) plus a hidden one, runs in every status, a training
 //! run with `epoch`/`epoch_total` history and process stats, Claude
-//! sessions with `todo.*` and chat links, a lock with a queue, and alerts.
+//! sessions with `todo.*` and chat links, and a lock with a queue.
 #![allow(dead_code)]
 
 use claudash_mcp::ApiHandle;
@@ -278,25 +278,6 @@ pub fn resources() -> Vec<ResourceView> {
   }]
 }
 
-pub fn alerts() -> Vec<AlertView> {
-  let a = |id, rule: &str, run: &str, state, min, msg: &str| AlertView {
-    id,
-    rule: rule.into(),
-    run: rr(run),
-    state,
-    since: ago(min),
-    acked: false,
-    message: msg.into(),
-    notify: vec!["phone".into()],
-    browser: false,
-  };
-  vec![
-    a(42, "agent needs me", "claude-code/8c1e", AlertState::Firing, 3.0, "Permission: Bash(git push)"),
-    a(43, "run went quiet", "script/silent", AlertState::Pending, 1.0, "silent for 6m"),
-    a(41, "loss blew up", "train-seg/old-lost", AlertState::Resolved, 3000.0, "loss NaN"),
-  ]
-}
-
 pub fn events() -> Vec<EventView> {
   let e = |run: &str, min, level, msg: &str| EventView {
     run: rr(run),
@@ -412,20 +393,8 @@ impl Fake {
           es.truncate(q.limit as usize);
           ok(Reply::Events { events: es })
         }
-        Query::Alerts { open_only } => {
-          ok(Reply::Alerts { alerts: alerts().into_iter().filter(|a| !open_only || a.state != AlertState::Resolved).collect() })
-        }
         Query::Resources => ok(Reply::Resources { resources: resources() }),
         Query::Views { .. } => ok(Reply::Views { views: vec![] }),
-        Query::AlertRules => ok(Reply::AlertRules {
-          rules: vec![AlertRuleView {
-            name: "agent needs me".into(),
-            notify: vec![],
-            browser: false,
-            priority: None,
-            rule: serde_json::json!({}),
-          }],
-        }),
         other => Response::Error(ApiError { code: ErrorCode::BadRequest, message: format!("fake: unsupported {other:?}") }),
       },
     }

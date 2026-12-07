@@ -742,8 +742,8 @@ export function Overview() {
     }),
   });
   // Every run the server flags in this view, so a project's or subtree's
-  // "Needs you" has all of them (an old failure with an open alert can be
-  // outside the finished window).
+  // "Needs you" has all of them (an old failure can be outside the finished
+  // window).
   const flagged = useWatch({
     q: "runs",
     ...composeFilter(state, { needs_you: true, limit: 1000 }),

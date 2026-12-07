@@ -73,9 +73,7 @@ export function ProjectSettingsForm({ p }: { p: ProjectInfo }) {
         ))}
       </div>
       {priority === "hidden" && (
-        <div className="text-xs text-muted">
-          Hidden: folded away, and its alerts are recorded but not notified.
-        </div>
+        <div className="text-xs text-muted">Hidden: folded away.</div>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <input

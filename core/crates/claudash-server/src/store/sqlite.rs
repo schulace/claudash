@@ -9,12 +9,12 @@ use super::{
   validate_attr_path, value_to_row,
 };
 use crate::clock::from_us;
-use crate::docs::{AlertDoc, FieldDoc, LeaseDoc, LeasePhase, MuteDoc, ResourceDoc, RunDoc, SeriesDoc, alert_state_str, status_str};
+use crate::docs::{FieldDoc, LeaseDoc, LeasePhase, ResourceDoc, RunDoc, SeriesDoc, status_str};
 use crate::glob::Glob;
 use crate::locks::lease_view;
 use anyhow::{Context, anyhow};
 use claudash_proto::api::{
-  AlertView, EventQuery, EventView, LeaseView, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData, SeriesInfo, SeriesQuery,
+  EventQuery, EventView, LeaseView, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData, SeriesInfo, SeriesQuery,
 };
 use claudash_proto::ingest::{Event, Level};
 use claudash_proto::rules::{IngestRules, View, ViewScope};
@@ -32,7 +32,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const DEFAULT_RUN_LIMIT: u32 = 500;
 /// How far (in µs) a colliding point is moved forward at most.
 const MAX_POINT_SHIFTS: i64 = 1000;
-const MAX_ALERTS: i64 = 500;
 
 type Q<'q> = sqlx::query::Query<'q, Sqlite, SqliteArguments<'q>>;
 
@@ -231,9 +230,7 @@ impl SqliteStore {
       }
       Op::DeleteRun { id } => {
         let id = id as i64;
-        for sql in
-          ["DELETE FROM alerts WHERE run_id = ?", "UPDATE runs SET owner_id = NULL WHERE owner_id = ?", "DELETE FROM runs WHERE id = ?"]
-        {
+        for sql in ["UPDATE runs SET owner_id = NULL WHERE owner_id = ?", "DELETE FROM runs WHERE id = ?"] {
           sqlx::query(sql).bind(id).execute(&mut *c).await?;
         }
       }
@@ -333,20 +330,6 @@ impl SqliteStore {
       Op::PutView(v) => self.put_rule(c, "view", &scope_key(&v.scope), &to_json(&v)).await?,
       Op::DeleteView(scope) => {
         sqlx::query("DELETE FROM rules WHERE kind = 'view' AND scope = ?").bind(scope_key(&scope)).execute(&mut *c).await?;
-      }
-      Op::UpsertAlert(a) => {
-        sqlx::query(
-          "INSERT INTO alerts (id, rule, run_id, state, since_us, doc) VALUES (?, ?, ?, ?, ?, jsonb(?)) \
-                     ON CONFLICT (id) DO UPDATE SET state = excluded.state, since_us = excluded.since_us, doc = excluded.doc",
-        )
-        .bind(a.id as i64)
-        .bind(a.rule.as_str())
-        .bind(a.run_id as i64)
-        .bind(alert_state_str(a.state))
-        .bind(a.since.as_microsecond())
-        .bind(to_json(&a))
-        .execute(&mut *c)
-        .await?;
       }
       Op::UpsertResource { name, doc } => {
         sqlx::query("INSERT INTO resources (name, doc) VALUES (?, jsonb(?)) ON CONFLICT (name) DO UPDATE SET doc = excluded.doc")
@@ -585,14 +568,8 @@ impl Store for SqliteStore {
     let leases: Vec<(String,)> =
       sqlx::query_as("SELECT json(doc) FROM leases WHERE state IN ('queued', 'granted')").fetch_all(&mut *tx).await?;
     l.leases = leases.iter().map(|(s,)| parse_doc::<LeaseDoc>(s)).collect::<anyhow::Result<_>>()?;
-    let alerts: Vec<(String,)> = sqlx::query_as("SELECT json(doc) FROM alerts WHERE state != 'resolved'").fetch_all(&mut *tx).await?;
-    l.alerts = alerts.iter().map(|(s,)| parse_doc::<AlertDoc>(s)).collect::<anyhow::Result<_>>()?;
     let projects: Vec<(String,)> = sqlx::query_as("SELECT json(doc) FROM projects").fetch_all(&mut *tx).await?;
     l.projects = projects.iter().map(|(s,)| parse_doc(s)).collect::<anyhow::Result<_>>()?;
-    l.mutes = match get_meta(&mut tx, "mutes").await? {
-      Some(v) => serde_json::from_value::<Vec<MuteDoc>>(v)?,
-      None => vec![],
-    };
     l.link_hosts = match get_meta(&mut tx, "link_hosts").await? {
       Some(v) => serde_json::from_value(v)?,
       None => vec![],
@@ -605,7 +582,7 @@ impl Store for SqliteStore {
       Some(v) => serde_json::from_value(v)?,
       None => Default::default(),
     };
-    for (table, slot) in [("events", &mut l.max_event_id), ("alerts", &mut l.max_alert_id), ("leases", &mut l.max_lease_id)] {
+    for (table, slot) in [("events", &mut l.max_event_id), ("leases", &mut l.max_lease_id)] {
       let (m,): (i64,) = sqlx::query_as(&format!("SELECT COALESCE(MAX(id), 0) FROM {table}")).fetch_one(&mut *tx).await?;
       *slot = m as u64;
     }
@@ -737,20 +714,6 @@ impl Store for SqliteStore {
     Ok((v, out))
   }
 
-  async fn alerts(&self, open_only: bool) -> StoreResult<Versioned<Vec<AlertView>>> {
-    let mut c = self.read.acquire().await?;
-    let mut tx = c.begin().await?;
-    let v = read_version(&mut tx).await?;
-    let sql = if open_only {
-      "SELECT json(doc) FROM alerts WHERE state != 'resolved' ORDER BY id DESC LIMIT ?"
-    } else {
-      "SELECT json(doc) FROM alerts ORDER BY id DESC LIMIT ?"
-    };
-    let rows: Vec<(String,)> = sqlx::query_as(sql).bind(MAX_ALERTS).fetch_all(&mut *tx).await?;
-    let out = rows.iter().map(|(s,)| parse_doc::<AlertDoc>(s).map(|a| a.view())).collect::<anyhow::Result<_>>()?;
-    Ok((v, out))
-  }
-
   async fn resources(&self) -> StoreResult<Versioned<Vec<ResourceView>>> {
     let mut c = self.read.acquire().await?;
     let mut tx = c.begin().await?;
@@ -830,17 +793,6 @@ impl Store for SqliteStore {
       }
     }
     Ok((v, out))
-  }
-
-  async fn mutes(&self) -> StoreResult<Versioned<Vec<MuteDoc>>> {
-    let mut c = self.read.acquire().await?;
-    let mut tx = c.begin().await?;
-    let v = read_version(&mut tx).await?;
-    let mutes = match get_meta(&mut tx, "mutes").await? {
-      Some(m) => serde_json::from_value(m)?,
-      None => vec![],
-    };
-    Ok((v, mutes))
   }
 
   async fn projects(&self) -> StoreResult<Versioned<(Vec<(String, crate::projects::RunRow)>, Vec<crate::docs::ProjectDoc>)>> {

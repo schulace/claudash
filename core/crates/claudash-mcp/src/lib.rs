@@ -39,10 +39,7 @@ pub trait ApiHandle: Send + Sync {
 
 /// The commands an agent token may run (§14a). Queries are always allowed.
 pub fn allowed(cmd: &Command) -> bool {
-  matches!(
-    cmd,
-    Command::AckAlert { .. } | Command::Mute { .. } | Command::Unmute { .. } | Command::ArchiveRun { .. } | Command::DismissRun { .. }
-  )
+  matches!(cmd, Command::ArchiveRun { .. } | Command::DismissRun { .. })
 }
 
 /// Options for [`router_with`].
@@ -76,13 +73,10 @@ pub fn service(api: Arc<dyn ApiHandle>, opts: Options) -> StreamableHttpService<
 #[cfg(test)]
 mod tests {
   use super::*;
-  use claudash_proto::api::MuteTarget;
 
   #[test]
   fn agent_commands() {
-    assert!(allowed(&Command::AckAlert { alert: 1 }));
     assert!(allowed(&Command::ArchiveRun { run: "a/b".parse().unwrap(), archived: true }));
-    assert!(allowed(&Command::Unmute { target: MuteTarget::Rule { rule: "x".into() } }));
     assert!(!allowed(&Command::DeleteRun { run: "a/b".parse().unwrap() }));
     assert!(!allowed(&Command::DeleteProject { id: "x".into() }));
     assert!(!allowed(&Command::ArchiveProject { id: "x".into(), archived: true }));

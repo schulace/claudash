@@ -111,22 +111,6 @@
       "needs_you": false
     },
     {
-      "name": "an open alert on a running job",
-      "status": "running",
-      "age_h": 1,
-      "max_h": 3,
-      "alerted": true,
-      "needs_you": true
-    },
-    {
-      "name": "an open alert on an old failure",
-      "status": "error",
-      "age_h": 30,
-      "max_h": 3,
-      "alerted": true,
-      "needs_you": true
-    },
-    {
       "name": "dismissed",
       "status": "needs_input",
       "age_h": 0.1,
@@ -135,29 +119,11 @@
       "needs_you": false
     },
     {
-      "name": "dismissed, with an alert",
-      "status": "silent",
-      "age_h": 0.1,
-      "max_h": 3,
-      "dismissed": true,
-      "alerted": true,
-      "needs_you": false
-    },
-    {
       "name": "archived",
       "status": "needs_input",
       "age_h": 0.1,
       "max_h": 3,
       "archived": true,
-      "needs_you": false
-    },
-    {
-      "name": "archived, with an alert",
-      "status": "running",
-      "age_h": 0.1,
-      "max_h": 3,
-      "archived": true,
-      "alerted": true,
       "needs_you": false
     },
     {

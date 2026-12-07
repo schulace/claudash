@@ -1,12 +1,10 @@
 // In-memory model of the claudash server for the mock backend: ingest with the
 // default interpretation plus ingest rules, run state (silent / lost), the
-// query `run` functions, commands, alerts and leases. Every change is
+// query `run` functions, commands and leases. Every change is
 // reported to listeners as a `Change`, which the WebSocket layer turns
 // into `Update`s per watch. Only the generated wire types are used.
-import type { AlertView } from "../src/gen/AlertView";
 import { isAgent, turnEnded } from "../src/lib/agent";
 import type { LinkHost } from "../src/gen/LinkHost";
-import type { AlertState } from "../src/gen/AlertState";
 import type { Batch } from "../src/gen/Batch";
 import type { Command } from "../src/gen/Command";
 import type { EventView } from "../src/gen/EventView";
@@ -16,7 +14,6 @@ import type { IngestRules } from "../src/gen/IngestRules";
 import type { LeaseView } from "../src/gen/LeaseView";
 import type { Level } from "../src/gen/Level";
 import type { Message } from "../src/gen/Message";
-import type { MuteTarget } from "../src/gen/MuteTarget";
 import type { Query } from "../src/gen/Query";
 import type { Rejected } from "../src/gen/Rejected";
 import type { Reply } from "../src/gen/Reply";
@@ -40,8 +37,6 @@ import type { JsonValue } from "../src/gen/serde_json/JsonValue";
 import type { AttrFilter } from "../src/gen/AttrFilter";
 import type { EventQuery } from "../src/gen/EventQuery";
 import type { ServerInfo } from "../src/gen/ServerInfo";
-import type { MuteView } from "../src/gen/MuteView";
-import type { AlertRuleView } from "../src/gen/AlertRuleView";
 import type { ProjectInfo } from "../src/gen/ProjectInfo";
 import type { ProjectPriority } from "../src/gen/ProjectPriority";
 import { sortProjects } from "../src/lib/projects";
@@ -50,7 +45,7 @@ import type { ServerSettings } from "../src/gen/ServerSettings";
 import { parseDuration, parseTs, toRfc3339 } from "../src/lib/time";
 import { cleanFieldName } from "../src/lib/views";
 import { globMatch, splitRunRef } from "../src/lib/glob";
-import { muteTargetKey, viewScopeKey } from "../src/api/reducers";
+import { viewScopeKey } from "../src/api/reducers";
 
 export type Change =
   | { kind: "run"; run: RunSummary }
@@ -58,14 +53,11 @@ export type Change =
   | { kind: "series_added"; info: SeriesInfo }
   | { kind: "points"; data: Extract<SeriesData, { shape: "raw" }> }
   | { kind: "event"; event: EventView }
-  | { kind: "alert"; alert: AlertView }
   | { kind: "resource"; resource: ResourceView }
   | { kind: "lease"; lease: LeaseView }
   | { kind: "field"; field: FieldInfo }
   | { kind: "view"; view: View }
   | { kind: "view_removed"; scope: ViewScope }
-  | { kind: "mute"; mute: MuteView }
-  | { kind: "unmuted"; target: MuteTarget }
   | { kind: "project"; project: ProjectInfo }
   | { kind: "link_hosts"; hosts: LinkHost[] }
   | { kind: "settings"; settings: ServerSettings };
@@ -79,7 +71,6 @@ export interface NeedsFacts {
   turnEnded: boolean;
   archived: boolean;
   dismissed: boolean;
-  alerted: boolean;
 }
 
 /**
@@ -90,7 +81,6 @@ export interface NeedsFacts {
  */
 export function needsYouRule(f: NeedsFacts): boolean {
   if (f.archived || f.dismissed) return false;
-  if (f.alerted) return true;
   switch (f.status) {
     case "needs_input":
     case "silent":
@@ -146,94 +136,11 @@ interface ResourceRec {
   leases: LeaseRec[];
 }
 
-interface AlertRule {
-  name: string;
-  source?: string;
-  /** Only agent sessions (`match = { agent = true }`); `turnEnded`: once a turn ended. */
-  agent?: boolean;
-  turnEnded?: boolean;
-  states?: RunStatus[];
-  nanMetric?: string;
-  waitingForMs?: number;
-  forMs: number;
-  notify: string[];
-  message: (r: RunRec) => string;
-}
-
 const LEVELS: Level[] = ["trace", "debug", "info", "warn", "error"];
 const DEFAULT_EXPECT_MS = 2 * 60_000;
 const DEFAULT_SILENT_MS = 5 * 60_000;
 const DEFAULT_TTL_MS = 5 * 60_000;
 const BUCKET_WIDTHS_S = [3600, 60, 10];
-
-const RULES: AlertRule[] = [
-  {
-    name: "agent needs me",
-    agent: true,
-    states: ["needs_input"],
-    forMs: 30_000,
-    notify: ["phone", "browser"],
-    message: (r) => `needs input: ${r.s.reason ?? ""}`.trim(),
-  },
-  {
-    name: "agent finished its turn",
-    agent: true,
-    turnEnded: true,
-    states: ["idle"],
-    forMs: 30_000,
-    notify: ["phone", "browser"],
-    message: () => "idle: finished its turn",
-  },
-  {
-    name: "run went quiet",
-    states: ["silent", "lost"],
-    forMs: 0,
-    notify: ["phone"],
-    message: (r) => `${r.s.status}`,
-  },
-  {
-    name: "loss blew up",
-    source: "train-*",
-    nanMetric: "loss*",
-    forMs: 0,
-    notify: ["phone"],
-    message: () => "loss is NaN",
-  },
-  {
-    name: "stuck waiting for a lock",
-    waitingForMs: 20 * 60_000,
-    forMs: 0,
-    notify: ["browser"],
-    message: () => "queued for a lock for over 20 min",
-  },
-];
-
-/** The rule as the server would show it (TOML shape, as JSON). */
-function ruleView(r: AlertRule): AlertRuleView {
-  const when: { [k: string]: JsonValue } = {};
-  if (r.states) when.state = r.states;
-  if (r.nanMetric) Object.assign(when, { metric: r.nanMetric, nan: true });
-  if (r.waitingForMs) when.waiting_for = `${r.waitingForMs / 60_000}m`;
-  const rule: { [k: string]: JsonValue } = {
-    name: r.name,
-    when,
-    notify: r.notify,
-  };
-  const match: { [k: string]: JsonValue } = {
-    ...(r.source ? { source: r.source } : {}),
-    ...(r.agent ? { agent: true } : {}),
-    ...(r.turnEnded ? { "attrs.turn_ended": true } : {}),
-  };
-  if (Object.keys(match).length) rule.match = match;
-  if (r.forMs) rule.for = `${r.forMs / 1000}s`;
-  return {
-    name: r.name,
-    notify: r.notify,
-    browser: r.notify.includes("browser"),
-    priority: r.name === "agent needs me" ? "high" : null,
-    rule,
-  };
-}
 
 function err(
   code: "bad_request" | "not_found" | "conflict" | "internal",
@@ -371,11 +278,6 @@ export class Store {
   private fieldEmitted = new Map<string, number>();
   private rules = new Map<string, IngestRules>();
   private views = new Map<string, View>();
-  private alerts = new Map<number, AlertView>();
-  private openAlert = new Map<string, number>(); // `${rule}|${run}` → alert id
-  private condSince = new Map<string, number>();
-  private nextAlertId = 1;
-  private mutes: MuteView[] = [];
   /** Like a server with no `[links]` config: the provider defaults. */
   private linkHosts: LinkHost[] = ["claude.ai", "chatgpt.com"].map((host) => ({
     host,
@@ -405,11 +307,6 @@ export class Store {
   private settleNeeds() {
     const now = this.now();
     const maxAgeMs = parseDuration(this.settings.needs_you_for);
-    const alerted = new Set(
-      [...this.alerts.values()]
-        .filter((a) => a.state !== "resolved" && !a.acked)
-        .map((a) => a.run),
-    );
     for (const r of this.runs.values()) {
       const want = needsYouRule({
         status: r.s.status,
@@ -419,7 +316,6 @@ export class Store {
         turnEnded: turnEnded(r.s.attrs),
         archived: r.s.archived,
         dismissed: r.s.dismissed,
-        alerted: alerted.has(r.s.run),
       });
       if (want === r.s.needs_you) continue;
       r.s = { ...r.s, needs_you: want };
@@ -656,12 +552,9 @@ export class Store {
           value: [value],
         },
       });
-      if (value === "NaN") this.nanSeen.set(`${r.s.run}|${name}`, at);
     }
     r.s = { ...r.s, latest };
   }
-
-  private nanSeen = new Map<string, number>();
 
   private seriesInfo(run: string, name: string, s: SeriesRec): SeriesInfo {
     return {
@@ -906,96 +799,7 @@ export class Store {
     for (const r of this.runs.values())
       if (this.derive(r, now)) this.emit({ kind: "run", run: r.s });
     this.expireLeases(now);
-    this.evalAlerts(now);
     this.emitProjects();
-    for (const m of this.mutes.filter((m) => parseTs(m.until) <= now))
-      this.emit({ kind: "unmuted", target: m.target });
-    this.mutes = this.mutes.filter((m) => parseTs(m.until) > now);
-  }
-
-  private evalAlerts(now: number) {
-    for (const rule of RULES) {
-      for (const r of this.runs.values()) {
-        const { source } = splitRunRef(r.s.run);
-        if (rule.source && !globMatch(rule.source, source)) continue;
-        if (rule.agent && !isAgent(r.s.attrs)) continue;
-        if (rule.turnEnded && !turnEnded(r.s.attrs)) continue;
-        let cond = false;
-        let since = now;
-        if (rule.states) {
-          cond = rule.states.includes(r.s.status);
-          since = parseTs(r.s.status_since);
-        } else if (rule.nanMetric) {
-          for (const [name, v] of Object.entries(r.s.latest)) {
-            if (globMatch(rule.nanMetric, name) && v === "NaN") {
-              cond = true;
-              since = this.nanSeen.get(`${r.s.run}|${name}`) ?? now;
-            }
-          }
-        } else if (rule.waitingForMs) {
-          for (const res of this.resources.values())
-            for (const l of res.leases)
-              if (
-                l.v.holder === r.s.run &&
-                l.v.state.state === "queued" &&
-                now - parseTs(l.v.requested) > rule.waitingForMs
-              ) {
-                cond = true;
-                since = parseTs(l.v.requested) + rule.waitingForMs;
-              }
-        }
-        const key = `${rule.name}|${r.s.run}`;
-        const openId = this.openAlert.get(key);
-        if (cond) {
-          const state: AlertState =
-            now - since >= rule.forMs ? "firing" : "pending";
-          const cur =
-            openId !== undefined ? this.alerts.get(openId) : undefined;
-          if (!cur) {
-            const a: AlertView = {
-              id: this.nextAlertId++,
-              rule: rule.name,
-              run: r.s.run,
-              state,
-              since: toRfc3339(since),
-              acked: false,
-              message: rule.message(r),
-              notify: rule.notify,
-              browser:
-                rule.notify.includes("browser") &&
-                this.priorityOf(r.s.project) !== "hidden",
-            };
-            this.alerts.set(a.id, a);
-            this.openAlert.set(key, a.id);
-            this.emit({ kind: "alert", alert: a });
-          } else if (cur.state !== state) {
-            const a = {
-              ...cur,
-              state,
-              since: state === "firing" ? toRfc3339(now) : cur.since,
-            };
-            this.alerts.set(a.id, a);
-            this.emit({ kind: "alert", alert: a });
-          }
-        } else if (openId !== undefined) {
-          const cur = this.alerts.get(openId)!;
-          const a: AlertView = {
-            ...cur,
-            state: "resolved",
-            since: toRfc3339(now),
-          };
-          this.alerts.set(a.id, a);
-          this.openAlert.delete(key);
-          this.emit({ kind: "alert", alert: a });
-        }
-      }
-    }
-    // Keep history bounded.
-    if (this.alerts.size > 300) {
-      const ids = [...this.alerts.keys()].sort((a, b) => a - b);
-      for (const id of ids.slice(0, this.alerts.size - 300))
-        if (this.alerts.get(id)!.state === "resolved") this.alerts.delete(id);
-    }
   }
 
   // ------------------------------------------------------------ leases
@@ -1310,12 +1114,6 @@ export class Store {
     this.projectSettings.set(id, { priority, label });
   }
 
-  priorityOf(id: string | null): ProjectPriority {
-    return id === null
-      ? "normal"
-      : (this.projectSettings.get(id)?.priority ?? "normal");
-  }
-
   /** Own `attrs.project`, else the nearest owner's. */
   private projectOf(r: RunRec): string | null {
     const seen = new Set<string>();
@@ -1612,12 +1410,6 @@ export class Store {
           .slice(0, q.limit);
         return { ok: { reply: "events", events } };
       }
-      case "alerts": {
-        const alerts = [...this.alerts.values()]
-          .filter((a) => !q.open_only || a.state !== "resolved")
-          .sort((a, b) => b.id - a.id);
-        return { ok: { reply: "alerts", alerts } };
-      }
       case "resources":
         return {
           ok: {
@@ -1655,15 +1447,6 @@ export class Store {
       }
       case "server":
         return { ok: { reply: "server", ...this.serverInfo() } };
-      case "alert_rules":
-        return { ok: { reply: "alert_rules", rules: RULES.map(ruleView) } };
-      case "mutes":
-        return {
-          ok: {
-            reply: "mutes",
-            mutes: this.mutes.filter((m) => parseTs(m.until) > this.now()),
-          },
-        };
       case "attr_indexes":
         return { ok: { reply: "attr_indexes", paths: this.attrIndexes } };
       case "projects":
@@ -1686,39 +1469,6 @@ export class Store {
       case "ingest": {
         const { cmd: _c, ...batch } = c;
         return { ok: this.ingest(batch) };
-      }
-      case "ack_alert": {
-        const a = this.alerts.get(c.alert);
-        if (!a) return err("not_found", `no alert ${c.alert}`);
-        const b = { ...a, acked: true };
-        this.alerts.set(a.id, b);
-        this.emit({ kind: "alert", alert: b });
-        return ok;
-      }
-      case "mute": {
-        const ms = parseDuration(c.for);
-        if (!Number.isFinite(ms))
-          return err("bad_request", `bad duration ${c.for}`);
-        const mv: MuteView = {
-          target: c.target,
-          until: toRfc3339(this.now() + ms),
-        };
-        this.mutes = [
-          ...this.mutes.filter(
-            (m) => muteTargetKey(m.target) !== muteTargetKey(c.target),
-          ),
-          mv,
-        ];
-        this.emit({ kind: "mute", mute: mv });
-        return ok;
-      }
-      case "unmute": {
-        const k = muteTargetKey(c.target);
-        if (!this.mutes.some((m) => muteTargetKey(m.target) === k))
-          return err("not_found", "not muted");
-        this.mutes = this.mutes.filter((m) => muteTargetKey(m.target) !== k);
-        this.emit({ kind: "unmuted", target: c.target });
-        return ok;
       }
       case "acquire": {
         const l = this.acquire(c);

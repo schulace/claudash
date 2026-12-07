@@ -11,8 +11,8 @@ use crate::store::attr_matches;
 use crate::store::sqlite::{BadRequest, NotFound};
 use claudash_proto::RunRef;
 use claudash_proto::api::{
-  ApiError, ArchivedFilter, Command, ErrorCode, EventQuery, EventView, LeaseState, MuteView, Query, Reply, Request, Response, RunFilter,
-  RunId, RunSummary, SeriesData, Update,
+  ApiError, ArchivedFilter, Command, ErrorCode, EventQuery, EventView, LeaseState, Query, Reply, Request, Response, RunFilter, RunId,
+  RunSummary, SeriesData, Update,
 };
 use claudash_proto::rules::{IngestRules, ViewScope};
 use std::collections::HashSet;
@@ -53,7 +53,6 @@ pub const AUDIT: &str = "audit";
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuditTarget {
   Run(RunRef),
-  Alert(claudash_proto::api::AlertId),
   Lease(claudash_proto::api::LeaseId),
   /// The system run `claudash/server`.
   Server,
@@ -73,12 +72,9 @@ pub fn audit_of(cmd: &Command) -> Option<(String, AuditTarget, serde_json::Map<S
     Command::AdoptRuns { to, .. } => AuditTarget::Run(to.clone()),
     Command::Acquire(a) => AuditTarget::Run(a.holder.clone()),
     Command::Release { lease } => AuditTarget::Lease(*lease),
-    Command::AckAlert { alert } => AuditTarget::Alert(*alert),
     // Server-wide (or about a project, source or rule): the system run.
     // Listed one by one, so a new command has to pick its target here.
-    Command::Mute { .. }
-    | Command::Unmute { .. }
-    | Command::PutIngestRules(_)
+    Command::PutIngestRules(_)
     | Command::PutView(_)
     | Command::DeleteView { .. }
     | Command::CreateAttrIndex { .. }
@@ -194,7 +190,6 @@ async fn answer(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
     },
     Query::Series(sq) => store.series(sq).await.map(|(v, series)| (v, Reply::Series { series })),
     Query::Events(eq) => store.events(eq).await.map(|(v, events)| (v, Reply::Events { events })),
-    Query::Alerts { open_only } => store.alerts(*open_only).await.map(|(v, alerts)| (v, Reply::Alerts { alerts })),
     Query::Resources => store.resources().await.map(|(v, resources)| (v, Reply::Resources { resources })),
     Query::Lease { lease } => match store.lease(*lease).await.map_err(store_error)? {
       (v, Some(l)) => Ok((v, Reply::Lease(l))),
@@ -214,12 +209,6 @@ async fn answer(engine: &Engine, q: &Query) -> Result<(u64, Reply), ApiError> {
     Query::Projects { include_archived } => store.projects().await.map(|(v, (rows, settings))| {
       let settings = settings.into_iter().map(|s| (s.id.clone(), s)).collect();
       (v, Reply::Projects { projects: crate::projects::list(rows, &settings, *include_archived) })
-    }),
-    Query::AlertRules => store.version().await.map(|v| (v, Reply::AlertRules { rules: engine.alert_rules() })),
-    Query::Mutes => store.mutes().await.map(|(v, mutes)| {
-      let now = engine.now();
-      let mutes = mutes.into_iter().filter(|m| m.until > now).map(|m| MuteView { target: m.target, until: m.until }).collect();
-      (v, Reply::Mutes { mutes })
     }),
     Query::LinkHosts => store.version().await.map(|v| (v, Reply::LinkHosts { hosts: engine.link_hosts() })),
     Query::Settings => store.version().await.map(|v| (v, Reply::Settings(engine.settings()))),
@@ -363,7 +352,6 @@ impl Watch {
         {
           out.push(Update::Event(view.clone()))
         }
-        (Query::Alerts { .. }, Change::Alert(a)) => out.push(Update::Alert(a.clone())),
         (Query::Resources, Change::Resource(r)) => out.push(Update::Resource(r.clone())),
         (Query::Lease { lease }, Change::Lease(l)) if l.id == *lease => out.push(Update::Lease(l.clone())),
         (Query::Fields { source }, Change::Field(f)) if &f.source == source => out.push(Update::Field(f.clone())),
@@ -371,9 +359,7 @@ impl Watch {
         (Query::Views { scope }, Change::ViewDeleted(s)) if view_scope_matches(scope, s) => {
           out.push(Update::ViewRemoved { scope: s.clone() })
         }
-        (Query::Mutes, Change::Mute(m)) => out.push(Update::Mute(m.clone())),
         (Query::Projects { .. }, Change::Project(p)) => out.push(Update::Project(p.clone())),
-        (Query::Mutes, Change::Unmuted(t)) => out.push(Update::Unmuted { target: t.clone() }),
         (Query::LinkHosts, Change::LinkHosts(h)) => out.push(Update::LinkHosts { hosts: h.clone() }),
         (Query::Settings, Change::Settings(s)) => out.push(Update::Settings(s.clone())),
         _ => {}

@@ -1,12 +1,10 @@
 //! The writer task's state and logic.
 
 use super::{ApiResult, Bus, Change, Commit, EngineConfig, Msg, api_error};
-use crate::alerts::channels::{self, BROWSER};
-use crate::alerts::engine::{AlertEngine, AlertOutput, MetricWindow, Notification, RunCtx};
 use crate::catalog;
-use crate::clock::{Clock, dur_us, from_us, us};
+use crate::clock::{Clock, from_us, us};
 use crate::docs::ProjectDoc;
-use crate::docs::{AlertDoc, FieldDoc, RunDoc, SeriesDoc, is_final, status_str};
+use crate::docs::{FieldDoc, RunDoc, SeriesDoc, is_final, status_str};
 use crate::glob::Glob;
 use crate::interpret::interpret;
 use crate::locks::{LockChanges, LockError, LockManager};
@@ -16,8 +14,8 @@ use crate::runstate::{self, Applied, RunEvent, Touch, derive, status_level};
 use crate::store::sqlite::event_level;
 use crate::store::{BUCKET_WIDTHS, BucketDelta, Loaded, Op, PointRow, SeriesId, Store, merge_patch};
 use claudash_proto::api::{
-  Command, ErrorCode, EventView, LeaseId, MuteView, NEEDS_YOU_FOR_MAX, NEEDS_YOU_FOR_MIN, Rejected, Reply, RunId, RunStatus, SeriesData,
-  SeriesInfo, ServerSettings, attrs, events,
+  Command, ErrorCode, EventView, LeaseId, NEEDS_YOU_FOR_MAX, NEEDS_YOU_FOR_MIN, Rejected, Reply, RunId, RunStatus, SeriesData, SeriesInfo,
+  ServerSettings, attrs, events,
 };
 use claudash_proto::ingest::{Batch, Body, Event, Level, Message, ReportedState, Value};
 use claudash_proto::rules::IngestRules;
@@ -30,7 +28,7 @@ use tokio::sync::{mpsc, oneshot};
 
 /// An awaited child in this status keeps its agent `waiting`: it goes on
 /// by itself (running, queued behind a lock, waiting on its own job, or
-/// silent: alive but quiet, which the child alerts for itself).
+/// silent: alive but quiet, which the child reports for itself).
 fn busy(status: RunStatus) -> bool {
   match status {
     RunStatus::Running | RunStatus::Queued | RunStatus::Waiting | RunStatus::Silent => true,
@@ -40,8 +38,6 @@ fn busy(status: RunStatus) -> bool {
 
 /// Most messages folded into one transaction.
 const MAX_BATCH: usize = 64;
-/// Final runs are still checked by alert rules this long after they ended.
-const RECENT_US: i64 = 3_600_000_000;
 /// How long message ids are remembered to drop repeats.
 const RECENT_IDS_US: i64 = 10 * 60 * 1_000_000;
 /// Most message ids remembered (the oldest go first).
@@ -91,7 +87,6 @@ struct RunMem {
   first_seen_us: i64,
   last_seen_us: i64,
   doc: RunDoc,
-  metrics: BTreeMap<MetricName, MetricWindow>,
 }
 
 struct SeriesMem {
@@ -142,10 +137,7 @@ struct Tx {
   buckets: HashMap<(SeriesId, i64, i64), BucketDelta>,
   raw: BTreeMap<(RunId, MetricName), RawAcc>,
   locks: LockChanges,
-  alert_runs: BTreeSet<RunId>,
-  alerts: AlertOutput,
   deleted_series: HashSet<SeriesId>,
-  mutes_dirty: bool,
   project_map_dirty: bool,
   /// Runs created in this transaction that haven't had their first status event.
   created: HashSet<RunId>,
@@ -167,14 +159,6 @@ struct Tx {
   done: Vec<oneshot::Sender<()>>,
 }
 
-struct Notifier {
-  http: reqwest::Client,
-  channels: Arc<BTreeMap<String, crate::config::ChannelConfig>>,
-  public_url: Option<String>,
-  retry_delay: Duration,
-  tx: mpsc::WeakSender<Msg>,
-}
-
 pub(super) struct Core {
   store: Arc<dyn Store>,
   clock: Arc<dyn Clock>,
@@ -186,7 +170,6 @@ pub(super) struct Core {
   rules: HashMap<Source, IngestRules>,
   fields: HashMap<(Source, FieldName), FieldDoc>,
   locks: LockManager,
-  alerts: AlertEngine,
   pending_locks: LockChanges,
   /// Message ids seen lately (`Message::id`), oldest first, to drop repeats.
   recent_ids: RecentIds,
@@ -207,7 +190,6 @@ pub(super) struct Core {
   next_run: RunId,
   next_series: SeriesId,
   next_event: u64,
-  notifier: Notifier,
 }
 
 fn err(code: ErrorCode, msg: impl Into<String>) -> claudash_proto::api::ApiError {
@@ -220,21 +202,12 @@ impl Core {
     clock: Arc<dyn Clock>,
     cfg: EngineConfig,
     loaded: Loaded,
-    tx: mpsc::WeakSender<Msg>,
     purge: mpsc::UnboundedSender<RunId>,
     project_map: Arc<RwLock<ProjectMap>>,
   ) -> Core {
-    let notifier = Notifier {
-      http: reqwest::Client::new(),
-      channels: Arc::new(cfg.channels.clone()),
-      public_url: cfg.public_url.clone(),
-      retry_delay: cfg.retry_delay,
-      tx,
-    };
     let mut core = Core {
       store,
       clock,
-      alerts: AlertEngine::new(cfg.rules.clone(), 1),
       cfg,
       runs: HashMap::new(),
       by_ref: HashMap::new(),
@@ -255,7 +228,6 @@ impl Core {
       next_run: 1,
       next_series: 1,
       next_event: 1,
-      notifier,
     };
     core.load(loaded);
     core
@@ -273,23 +245,11 @@ impl Core {
       self.by_ref.insert(r.run.clone(), r.id);
       self.runs.insert(
         r.id,
-        RunMem {
-          id: r.id,
-          run: r.run,
-          owner_id: r.owner_id,
-          first_seen_us: r.first_seen_us,
-          last_seen_us: r.last_seen_us,
-          doc: r.doc,
-          metrics: BTreeMap::new(),
-        },
+        RunMem { id: r.id, run: r.run, owner_id: r.owner_id, first_seen_us: r.first_seen_us, last_seen_us: r.last_seen_us, doc: r.doc },
       );
     }
     for s in l.series {
       self.next_series = self.next_series.max(s.id + 1);
-      if let Some(run) = self.runs.get_mut(&s.run_id) {
-        let t = us(s.doc.last);
-        run.metrics.insert(s.name.clone(), MetricWindow { last: s.doc.last_value, last_us: t, changed_us: t });
-      }
       self.series.insert((s.run_id, s.name), SeriesMem::new(s.id, s.doc));
     }
     self.hwm = l.hwm.into_iter().collect();
@@ -307,10 +267,6 @@ impl Core {
       }
     }
     self.locks = locks;
-    let mut alerts = AlertEngine::new(self.cfg.rules.clone(), l.max_alert_id + 1);
-    alerts.set_browser_channels(self.cfg.browser_channels().into_iter().skip(1));
-    alerts.load(l.alerts, l.mutes);
-    self.alerts = alerts;
   }
 
   // ------------------------------------------------------------ runs
@@ -368,10 +324,7 @@ impl Core {
       waiting_on: None,
     };
     self.by_ref.insert(run.clone(), id);
-    self.runs.insert(
-      id,
-      RunMem { id, run: run.clone(), owner_id: None, first_seen_us: us(first), last_seen_us: us(now), doc, metrics: BTreeMap::new() },
-    );
+    self.runs.insert(id, RunMem { id, run: run.clone(), owner_id: None, first_seen_us: us(first), last_seen_us: us(now), doc });
     tx.dirty_runs.insert(id);
     tx.project_roots.insert(id);
     if !implicit {
@@ -526,9 +479,6 @@ impl Core {
         self.archived_event(tx, id, now, false, "reopened");
       }
     }
-    if a.changed {
-      tx.alert_runs.insert(id);
-    }
   }
 
   /// Recompute the derived status; record a change as an event.
@@ -554,7 +504,6 @@ impl Core {
     }
     let attrs = json!({"status": status_str(new), "from": from.map(status_str), "reason": reason});
     self.sys_event(tx, id, now, status_level(new), events::STATUS, msg, attrs);
-    tx.alert_runs.insert(id);
     if entered.releases_leases {
       tx.locks.merge(self.locks.release_holder(&holder, now));
     }
@@ -588,17 +537,7 @@ impl Core {
   }
 
   #[allow(clippy::too_many_arguments)]
-  fn add_point(
-    &mut self,
-    tx: &mut Tx,
-    run_id: RunId,
-    name: MetricName,
-    ts: Timestamp,
-    n: u64,
-    step: Option<f64>,
-    v: Value,
-    now: Timestamp,
-  ) {
+  fn add_point(&mut self, tx: &mut Tx, run_id: RunId, name: MetricName, ts: Timestamp, n: u64, step: Option<f64>, v: Value) {
     let key = (run_id, name.clone());
     if !self.series.contains_key(&key) {
       let id = self.next_series;
@@ -636,9 +575,6 @@ impl Core {
     tx.points.push(p);
     let r = self.run_mut(tx, run_id);
     r.doc.latest.insert(name.clone(), v);
-    if let Some(w) = MetricWindow::observe(r.metrics.get_mut(&name), v, us(now)) {
-      r.metrics.insert(name, w);
-    }
   }
 
   /// `host`: the sending relay's machine (the batch origin), recorded as
@@ -674,7 +610,7 @@ impl Core {
         let level = i.level.unwrap_or(msg.level);
         let n = self.next_n(tx, id);
         for (name, v) in i.metrics {
-          self.add_point(tx, id, name, ts, n, i.step, v, now);
+          self.add_point(tx, id, name, ts, n, i.step, v);
         }
         for (k, v) in i.attrs {
           self.set_attr(tx, id, k, v, ts);
@@ -693,7 +629,7 @@ impl Core {
       Body::Metric(m) => {
         let n = self.next_n(tx, id);
         for (name, v) in m.values {
-          self.add_point(tx, id, name, ts, n, m.step, v, now);
+          self.add_point(tx, id, name, ts, n, m.step, v);
         }
       }
       Body::State(s) => self.report_state(tx, id, s.state, s.reason, now),
@@ -704,7 +640,7 @@ impl Core {
         // and `silent` still applies.
         let n = self.runs[&id].doc.n;
         for (name, v) in h.stats {
-          self.add_point(tx, id, name, ts, n, None, v, now);
+          self.add_point(tx, id, name, ts, n, None, v);
         }
       }
       Body::Run(meta) => {
@@ -764,18 +700,6 @@ impl Core {
       Command::Ingest(_) | Command::CreateAttrIndex { .. } | Command::DropAttrIndex { .. } => {
         Err(err(ErrorCode::Internal, "handled elsewhere"))
       }
-      Command::AckAlert { alert } => {
-        let a = self.alerts.ack(alert).ok_or_else(|| err(ErrorCode::NotFound, format!("no alert {alert}")))?;
-        tx.alerts.changed.push(a);
-        Ok(Reply::Ok)
-      }
-      Command::Mute { target, for_ } => {
-        let until = from_us(us(now) + dur_us(for_));
-        self.alerts.mute(target.clone(), until);
-        tx.mutes_dirty = true;
-        tx.changes.push(Change::Mute(MuteView { target, until }));
-        Ok(Reply::Ok)
-      }
       Command::SetLinkHost { host, allowed } => {
         let h = claudash_proto::api::normalize_link_host(&host)
           .ok_or_else(|| err(ErrorCode::BadRequest, format!("not a host name: {host:?}")))?;
@@ -814,13 +738,6 @@ impl Core {
         tx.ops.push(Op::PutMeta { key: "settings".into(), doc: serde_json::to_value(&s).expect("settings serialize") });
         tx.changes.push(Change::Settings(s));
         self.needs_all = true;
-        Ok(Reply::Ok)
-      }
-      Command::Unmute { target } => {
-        if self.alerts.unmute(&target) {
-          tx.mutes_dirty = true;
-          tx.changes.push(Change::Unmuted(target));
-        }
         Ok(Reply::Ok)
       }
       Command::Acquire(req) => {
@@ -948,7 +865,6 @@ impl Core {
         let id = *self.by_ref.get(&run).ok_or_else(|| err(ErrorCode::NotFound, format!("no run {run}")))?;
         let note = note.map(|n| n.trim().chars().take(500).collect::<String>()).filter(|n| !n.is_empty());
         if self.apply(tx, id, RunEvent::Dismissed(dismissed), now).changed {
-          tx.alert_runs.insert(id);
           let what = if dismissed { "dismissed from needs you" } else { "back in needs you" };
           let msg = match &note {
             Some(n) => format!("{what}: {n}"),
@@ -998,7 +914,7 @@ impl Core {
   }
 
   /// Delete runs (`DeleteRun`, `DeleteProject`). Rows go in the same
-  /// commit as the run itself only where small (the run, its alerts,
+  /// commit as the run itself only where small (the run and
   /// owner links); points, buckets, series and events are purged
   /// afterwards in small batches.
   fn delete_runs(&mut self, tx: &mut Tx, ids: Vec<RunId>, now: Timestamp) {
@@ -1028,10 +944,6 @@ impl Core {
       cm.doc.owner = None;
       tx.project_roots.insert(c);
     }
-    // The rows go with the run; watchers still hear that they resolved.
-    for a in self.alerts.drop_run(id, now).changed {
-      tx.changes.push(Change::Alert(a.view()));
-    }
     tx.locks.merge(self.locks.release_holder(&r.run, now));
     tx.changes.push(Change::RunRemoved { id, run: r.run });
   }
@@ -1045,56 +957,7 @@ impl Core {
       self.settle(tx, id, now);
     }
     tx.locks.merge(self.locks.expire(now));
-    let recent = us(now) - RECENT_US;
-    let candidates: Vec<RunId> = self
-      .runs
-      .values()
-      .filter(|r| !r.doc.implicit && (!is_final(r.doc.status) || us(r.doc.status_since) > recent || self.alerts.has_open(r.id)))
-      .map(|r| r.id)
-      .collect();
-    tx.alert_runs.extend(candidates);
-    for target in self.alerts.prune_mutes(now) {
-      tx.mutes_dirty = true;
-      tx.changes.push(Change::Unmuted(target));
-    }
     tx.needs_aging = true;
-  }
-
-  fn evaluate_alerts(&mut self, tx: &mut Tx, now: Timestamp) {
-    if tx.alert_runs.is_empty() {
-      return;
-    }
-    let mut waiting: HashMap<RunRef, (String, i64)> = HashMap::new();
-    for l in self.locks.queued() {
-      let e = waiting.entry(l.holder.clone()).or_insert((l.resource.to_string(), us(l.requested)));
-      if us(l.requested) < e.1 {
-        *e = (l.resource.to_string(), us(l.requested));
-      }
-    }
-    for id in std::mem::take(&mut tx.alert_runs) {
-      let Some(r) = self.runs.get(&id) else { continue };
-      if r.doc.implicit {
-        continue;
-      }
-      let w = waiting.get(&r.run);
-      let ctx = RunCtx {
-        id,
-        run: &r.run,
-        attrs: &r.doc.attrs,
-        status: r.doc.status,
-        status_since_us: us(r.doc.status_since),
-        reason: r.doc.reason.as_deref(),
-        first_seen_us: r.first_seen_us,
-        last_any_us: r.last_seen_us,
-        metrics: Some(&r.metrics),
-        waiting: w.map(|(res, since)| (res.as_str(), *since)),
-        quiet: r.doc.archived || projects::is_hidden(&self.projects, r.doc.project.as_deref()),
-        // Dismissed from "needs you": its alerts resolve like an archived run's.
-        archived: r.doc.archived || r.doc.dismissed,
-      };
-      let out = self.alerts.evaluate(&ctx, now);
-      tx.alerts.merge(out);
-    }
   }
 
   // ------------------------------------------------------------ flush
@@ -1110,18 +973,7 @@ impl Core {
     self.settle_locks(tx, now);
     self.settle_waiting(tx, now);
     self.settle_superseded(tx, now);
-    self.evaluate_alerts(tx, now);
     self.settle_needs_you(tx, now);
-
-    let alerts = std::mem::take(&mut tx.alerts);
-    for a in alerts.changed {
-      self.alert_event(tx, &a, now);
-      tx.changes.push(Change::Alert(a.view()));
-      tx.ops.push(Op::UpsertAlert(a));
-    }
-    for n in alerts.notify {
-      self.notify(n);
-    }
 
     for key in std::mem::take(&mut tx.dirty_series) {
       let Some(s) = self.series.get(&key) else { continue };
@@ -1213,9 +1065,6 @@ impl Core {
     }
     self.locks.prune(now);
 
-    if std::mem::take(&mut tx.mutes_dirty) {
-      tx.ops.push(Op::PutMeta { key: "mutes".into(), doc: serde_json::to_value(self.alerts.mutes()).expect("mutes serialize") });
-    }
     if std::mem::take(&mut tx.project_map_dirty) {
       let doc = serde_json::to_value(&*self.map()).expect("project map serializes");
       tx.ops.push(Op::PutMeta { key: "project_map".into(), doc });
@@ -1339,7 +1188,7 @@ impl Core {
   /// `waiting`: work out `waiting_on` for every run that changed, and for
   /// the owners of runs that changed, and re-settle those whose answer moved.
   /// Busy is running, queued behind a lock, itself waiting on its own job,
-  /// or silent (alive, just quiet: the child alerts for that itself). A
+  /// or silent (alive, just quiet: the child is reported on its own). A
   /// child that is lost, idle or needs input needs a person, so its agent
   /// doesn't wait on it.
   fn settle_waiting(&mut self, tx: &mut Tx, now: Timestamp) {
@@ -1401,7 +1250,6 @@ impl Core {
     }
     for (o, by, status) in old {
       if self.apply(tx, o, RunEvent::Dismissed(true), now).changed {
-        tx.alert_runs.insert(o);
         let how = if status == RunStatus::Done { "succeeded" } else { "is running" };
         let msg = format!("dismissed from needs you: superseded by {by}, which {how}");
         let attrs = json!({ "dismissed": true, "superseded_by": by.to_string() });
@@ -1443,25 +1291,21 @@ impl Core {
     for id in dirty {
       let Some(r) = self.runs.get(&id) else { continue };
       let eff = r.doc.archived_self || r.doc.project.as_ref().and_then(|p| self.projects.get(p)).is_some_and(|d| d.archived);
-      // Archived runs have no open alerts; unarchived ones are re-checked.
-      if self.apply(tx, id, RunEvent::Archived(eff), now).changed {
-        tx.alert_runs.insert(id);
-      }
+      self.apply(tx, id, RunEvent::Archived(eff), now);
     }
   }
 
   /// `RunDoc.needs_you` ([`crate::needs`]) for the runs that may have
-  /// changed: dirty ones and those whose alerts changed; on the timer also
+  /// changed: dirty ones; on the timer also
   /// those that have it (only aging can clear it without a change); every
   /// run after loading or a settings change. A run whose answer moved
   /// becomes dirty, so it's stored, sent, and its project's counts follow.
   fn settle_needs_you(&mut self, tx: &mut Tx, now: Timestamp) {
     let max_age = self.settings.read().unwrap_or_else(|e| e.into_inner()).needs_you_for.as_std();
-    let alerted = self.alerts.wanting_you();
     let ids: BTreeSet<RunId> = if std::mem::take(&mut self.needs_all) {
       self.runs.keys().copied().collect()
     } else {
-      let mut ids: BTreeSet<RunId> = tx.dirty_runs.iter().copied().chain(tx.alerts.changed.iter().map(|a| a.run_id)).collect();
+      let mut ids: BTreeSet<RunId> = tx.dirty_runs.iter().copied().collect();
       if std::mem::take(&mut tx.needs_aging) {
         ids.extend(self.runs.values().filter(|r| r.doc.needs_you).map(|r| r.id));
       }
@@ -1477,7 +1321,6 @@ impl Core {
         archived: r.doc.archived,
         dismissed: r.doc.dismissed,
         implicit: r.doc.implicit,
-        alerted: alerted.contains(&id),
       };
       let want = crate::needs::needs_you(&facts, now, max_age);
       if r.doc.needs_you != want {
@@ -1549,44 +1392,6 @@ impl Core {
     }
   }
 
-  fn alert_event(&mut self, tx: &mut Tx, a: &AlertDoc, now: Timestamp) {
-    if !self.runs.contains_key(&a.run_id) {
-      return;
-    }
-    let state = crate::docs::alert_state_str(a.state);
-    let level = if a.state == claudash_proto::api::AlertState::Firing { Level::Warn } else { Level::Info };
-    let msg = format!("alert {:?} {state}: {}", a.rule, a.message);
-    self.sys_event(tx, a.run_id, now, level, events::ALERT, msg, json!({"alert": a.id, "rule": a.rule, "state": state, "acked": a.acked}));
-  }
-
-  fn notify(&self, n: Notification) {
-    for name in channels::unknown_channels(&n, &self.notifier.channels) {
-      tracing::warn!(channel = name, rule = %n.alert.rule, "alert names a channel that isn't configured");
-    }
-    for name in n.channels.iter().filter(|c| c.as_str() != BROWSER) {
-      let Some(ch) = self.notifier.channels.get(name).cloned() else { continue };
-      if matches!(ch, crate::config::ChannelConfig::Browser) {
-        continue;
-      }
-      let http = self.notifier.http.clone();
-      let n = n.clone();
-      let name = name.clone();
-      let url = channels::run_url(self.notifier.public_url.as_deref(), &n.alert.run);
-      let delay = self.notifier.retry_delay.0;
-      let tx = self.notifier.tx.clone();
-      tokio::spawn(async move {
-        if let Err(e) = channels::send(&http, &ch, &n, url.as_deref(), delay).await {
-          tracing::warn!(channel = %name, rule = %n.alert.rule, "notification failed: {e}");
-          if let Some(tx) = tx.upgrade() {
-            let msg = format!("notifying {name} about {:?} failed: {e}", n.alert.rule);
-            let _ =
-              tx.send(Msg::RecordEvent { run: n.alert.run_id, level: Level::Warn, name: events::ALERT_NOTIFY_FAILED.into(), msg }).await;
-          }
-        }
-      });
-    }
-  }
-
   fn handle(&mut self, tx: &mut Tx, m: Msg) {
     match m {
       Msg::Ingest { batch, scope, reply } => {
@@ -1601,27 +1406,14 @@ impl Core {
         self.tick(tx);
         tx.done.extend(done);
       }
-      Msg::SetRules { rules, done } => {
-        let out = self.alerts.set_rules(rules.clone(), self.clock.now());
-        self.cfg.rules = rules;
-        tx.alerts.merge(out);
-        tx.done.push(done);
-        let all: Vec<RunId> = self.runs.keys().copied().collect();
-        tx.alert_runs.extend(all);
-      }
       Msg::Audit { target, msg, attrs, done } => {
         let run = match target {
           crate::api::AuditTarget::Run(r) => self.by_ref.get(&r).copied(),
-          crate::api::AuditTarget::Alert(a) => self.alerts.run_of(a).filter(|r| self.runs.contains_key(r)),
           crate::api::AuditTarget::Lease(l) => self.locks.lease(l).and_then(|l| self.by_ref.get(&l.holder).copied()),
           crate::api::AuditTarget::Server => None,
         };
         self.audit_event(tx, run, msg, attrs);
         tx.done.push(done);
-      }
-      Msg::RecordEvent { run, level, name, msg } => {
-        let now = self.clock.now();
-        self.sys_event(tx, run, now, level, &name, msg, json!({}));
       }
     }
   }

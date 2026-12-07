@@ -165,8 +165,7 @@ come along, and links to the old id still work. Each move is logged as a
 matter.
 
 On the dashboard, give each project a priority (pinned, high, normal, low
-or hidden) from its chip. Priorities order "Needs you", and a hidden
-project's alerts don't notify you.
+or hidden) from its chip. Priorities order "Needs you".
 
 ## 5. Let the agent's own jobs nest under the session
 
@@ -215,8 +214,8 @@ machine; a second one refuses to start.
 | UserPromptSubmit, PreToolUse | **running**; the first prompt is the title until the agent describes itself |
 | PostToolUse | a `tool_use` event, `tools.calls` metric |
 | Task list changes (TaskCreate/TaskUpdate/TodoWrite) | `todo.done` / `todo.total` / `todo.current` → a progress bar "step 3 of 7: …" |
-| PermissionRequest, Elicitation | **needs input** (on the run that asked) + alert after 30 s; the next tool hook clears it, so a long command you approved shows needs input until it finishes |
-| Stop, Notification (idle) | **idle** + alert after 30 s |
+| PermissionRequest, Elicitation | **needs input** (on the run that asked); the next tool hook clears it, so a long command you approved shows needs input until it finishes |
+| Stop, Notification (idle) | **idle** |
 | SubagentStart / SubagentStop | a child run under the session, titled by its description; its goal is the `Goal: …` line of its task (else the first line), read once Claude Code has written its files |
 | SessionEnd | **done** |
 

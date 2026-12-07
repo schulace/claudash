@@ -72,8 +72,6 @@ export function updateFor(
           return null;
       }
       return { update: "event", ...c.event };
-    case "alerts":
-      return c.kind === "alert" ? { update: "alert", ...c.alert } : null;
     case "resources":
       return c.kind === "resource"
         ? { update: "resource", ...c.resource }
@@ -96,10 +94,6 @@ export function updateFor(
       if (q.scope && viewScopeKey(q.scope) !== viewScopeKey(c.view.scope))
         return null;
       return { update: "view", ...c.view };
-    case "mutes":
-      if (c.kind === "mute") return { update: "mute", ...c.mute };
-      if (c.kind === "unmuted") return { update: "unmuted", target: c.target };
-      return null;
     case "projects":
       return c.kind === "project" ? { update: "project", ...c.project } : null;
     case "link_hosts":
@@ -112,7 +106,6 @@ export function updateFor(
         : null;
     case "ingest_rules":
     case "server":
-    case "alert_rules":
     case "attr_indexes":
       return null;
   }

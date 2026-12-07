@@ -7,10 +7,9 @@ pub mod dialect;
 pub mod schema;
 pub mod sqlite;
 
-use crate::docs::{AlertDoc, FieldDoc, LeaseDoc, MuteDoc, ResourceDoc, RunDoc, SeriesDoc};
+use crate::docs::{FieldDoc, LeaseDoc, ResourceDoc, RunDoc, SeriesDoc};
 use claudash_proto::api::{
-  AlertView, AttrFilter, AttrOp, EventQuery, EventView, LeaseView, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData,
-  SeriesQuery,
+  AttrFilter, AttrOp, EventQuery, EventView, LeaseView, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData, SeriesQuery,
 };
 use claudash_proto::ingest::{NonFinite, Value};
 use claudash_proto::rules::{IngestRules, View, ViewScope};
@@ -122,7 +121,7 @@ pub enum Op {
     last_seen_us: i64,
     doc: Box<RunDoc>,
   },
-  /// The run row, its alerts, and owner links to it. Its series, points,
+  /// The run row and owner links to it. Its series, points,
   /// buckets and events are purged afterwards in small batches
   /// ([`Store::purge_run`]); nothing reads them once the run is gone.
   DeleteRun {
@@ -152,7 +151,6 @@ pub enum Op {
   PutIngestRules(IngestRules),
   PutView(View),
   DeleteView(ViewScope),
-  UpsertAlert(AlertDoc),
   UpsertResource {
     name: ResourceName,
     doc: ResourceDoc,
@@ -203,9 +201,6 @@ pub struct Loaded {
   pub resources: Vec<(ResourceName, ResourceDoc)>,
   /// Open (queued or granted) leases.
   pub leases: Vec<LeaseDoc>,
-  /// Open (pending or firing) alerts.
-  pub alerts: Vec<AlertDoc>,
-  pub mutes: Vec<MuteDoc>,
   /// Link hosts added from the UI (`meta.link_hosts`).
   pub link_hosts: Vec<String>,
   /// Server-wide settings (`meta.settings`).
@@ -213,7 +208,6 @@ pub struct Loaded {
   pub projects: Vec<crate::docs::ProjectDoc>,
   pub project_map: crate::project_map::ProjectMap,
   pub max_event_id: u64,
-  pub max_alert_id: u64,
   pub max_lease_id: u64,
 }
 
@@ -243,13 +237,11 @@ pub trait Store: Send + Sync {
   async fn run_detail(&self, run: &RunRef) -> StoreResult<Versioned<Option<RunDetail>>>;
   async fn series(&self, q: &SeriesQuery) -> StoreResult<Versioned<Vec<SeriesData>>>;
   async fn events(&self, q: &EventQuery) -> StoreResult<Versioned<Vec<EventView>>>;
-  async fn alerts(&self, open_only: bool) -> StoreResult<Versioned<Vec<AlertView>>>;
   async fn resources(&self) -> StoreResult<Versioned<Vec<ResourceView>>>;
   async fn lease(&self, id: u64) -> StoreResult<Versioned<Option<LeaseView>>>;
   async fn fields(&self, source: &Source) -> StoreResult<Versioned<(Vec<(FieldName, FieldDoc)>, Option<IngestRules>)>>;
   async fn ingest_rules(&self, source: &Source) -> StoreResult<Versioned<Option<IngestRules>>>;
   async fn views(&self, scope: Option<&ViewScope>) -> StoreResult<Versioned<Vec<View>>>;
-  async fn mutes(&self) -> StoreResult<Versioned<Vec<MuteDoc>>>;
   /// Runs that have a project, with what the project list needs, plus
   /// the stored project settings.
   #[allow(clippy::type_complexity)]

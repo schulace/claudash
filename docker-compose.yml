@@ -12,7 +12,19 @@ services:
       # Optional config (then also set CLAUDASH_CONFIG below):
       # - ./claudash.toml:/etc/claudash/claudash.toml:ro
     # Machine-specific settings (not committed), e.g.
-    #   CLAUDASH_PUBLIC_URL=http://192.168.1.10:7700   (links in notifications and MCP replies)
+    #   CLAUDASH_PUBLIC_URL=http://192.168.1.10:7700   (links in MCP replies)
+    #   CLAUDASH_CONFIG=/etc/claudash/claudash.toml
+    env_file:
+      - path: ./claudash.env
+        required: false
+    restart: unless-stopped
+
+volumes:
+      - claudash-data:/data
+      # Optional config (then also set CLAUDASH_CONFIG below):
+      # - ./claudash.toml:/etc/claudash/claudash.toml:ro
+    # Machine-specific settings (not committed), e.g.
+    #   CLAUDASH_PUBLIC_URL=http://192.168.1.10:7700   (links in MCP replies)
     #   CLAUDASH_CONFIG=/etc/claudash/claudash.toml
     env_file:
       - path: ./claudash.env

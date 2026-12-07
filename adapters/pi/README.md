@@ -1,7 +1,7 @@
 # Connecting pi to claudash
 
 [pi](https://pi.dev) sessions show up on the dashboard as `pi/<session id>`,
-with the same states and alerts as Claude Code sessions: running,
+with the same states as Claude Code sessions: running,
 needs input (a dialog waits for you), idle after each turn, error, done.
 Jobs the agent starts through `claudash relay run` nest under the session.
 

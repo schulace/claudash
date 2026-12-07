@@ -83,7 +83,7 @@ pub fn all_sources() -> Vec<String> {
 pub struct RunsConfig {
   pub silent_after: Duration,
   pub expect: Duration,
-  /// How often the state machine, lease expiry and alerts are re-checked.
+  /// How often the state machine, lease expiry are re-checked.
   pub tick: Duration,
   /// How often a waiting `acquire` renews its queued request, which keeps
   /// the waiting holder from going `lost`.
@@ -128,22 +128,6 @@ impl Default for RetentionConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct AlertsConfig {
-  /// `[[rules]]` file, reloaded when it changes. Default:
-  /// `<data_dir>/rules.toml`; if that doesn't exist, the default rules.
-  pub rules_file: Option<PathBuf>,
-  /// Delay before the first retry; doubles for each of the 3 retries.
-  pub retry_delay: Duration,
-}
-
-impl Default for AlertsConfig {
-  fn default() -> Self {
-    Self { rules_file: None, retry_delay: Duration::from_secs(1) }
-  }
-}
-
-#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceConfig {
   #[serde(default = "one")]
@@ -154,47 +138,12 @@ fn one() -> u32 {
   1
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WebhookTemplate {
-  #[default]
-  Json,
-  Slack,
-  Discord,
-  /// `body` with `{rule}`, `{run}`, `{state}`, `{message}`, `{url}`,
-  /// `{priority}` replaced (JSON-escaped).
-  Custom,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ChannelConfig {
-  /// Another name for the built-in `browser` channel: alerts that notify
-  /// it carry `browser: true`, and the UI raises a browser notification.
-  Browser,
-  /// `url` is the topic URL, e.g. `https://ntfy.sh/my-topic`.
-  Ntfy {
-    url: String,
-    token: Option<Secret>,
-    #[serde(default)]
-    tags: Vec<String>,
-  },
-  Webhook {
-    url: Secret,
-    #[serde(default)]
-    template: WebhookTemplate,
-    body: Option<String>,
-    #[serde(default)]
-    headers: BTreeMap<String, Secret>,
-  },
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Config {
   pub bind: SocketAddr,
   pub data_dir: PathBuf,
-  /// Base URL of the dashboard, for links in notifications.
+  /// Base URL of the dashboard, for links in MCP answers and to tell HTTPS.
   pub public_url: Option<String>,
   /// A Vite dev server (`bun run dev` in web/, e.g. `http://127.0.0.1:5173`)
   /// to serve instead of the embedded UI to logged-in browsers while it runs.
@@ -202,9 +151,7 @@ pub struct Config {
   pub auth: AuthConfig,
   pub runs: RunsConfig,
   pub retention: RetentionConfig,
-  pub alerts: AlertsConfig,
   pub resources: BTreeMap<String, ResourceConfig>,
-  pub channels: BTreeMap<String, ChannelConfig>,
   pub links: LinksConfig,
 }
 
@@ -254,9 +201,7 @@ impl Default for Config {
       auth: AuthConfig::default(),
       runs: RunsConfig::default(),
       retention: RetentionConfig::default(),
-      alerts: AlertsConfig::default(),
       resources: BTreeMap::new(),
-      channels: BTreeMap::new(),
       links: LinksConfig::default(),
     }
   }
@@ -289,10 +234,6 @@ impl Config {
     Ok(fig)
   }
 
-  pub fn rules_file(&self) -> PathBuf {
-    self.alerts.rules_file.clone().unwrap_or_else(|| self.data_dir.join("rules.toml"))
-  }
-
   pub fn db_path(&self) -> PathBuf {
     self.data_dir.join("claudash.db")
   }
@@ -322,9 +263,6 @@ impl Config {
                  remove it to use the generated one in tokens.toml"
       );
     }
-    for name in self.channels.keys() {
-      anyhow::ensure!(name != "browser", "channel name \"browser\" is built in");
-    }
     Ok(())
   }
 }
@@ -346,13 +284,6 @@ mod tests {
                 silent_after = "10m"
                 [resources.gpu0]
                 capacity = 2
-                [channels.phone]
-                type = "ntfy"
-                url = "https://ntfy.sh/t"
-                [channels.hook]
-                type = "webhook"
-                url = "https://example.com/x"
-                template = "slack"
                 "#,
       ))
       .extract()
@@ -361,7 +292,6 @@ mod tests {
     assert_eq!(c.runs.silent_after, Duration::from_secs(600));
     assert_eq!(c.runs.expect, Duration::from_secs(120));
     assert_eq!(c.resources["gpu0"].capacity, 2);
-    assert!(matches!(c.channels["hook"], ChannelConfig::Webhook { template: WebhookTemplate::Slack, .. }));
     assert!(c.check().is_ok());
     let mut c = c;
     c.auth.disabled = true;

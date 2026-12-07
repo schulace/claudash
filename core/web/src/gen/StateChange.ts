@@ -3,6 +3,6 @@ import type { ReportedState } from "./ReportedState";
 
 export type StateChange = { state: ReportedState, 
 /**
- * Shown in the UI and in alerts, e.g. "Permission: Bash(cargo build)".
+ * Shown in the UI, e.g. "Permission: Bash(cargo build)".
  */
 reason?: string | null, };

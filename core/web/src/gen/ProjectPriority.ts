@@ -2,6 +2,6 @@
 
 /**
  * How much the user cares about a project. Orders the dashboard; `hidden`
- * also stops its alerts from notifying (they're still recorded).
+ * keeps it out of the app-wide "needs you" list.
  */
 export type ProjectPriority = "pinned" | "high" | "normal" | "low" | "hidden";

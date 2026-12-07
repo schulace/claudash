@@ -1,7 +1,7 @@
 //! Documents stored in the `doc` columns (§11.2). Their contents change only
 //! in Rust; the database stores, extracts and indexes them.
 
-use claudash_proto::api::{AlertState, LeaseId, LockMode, RunId, RunLock, RunStatus, RunSummary};
+use claudash_proto::api::{LeaseId, LockMode, RunId, RunLock, RunStatus, RunSummary};
 use claudash_proto::ingest::{ReportedState, Scalar, Value};
 use claudash_proto::{Attrs, Duration, MetricName, ResourceName, RunRef};
 use jiff::Timestamp;
@@ -208,56 +208,6 @@ pub struct LeaseDoc {
   pub ended: Option<Timestamp>,
 }
 
-/// `alerts.doc`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct AlertDoc {
-  pub id: u64,
-  pub rule: String,
-  pub run: RunRef,
-  pub run_id: RunId,
-  pub state: AlertState,
-  pub since: Timestamp,
-  /// When the condition first held (start of the `for` window).
-  pub started: Timestamp,
-  pub acked: bool,
-  pub message: String,
-  #[serde(default, skip_serializing_if = "Option::is_none")]
-  pub last_notified: Option<Timestamp>,
-  /// The rule's channels when the alert opened.
-  #[serde(default)]
-  pub notify: Vec<String>,
-  /// One of them is a browser channel.
-  #[serde(default)]
-  pub browser: bool,
-  /// Fired while its project was hidden: no notification, and no repeats
-  /// later either (un-hiding doesn't send old alerts).
-  #[serde(default)]
-  pub silenced: bool,
-}
-
-impl AlertDoc {
-  pub fn view(&self) -> claudash_proto::api::AlertView {
-    claudash_proto::api::AlertView {
-      id: self.id,
-      rule: self.rule.clone(),
-      run: self.run.clone(),
-      state: self.state,
-      since: self.since,
-      acked: self.acked,
-      message: self.message.clone(),
-      notify: self.notify.clone(),
-      browser: self.browser,
-    }
-  }
-}
-
-/// A mute (`Command::Mute`), kept in `meta` under `mutes`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MuteDoc {
-  pub target: claudash_proto::api::MuteTarget,
-  pub until: Timestamp,
-}
-
 pub fn status_str(s: RunStatus) -> &'static str {
   match s {
     RunStatus::Running => "running",
@@ -274,12 +224,4 @@ pub fn status_str(s: RunStatus) -> &'static str {
 
 pub fn is_final(s: RunStatus) -> bool {
   s.is_final()
-}
-
-pub fn alert_state_str(s: AlertState) -> &'static str {
-  match s {
-    AlertState::Pending => "pending",
-    AlertState::Firing => "firing",
-    AlertState::Resolved => "resolved",
-  }
 }

@@ -55,7 +55,7 @@ test("exit with code and stderr tail", () => {
   ).toBe("a\nb");
 });
 
-test("log uses the stream as its tag; tool_use; alert; reopened; counts", () => {
+test("log uses the stream as its tag; tool_use; reopened; counts", () => {
   expect(
     describeEvent(ev("log", { stream: "stderr" }, "warn: x")),
   ).toMatchObject({ tag: "stderr", text: "warn: x", rest: null });
@@ -63,16 +63,6 @@ test("log uses the stream as its tag; tool_use; alert; reopened; counts", () => 
     describeEvent(ev("tool_use", { tool: "Bash", ms: 120 }, "cargo build"))
       .text,
   ).toBe("Bash: cargo build · 120 ms");
-  expect(
-    describeEvent(
-      ev("alert", {
-        alert: 3,
-        rule: "agent needs me",
-        state: "firing",
-        acked: false,
-      }),
-    ).text,
-  ).toBe("agent needs me firing");
   expect(describeEvent(ev("reopened", { from: "done" })).text).toBe(
     "reopened (was done)",
   );

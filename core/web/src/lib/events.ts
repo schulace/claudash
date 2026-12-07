@@ -12,8 +12,6 @@ export const EVENT_NAMES = [
   "attr_changed",
   "owner_conflict",
   "owner_cycle",
-  "alert",
-  "alert_notify_failed",
   "log",
   "exit",
   "tool_use",
@@ -136,19 +134,6 @@ export function describeEvent(e: EventView): EventText {
           rest: without(a, ["key", "from", "to"]),
         };
       return base;
-    case "alert": {
-      if (!a) return base;
-      const parts = [
-        typeof a.rule === "string" ? a.rule : "alert",
-        typeof a.state === "string" ? a.state : "",
-        a.acked === true ? "(acked)" : "",
-      ];
-      return {
-        ...base,
-        text: parts.filter(Boolean).join(" ") + withMsg(msg),
-        rest: without(a, ["rule", "state", "acked", "alert"]),
-      };
-    }
     case "archived": {
       const on = a?.archived === true;
       const why = archivedWhy(a?.by);
