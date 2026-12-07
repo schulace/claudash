@@ -257,7 +257,8 @@ pub trait Store: Send + Sync {
   async fn drop_attr_index(&self, path: &[String]) -> StoreResult<bool>;
   async fn attr_indexes(&self) -> StoreResult<Vec<Vec<String>>>;
 
-  /// Delete one small batch of expired rows per series. Returns rows deleted.
+  /// Delete one batch (up to `batch` rows) of expired points and of each
+  /// expired bucket width. Returns rows deleted; 0 means nothing is left.
   async fn retention_pass(&self, cutoffs: Cutoffs, batch: u32) -> StoreResult<u64>;
   async fn backup(&self, dest: &Path) -> StoreResult<()>;
 }

@@ -903,32 +903,29 @@ impl Store for SqliteStore {
   }
 
   async fn retention_pass(&self, cut: Cutoffs, batch: u32) -> StoreResult<u64> {
-    let ids: Vec<(i64,)> = sqlx::query_as("SELECT id FROM series").fetch_all(&self.read).await?;
-    let mut deleted = 0u64;
-    for (sid,) in ids {
+    // `DELETE ... LIMIT` isn't in the bundled SQLite or in Postgres, and the
+    // tables are WITHOUT ROWID, so a batch is picked by primary key; the
+    // subquery walks points_ts / buckets_age from the oldest row.
+    let r = sqlx::query(
+      "DELETE FROM points WHERE (series_id, ts_us, n) IN \
+             (SELECT series_id, ts_us, n FROM points WHERE ts_us < ? LIMIT ?)",
+    )
+    .bind(cut.points_us)
+    .bind(batch as i64)
+    .execute(&self.write)
+    .await?;
+    let mut deleted = r.rows_affected();
+    for (w, cutoff) in [(10i64, cut.buckets_10s_us), (60, cut.buckets_1m_us)] {
       let r = sqlx::query(
-        "DELETE FROM points WHERE (series_id, ts_us, n) IN \
-                 (SELECT series_id, ts_us, n FROM points WHERE series_id = ? AND ts_us < ? LIMIT ?)",
+        "DELETE FROM buckets WHERE (series_id, width_s, start_us) IN \
+               (SELECT series_id, width_s, start_us FROM buckets WHERE width_s = ? AND start_us < ? LIMIT ?)",
       )
-      .bind(sid)
-      .bind(cut.points_us)
+      .bind(w)
+      .bind(cutoff)
       .bind(batch as i64)
       .execute(&self.write)
       .await?;
       deleted += r.rows_affected();
-      for (w, cutoff) in [(10i64, cut.buckets_10s_us), (60, cut.buckets_1m_us)] {
-        let r = sqlx::query(
-          "DELETE FROM buckets WHERE (series_id, width_s, start_us) IN \
-                     (SELECT series_id, width_s, start_us FROM buckets WHERE series_id = ? AND width_s = ? AND start_us < ? LIMIT ?)",
-        )
-        .bind(sid)
-        .bind(w)
-        .bind(cutoff)
-        .bind(batch as i64)
-        .execute(&self.write)
-        .await?;
-        deleted += r.rows_affected();
-      }
     }
     Ok(deleted)
   }
@@ -1029,7 +1026,10 @@ mod tests {
     let mut c = s.write.acquire().await.unwrap();
     put_meta(&mut c, "schema", &serde_json::json!({"version": 4})).await.unwrap();
     // Undo the later migrations' columns too, so they run again.
-    sqlx::raw_sql("DROP INDEX runs_needs_you; ALTER TABLE runs DROP COLUMN needs_you;").execute(&mut *c).await.unwrap();
+    sqlx::raw_sql("DROP INDEX runs_needs_you; ALTER TABLE runs DROP COLUMN needs_you; DROP INDEX points_ts; DROP INDEX buckets_age;")
+      .execute(&mut *c)
+      .await
+      .unwrap();
     drop(c);
     drop(s);
     let s = SqliteStore::open(&path).await.unwrap();
@@ -1164,6 +1164,60 @@ mod tests {
     let (_, raw) = s.series(&q(1500)).await.unwrap();
     let SeriesData::Raw { value, .. } = &raw[0] else { panic!() };
     assert_eq!(value.len(), 50);
+  }
+
+  #[tokio::test]
+  async fn retention_deletes_by_age_across_series_in_batches() {
+    let (_dir, s) = store().await;
+    let sec = 1_000_000i64;
+    // 3 series x 100 points, one a second; buckets of every width.
+    let points: Vec<PointRow> = (1..=3u64)
+      .flat_map(|sid| {
+        (0..100u64).map(move |i| PointRow { series_id: sid, ts_us: i as i64 * sec, n: i, step: None, value: Value::Num(i as f64) })
+      })
+      .collect();
+    let mut buckets: Vec<BucketDelta> = Vec::new();
+    for p in &points {
+      for w in BUCKET_WIDTHS {
+        let start = p.ts_us.div_euclid(w * sec) * w * sec;
+        match buckets.iter_mut().find(|b| b.series_id == p.series_id && b.width_s == w && b.start_us == start) {
+          Some(b) => b.add(p),
+          None => buckets.push(BucketDelta::new(p.series_id, w, p)),
+        }
+      }
+    }
+    s.commit(vec![Op::Points(points), Op::Buckets(buckets)]).await.unwrap();
+
+    // Points before 40 s, 10 s buckets before 50 s, 1 min buckets before 60 s.
+    let cut = Cutoffs { points_us: 40 * sec, buckets_10s_us: 50 * sec, buckets_1m_us: 60 * sec };
+    let mut passes = Vec::new();
+    loop {
+      let n = s.retention_pass(cut, 25).await.unwrap();
+      passes.push(n);
+      if n == 0 {
+        break;
+      }
+    }
+    // 120 old points, 15 old 10 s buckets, 3 old 1 min buckets, 25 a statement.
+    assert_eq!(passes.iter().sum::<u64>(), 120 + 15 + 3);
+    assert!(passes.len() >= 5, "batched: {passes:?}");
+
+    let count = |sql: &'static str| async { sqlx::query_as::<_, (i64,)>(sql).fetch_one(&s.read).await.unwrap().0 };
+    assert_eq!(count("SELECT count(*) FROM points").await, 180);
+    assert_eq!(count("SELECT min(ts_us) FROM points").await, 40 * sec);
+    assert_eq!(count("SELECT count(*) FROM buckets WHERE width_s = 10").await, 15);
+    assert_eq!(count("SELECT count(*) FROM buckets WHERE width_s = 60").await, 3);
+    assert_eq!(count("SELECT count(*) FROM buckets WHERE width_s = 3600").await, 3, "hourly buckets are kept");
+
+    // The batch is found through the age indexes, not a table scan.
+    let plan = |sql: &'static str| async {
+      let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(sql).fetch_all(&s.read).await.unwrap();
+      rows.into_iter().map(|r| r.3).collect::<Vec<_>>().join("; ")
+    };
+    let p = plan("EXPLAIN QUERY PLAN SELECT series_id, ts_us, n FROM points WHERE ts_us < 1 LIMIT 5").await;
+    assert!(p.contains("points_ts"), "{p}");
+    let p = plan("EXPLAIN QUERY PLAN SELECT series_id, width_s, start_us FROM buckets WHERE width_s = 10 AND start_us < 1 LIMIT 5").await;
+    assert!(p.contains("buckets_age"), "{p}");
   }
 
   #[tokio::test]

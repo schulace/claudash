@@ -158,5 +158,10 @@ CREATE TABLE relay_hwm (
     "DROP TABLE IF EXISTS alerts;\n\
          DELETE FROM meta WHERE key = 'mutes';"
       .to_owned(),
+    // 8: retention deletes by age across all series; without these it took
+    // three statements per series (series_id leads both primary keys).
+    "CREATE INDEX points_ts ON points (ts_us);\n\
+         CREATE INDEX buckets_age ON buckets (width_s, start_us);"
+      .to_owned(),
   ]
 }
