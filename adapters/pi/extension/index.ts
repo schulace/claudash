@@ -122,6 +122,7 @@ export default function claudash(pi: ExtensionAPI) {
   let run = "";
   let titled = false; // a title came from the first prompt, /name or `relay describe`
   let goalSet = false;
+  let goalGateUsed = false; // the goal gate in tool_call fires once per session
   let waiting = false; // in a ui prompt
 
   const msg = (body: Json): Json => ({ run, level: "info", ...(inheritedOwner ? { owner: inheritedOwner } : {}), ...body });
@@ -230,6 +231,7 @@ export default function claudash(pi: ExtensionAPI) {
     for (const k of Object.keys(process.env)) if (/^CLAUDE_CODE_(\w+_)?SESSION_ID$|^CLAUDE_CODE_ENTRYPOINT$|^CLAUDECODE$/.test(k)) delete process.env[k];
     titled = !!sm.getSessionName();
     goalSet = false;
+    goalGateUsed = false;
     waiting = false;
 
     const attrs: Json = {
@@ -286,10 +288,7 @@ export default function claudash(pi: ExtensionAPI) {
     post(out);
 
     // Tell the model how this session reports, and nudge for a goal until it has one.
-    const lines = [
-      `This pi session reports to the claudash dashboard as the run ${run} (CLAUDASH_OWNER is set in your shell).`,
-      `Run long jobs (over a minute: training, generation, big builds, servers) as \`claudash relay run --title "<short title>" --goal "<one sentence>" -- <command>\` so they nest under this session; take the GPU with \`claudash relay lock gpu0 --exclusive -- <command>\`.`,
-    ];
+    const lines = [`This pi session reports to the claudash dashboard as the run ${run} (CLAUDASH_OWNER is set in your shell). The \`claudash\` skill says how to run long jobs and take the GPU.`];
     if (!goalSet)
       lines.push(
         `This session has no goal on the dashboard yet. As soon as you understand the task, run: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>". Run it again when the task changes.`,
@@ -318,9 +317,18 @@ export default function claudash(pi: ExtensionAPI) {
   // only hold one session's id. Give each shell command this session's own,
   // in front of the command (`tool_execution_start` above already recorded
   // the command as the model wrote it).
+  // Once per session, hold the first edit/write/shell call until the dashboard
+  // goal is set: models skim past the prompt line asking for it.
   pi.on("tool_call", async (event) => {
     if (!run) return undefined;
     const input = event.input as { command?: unknown };
+    if (!goalSet && !goalGateUsed && ["bash", "powershell", "edit", "write"].includes(event.toolName)) {
+      const cmd = typeof input.command === "string" ? input.command : "";
+      if (!/claudash(\.exe)?\s+relay\s+describe\b/.test(cmd)) {
+        goalGateUsed = true;
+        return { block: true, reason: `First set this session's dashboard goal: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>", then repeat this call.` };
+      }
+    }
     if (typeof input.command !== "string") return undefined;
     if (event.toolName === "bash") input.command = `export CLAUDASH_OWNER='${run}' CLAUDASH_AGENT=${SOURCE}; unset CLAUDE_CODE_SESSION_ID CLAUDECODE\n${input.command}`;
     else if (event.toolName === "powershell") input.command = `$env:CLAUDASH_OWNER='${run}'; $env:CLAUDASH_AGENT='${SOURCE}'; Remove-Item Env:CLAUDE_CODE_SESSION_ID -ErrorAction SilentlyContinue\n${input.command}`;

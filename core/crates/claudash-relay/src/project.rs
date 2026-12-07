@@ -187,9 +187,14 @@ pub fn detect(dir: &Path) -> Option<Project> {
 /// Claude Code session was started, before it's a repo. Not the home
 /// directory or a filesystem root (sessions started there aren't one project).
 pub fn plain(dir: &Path) -> Option<Project> {
+  plain_with_home(dir, dirs::home_dir().as_deref())
+}
+
+/// [`plain`] with the home directory given (tests inject one).
+pub fn plain_with_home(dir: &Path, home: Option<&Path>) -> Option<Project> {
   let root = dir.display().to_string();
   let id = id_from_path(&root);
-  let home = dirs::home_dir().map(|h| id_from_path(&h.display().to_string()));
+  let home = home.map(|h| id_from_path(&h.display().to_string()));
   if dir.parent().is_none() || id == "/" || id.ends_with(":/") || home.as_deref() == Some(id.as_str()) {
     return None;
   }
@@ -202,7 +207,17 @@ pub fn plain(dir: &Path) -> Option<Project> {
 /// that folder itself ([`plain`]). So a session in a folder that later
 /// becomes a repo reports the same location before and after.
 pub fn for_session(cwd: &Path, project_dir: Option<&Path>, detect: &mut dyn FnMut(&Path) -> Option<Project>) -> Option<Project> {
-  detect(cwd).or_else(|| project_dir.and_then(&mut *detect)).or_else(|| plain(project_dir.unwrap_or(cwd)))
+  for_session_with_home(cwd, project_dir, detect, dirs::home_dir().as_deref())
+}
+
+/// [`for_session`] with the home directory given (tests inject one).
+pub fn for_session_with_home(
+  cwd: &Path,
+  project_dir: Option<&Path>,
+  detect: &mut dyn FnMut(&Path) -> Option<Project>,
+  home: Option<&Path>,
+) -> Option<Project> {
+  detect(cwd).or_else(|| project_dir.and_then(&mut *detect)).or_else(|| plain_with_home(project_dir.unwrap_or(cwd), home))
 }
 
 static MEMO: LazyLock<Mutex<HashMap<PathBuf, Option<Project>>>> = LazyLock::new(Default::default);

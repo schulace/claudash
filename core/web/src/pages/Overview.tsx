@@ -73,6 +73,11 @@ import { logsHref } from "../lib/logs";
 
 const FINISHED_WINDOW_MS = 48 * 3_600_000;
 
+const NeedsCtx = createContext<{
+  projects: readonly ProjectInfo[];
+  onDone: (u: Undoable) => void;
+}>({ projects: [], onDone: () => {} });
+
 /** Lets rows link to "focus" without threading the setter everywhere. */
 const FocusCtx = createContext<(under: string | null) => void>(() => {});
 
@@ -139,6 +144,43 @@ function NeedsYouCard({
         </div>
       )}
     </RunMenu>
+  );
+}
+
+/** A collapsible group of needs-you cards. */
+function NeedsGroup({
+  title,
+  runs,
+  open,
+  children,
+}: {
+  title: string;
+  runs: RunSummary[];
+  open: boolean;
+  children?: ReactNode;
+}) {
+  const { projects, onDone } = useContext(NeedsCtx);
+  return (
+    <details className="mb-6" open={open}>
+      <summary className="mb-2 cursor-pointer text-[15px] font-semibold">
+        {title}{" "}
+        {runs.length > 0 && <span className="text-muted">({runs.length})</span>}
+      </summary>
+      {runs.length === 0 ? (
+        children
+      ) : (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {runs.map((r) => (
+            <NeedsYouCard
+              key={r.id}
+              r={r}
+              projects={projects}
+              onDone={onDone}
+            />
+          ))}
+        </div>
+      )}
+    </details>
   );
 }
 
@@ -755,6 +797,8 @@ export function Overview() {
     ? needsYouSorted(runs, prio, showHidden || state.under !== null)
     : allNeedsYou.runs;
   const allNeeds = allNeedsYou.runs.length;
+  const attention = needs.filter((r) => r.status !== "idle");
+  const idle = needs.filter((r) => r.status === "idle");
   // Chips: each project's count is the server's; "No project" (which the
   // server has no project for) counts the app-wide list's.
   const needsBy = useMemo(() => {
@@ -789,127 +833,110 @@ export function Overview() {
   if (active.loading && !active.data) return <Loading />;
   return (
     <FocusCtx.Provider value={(under) => set({ under })}>
-      <ProjectBarMemo
-        projects={projects}
-        selected={state.project}
-        onSelect={selectProject}
-        allNeeds={allNeeds}
-        needsBy={needsBy}
-      />
-      {selectedProject && <ProjectHeader p={selectedProject} />}
-      <FocusBar
-        state={state}
-        set={set}
-        root={focusRoot}
-        ancestors={focusW.data?.ancestors ?? []}
-      />
-      <ErrorNote error={active.error ?? finished.error ?? projectsW.error} />
-      <Section
-        title={
-          <>
-            Needs you{" "}
-            {needs.length > 0 && (
-              <span className="text-muted">({needs.length})</span>
-            )}
-          </>
-        }
-      >
+      <NeedsCtx.Provider value={{ projects, onDone: setUndo }}>
+        <ProjectBarMemo
+          projects={projects}
+          selected={state.project}
+          onSelect={selectProject}
+          allNeeds={allNeeds}
+          needsBy={needsBy}
+        />
+        {selectedProject && <ProjectHeader p={selectedProject} />}
+        <FocusBar
+          state={state}
+          set={set}
+          root={focusRoot}
+          ancestors={focusW.data?.ancestors ?? []}
+        />
+        <ErrorNote error={active.error ?? finished.error ?? projectsW.error} />
         {undo && <UndoLine u={undo} onClear={() => setUndo(null)} />}
-        {needs.length === 0 ? (
+        <NeedsGroup title="Needs you" runs={attention} open>
           <Empty>
             Nothing needs you{" "}
             {state.project || state.under ? "here" : "right now"}.
           </Empty>
-        ) : (
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {needs.map((r) => (
-              <NeedsYouCard
-                key={r.id}
-                r={r}
-                projects={projects}
-                onDone={setUndo}
-              />
-            ))}
-          </div>
+        </NeedsGroup>
+        {idle.length > 0 && (
+          <NeedsGroup title="Idle" runs={idle} open={false} />
         )}
-      </Section>
-      <Section
-        title={
-          state.project
-            ? `Runs in ${projectName(state.project, projects)}`
-            : "Runs"
-        }
-        right={
-          <span className="flex flex-wrap items-center gap-3 text-sm">
-            {!state.project && !state.under && (
+        <Section
+          title={
+            state.project
+              ? `Runs in ${projectName(state.project, projects)}`
+              : "Runs"
+          }
+          right={
+            <span className="flex flex-wrap items-center gap-3 text-sm">
+              {!state.project && !state.under && (
+                <label
+                  className="flex items-center gap-1"
+                  data-tip="leave out projects with no active runs and nothing that needs you"
+                >
+                  <input
+                    type="checkbox"
+                    checked={state.hideInactive}
+                    onChange={(e) => set({ hideInactive: e.target.checked })}
+                  />{" "}
+                  hide inactive projects
+                  {state.hideInactive && inactiveShown > 0 && (
+                    <span className="text-muted">({inactiveShown})</span>
+                  )}
+                </label>
+              )}
+              {!state.project && (
+                <label className="flex items-center gap-1">
+                  <input
+                    type="checkbox"
+                    checked={state.group}
+                    onChange={(e) => set({ group: e.target.checked })}
+                  />{" "}
+                  group by project
+                </label>
+              )}
               <label
                 className="flex items-center gap-1"
-                data-tip="leave out projects with no active runs and nothing that needs you"
+                data-tip="also show archived runs and projects (dimmed)"
               >
                 <input
                   type="checkbox"
-                  checked={state.hideInactive}
-                  onChange={(e) => set({ hideInactive: e.target.checked })}
+                  checked={state.archived}
+                  onChange={(e) => set({ archived: e.target.checked })}
                 />{" "}
-                hide inactive projects
-                {state.hideInactive && inactiveShown > 0 && (
-                  <span className="text-muted">({inactiveShown})</span>
-                )}
+                show archived
               </label>
-            )}
-            {!state.project && (
-              <label className="flex items-center gap-1">
-                <input
-                  type="checkbox"
-                  checked={state.group}
-                  onChange={(e) => set({ group: e.target.checked })}
-                />{" "}
-                group by project
-              </label>
-            )}
-            <label
-              className="flex items-center gap-1"
-              data-tip="also show archived runs and projects (dimmed)"
-            >
-              <input
-                type="checkbox"
-                checked={state.archived}
-                onChange={(e) => set({ archived: e.target.checked })}
-              />{" "}
-              show archived
-            </label>
-            <Link
-              to="/archived"
-              className="text-muted"
-              data-tip="archived runs, most recently archived first (to undo one)"
-            >
-              recently archived
+              <Link
+                to="/archived"
+                className="text-muted"
+                data-tip="archived runs, most recently archived first (to undo one)"
+              >
+                recently archived
+              </Link>
+            </span>
+          }
+        >
+          {state.group && !state.project ? (
+            <Grouped
+              runs={listed}
+              projects={projects}
+              onSelect={(project) => set({ project, under: null })}
+            />
+          ) : (
+            <>
+              <RunsBlock runs={visibleRuns} empty="No active runs." />
+              {hiddenRuns.length > 0 && (
+                <HiddenRuns runs={hiddenRuns} label="Hidden projects" />
+              )}
+            </>
+          )}
+        </Section>
+        {state.project && (
+          <p className="text-xs text-muted">
+            <Link to={`/?${overviewSearch({ ...state, project: null })}`}>
+              Show all projects
             </Link>
-          </span>
-        }
-      >
-        {state.group && !state.project ? (
-          <Grouped
-            runs={listed}
-            projects={projects}
-            onSelect={(project) => set({ project, under: null })}
-          />
-        ) : (
-          <>
-            <RunsBlock runs={visibleRuns} empty="No active runs." />
-            {hiddenRuns.length > 0 && (
-              <HiddenRuns runs={hiddenRuns} label="Hidden projects" />
-            )}
-          </>
+          </p>
         )}
-      </Section>
-      {state.project && (
-        <p className="text-xs text-muted">
-          <Link to={`/?${overviewSearch({ ...state, project: null })}`}>
-            Show all projects
-          </Link>
-        </p>
-      )}
+      </NeedsCtx.Provider>
     </FocusCtx.Provider>
   );
 }
