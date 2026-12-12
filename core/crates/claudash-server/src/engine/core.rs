@@ -7,7 +7,7 @@ use crate::docs::ProjectDoc;
 use crate::docs::{FieldDoc, RunDoc, SeriesDoc, is_final, status_str};
 use crate::glob::Glob;
 use crate::interpret::interpret;
-use crate::locks::{LockChanges, LockError, LockManager};
+use crate::locks::{LockChanges, LockError, LockManager, ResourceKey, resolve_scope};
 use crate::project_map::{Claim, ProjectMap};
 use crate::projects;
 use crate::runstate::{self, Applied, RunEvent, Touch, derive, status_level};
@@ -261,9 +261,10 @@ impl Core {
     self.next_event = l.max_event_id + 1;
     let mut locks = LockManager::new(l.max_lease_id + 1);
     locks.load(l.resources, l.leases);
-    for (name, cap) in &self.cfg.resources {
-      if locks.configure(name.clone(), *cap) {
-        self.pending_locks.resources.insert(name.clone());
+    for (name, declared) in &self.cfg.resources {
+      let key = ResourceKey { name: name.clone(), scope: declared.scope.clone() };
+      if locks.configure(key.clone(), declared.capacity) {
+        self.pending_locks.resources.insert(key);
       }
     }
     self.locks = locks;
@@ -740,10 +741,11 @@ impl Core {
         self.needs_all = true;
         Ok(Reply::Ok)
       }
-      Command::Acquire(req) => {
+      Command::Acquire(mut req) => {
         if req.ttl.is_some_and(|t| t.0.is_zero()) {
           return Err(err(ErrorCode::BadRequest, "ttl must be positive"));
         }
+        req.scope = Some(resolve_scope(req.scope.as_ref(), self.cfg.resources.get(&req.resource).map(|declared| &declared.scope)));
         let hid = self.ensure_run(tx, &req.holder, now, now, true);
         self.touch(tx, hid, Touch::Lease, now);
         self.apply_and_settle(tx, hid, RunEvent::LeaseRequested, now);
@@ -1056,10 +1058,10 @@ impl Core {
       tx.ops.push(Op::UpsertLease { holder_run_id, doc: doc.clone() });
       tx.changes.push(Change::Lease(crate::locks::lease_view(doc)));
     }
-    for name in &locks.resources {
-      let Some(doc) = self.locks.resource(name) else { continue };
-      tx.ops.push(Op::UpsertResource { name: name.clone(), doc: doc.clone() });
-      if let Some(v) = self.locks.resource_view(name) {
+    for key in &locks.resources {
+      let Some(doc) = self.locks.resource(key) else { continue };
+      tx.ops.push(Op::UpsertResource { name: key.name.clone(), scope: key.scope.clone(), doc: doc.clone() });
+      if let Some(v) = self.locks.resource_view(key) {
         tx.changes.push(Change::Resource(v));
       }
     }

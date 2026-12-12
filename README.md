@@ -389,7 +389,7 @@ session, not a boot task: the session inboxes are pipes in that session.
 | `claudash relay adopt claude-code/<old id>` | Take over another session's running jobs (e.g. after forking it): they move under the current session, and so do jobs it starts later |
 | `claudash relay dismiss [<run>…] --note "fixed, re-ran as …"` | An agent takes jobs it dealt with out of your "needs you" (no runs: all of its session's silent, lost or failed jobs), with the note shown on the run page as a `dismissed` event. `--archive` hides them entirely. They come back if their status changes. Also the `dismiss_run` MCP tool. A re-run with the same title under the same owner clears older attempts by itself: once it runs, lost and stuck ones; once it succeeds, failed ones too |
 | `claudash relay send step=10 loss=0.3 msg="saved ckpt"` | Send one record (`--run source/run`, default `$CLAUDASH_RUN`) |
-| `claudash relay lock gpu0 --exclusive -- python bench.py` | Wait for an exclusive lease on `gpu0`, run, release. `--timeout` (default 30m), `--fail-open` to run anyway if the server is unreachable |
+| `claudash relay lock gpu0 --exclusive -- python bench.py` | Wait for an exclusive lease on `gpu0`, run, release. Scoped to this machine; `--lock-global` takes the separate global lock of that name instead, shared by all machines (it doesn't block, or wait for, a machine's own `gpu0`). `--timeout` (default 30m), `--fail-open` to run anyway if the server is unreachable |
 | `claudash relay acquire` / `renew` / `release` | The same lease as separate steps |
 | `claudash relay watch 'logs/*.log'` | Follow files in the foreground (globs pick up new files) |
 | `claudash relay project [dir]` | Show the project detected for a directory |

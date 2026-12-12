@@ -259,6 +259,7 @@ fn lease(id: u64, holder: &str, state: LeaseState, requested_min: f64, note: Opt
   LeaseView {
     id,
     resource: claudash_proto::ResourceName::new("gpu0").unwrap(),
+    scope: LockScope::Global,
     mode: LockMode::Exclusive,
     holder: rr(holder),
     state,
@@ -272,6 +273,7 @@ fn lease(id: u64, holder: &str, state: LeaseState, requested_min: f64, note: Opt
 pub fn resources() -> Vec<ResourceView> {
   vec![ResourceView {
     name: claudash_proto::ResourceName::new("gpu0").unwrap(),
+    scope: LockScope::Global,
     capacity: 1,
     holders: vec![lease(1, "train-seg/seg-23a", LeaseState::Granted { fence: 3, granted: ago(20.0) }, 21.0, Some("python train.py"))],
     queue: vec![lease(2, "bench/next", LeaseState::Queued { position: 1 }, 5.0, Some("cargo bench"))],

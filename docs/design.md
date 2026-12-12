@@ -59,7 +59,7 @@ summarizes them and must follow the code.
 | **event** | A timestamped JSON document on a run: a log line, a tool call, a state change. |
 | **ingest rule** | Server-side, per source and field: how incoming fields are stored. Applies to new data only. |
 | **view** | Client-side, per source or run: how stored series are displayed (time formats, x-axis, units, progress bars). Applies to all data. |
-| **resource / lease** | A named lockable thing (`gpu0`) and one run's hold on it or place in its queue. |
+| **resource / lease** | A named lockable thing (`gpu0`) and one run's hold on it or place in its queue. Scoped to one machine by default; `--lock-global` uses the global scope, a separate lock shared by all machines. |
 
 **Attrs attach to runs and events, not to series.** No per-point labels,
 so no cardinality blow-up.
@@ -618,6 +618,17 @@ example, a benchmark gets the GPU to itself.
 
 - **Resources** (`gpu0`, `bench`, `disk-heavy`) are declared in config with a
   capacity, or created on first use with capacity 1.
+- **Scope:** each lease contends within a lock scope — by default one
+  **machine** (the requesting relay's host), with `--lock-global` on
+  `relay lock`/`acquire` for the **global** scope, shared by all machines (a
+  NAS, one external service). Global is a scope of its own, not a lock on
+  every machine: a global `gpu0` and a machine's `gpu0` are different locks
+  and never wait for each other. Resources are keyed by name + scope, so two machines hold
+  their own `gpu0` without queueing behind each other. A resource declared
+  in config is global (as before scopes existed) and machine requests to it
+  are **promoted** to global, so existing `[resources.X]` entries keep
+  coordinating everyone. An older client that sends no scope is global.
+  Details: `docs/lock-scope.md`.
 - **Modes:** `shared` (counts 1 against capacity) or `exclusive` (needs no
   other holders).
 - **Queue:** higher `priority` first, then first come, first served. An
@@ -643,8 +654,9 @@ example, a benchmark gets the GPU to itself.
   WebSocket, the client watches `Query::Lease` and is pushed the grant.
   `Renew`, `Release`, and `Query::Resources` for the UI.
 - **Relay:** `claudash relay lock gpu0 --exclusive --timeout 30m -- cargo bench`
-  acquires (holder = this run), renews while the command runs, and releases
-  on exit. If claudash can't be reached it fails with a clear error, unless
+  acquires (holder = this run, scope = this machine; add `--lock-global` to
+  use the global scope), renews while the command runs, and releases on exit.
+  If claudash can't be reached it fails with a clear error, unless
   `--fail-open` is given.
 - **Durable:** leases and queues are stored, so a server restart doesn't
   drop them. On restart, expiry clocks continue from the stored times.

@@ -163,5 +163,20 @@ CREATE TABLE relay_hwm (
     "CREATE INDEX points_ts ON points (ts_us);\n\
          CREATE INDEX buckets_age ON buckets (width_s, start_us);"
       .to_owned(),
+    // 9: lock scopes: resources are keyed by (name, scope). Locks from before
+    // scopes are wiped, not converted: resources come back on first use (or
+    // from config). Lease rows stay, ended, so their ids are never reused: a
+    // holder from before can't renew or release someone else's lease.
+    format!(
+      "DROP TABLE resources;\n\
+         CREATE TABLE resources (
+         name TEXT NOT NULL,
+         scope TEXT NOT NULL,
+         doc {doc} NOT NULL,
+         PRIMARY KEY (name, scope)
+     );\n\
+         {}",
+      d.end_all_leases()
+    ),
   ]
 }

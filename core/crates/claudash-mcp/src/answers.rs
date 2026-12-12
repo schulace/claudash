@@ -10,8 +10,9 @@ use crate::progress::{
 };
 use crate::resolve::{LIST_MAX, ProjectMatch, RunPick, is_active, match_cwd, match_project, parse_ref, pick_run, title_of};
 use claudash_proto::api::{
-  ApiError, ArchivedFilter, Command, ErrorCode, EventQuery, EventView, LeaseState, LeaseView, LockMode, ProjectInfo, ProjectPriority,
-  Query, Reply, Request, ResourceView, Response, RunDetail, RunFilter, RunStatus, RunSummary, SeriesData, SeriesQuery, attrs,
+  ApiError, ArchivedFilter, Command, ErrorCode, EventQuery, EventView, LeaseState, LeaseView, LockMode, LockScope, ProjectInfo,
+  ProjectPriority, Query, Reply, Request, ResourceView, Response, RunDetail, RunFilter, RunStatus, RunSummary, SeriesData, SeriesQuery,
+  attrs,
 };
 use claudash_proto::ingest::{Level, stats};
 use claudash_proto::rules::{ProgressDef, SeriesView, View, ViewScope};
@@ -1420,6 +1421,11 @@ pub async fn locks(ctx: &Ctx<'_>) -> Result<Answer, Fail> {
   }
   let mut text = format!("**{}** → {url}\n", fmt::plural(resources.len(), "resource", "resources"));
   for res in &resources {
+    // The same name on another machine is a different resource: name it "gpu0@chef".
+    let scope = match &res.scope {
+      LockScope::Machine { host } => format!("@{host}"),
+      LockScope::Global => String::new(),
+    };
     let held = if res.holders.is_empty() {
       "free".to_owned()
     } else {
@@ -1438,7 +1444,7 @@ pub async fn locks(ctx: &Ctx<'_>) -> Result<Answer, Fail> {
         .collect();
       format!("held by {}", hs.join("; "))
     };
-    let _ = writeln!(text, "- **{}** (capacity {}): {held}", res.name, res.capacity);
+    let _ = writeln!(text, "- **{}{}** (capacity {}): {held}", res.name, scope, res.capacity);
     if !res.queue.is_empty() {
       for l in res.queue.iter().take(5) {
         let _ = writeln!(

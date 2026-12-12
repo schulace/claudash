@@ -1,7 +1,7 @@
 //! End-to-end tests: a real server on an ephemeral port with a temp data
 //! dir, driven over HTTP and WebSocket.
 
-use claudash_proto::api::{LeaseState, Reply, Response, RunStatus, SeriesData, Update};
+use claudash_proto::api::{LeaseState, LockScope, Reply, Response, RunStatus, SeriesData, Update};
 use claudash_proto::ws::ServerFrame;
 use claudash_server::Server;
 use claudash_server::clock::{Clock, ManualClock, SystemClock};
@@ -76,7 +76,7 @@ async fn ws_connect(s: &Server, header: (&'static str, String)) -> Ws {
   req.headers_mut().insert(header.0, header.1.parse().unwrap());
   let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
   let hello = next_frame(&mut ws).await;
-  assert!(matches!(hello, ServerFrame::Hello { protocol: 1, .. }), "{hello:?}");
+  assert!(matches!(hello, ServerFrame::Hello { protocol: 2, .. }), "{hello:?}");
   ws
 }
 
@@ -385,7 +385,7 @@ async fn second_instance_refuses() {
 async fn locks_queue_wait_and_release() {
   let dir = tempfile::tempdir().unwrap();
   let mut cfg = config(dir.path());
-  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1, ..Default::default() });
   let s = Server::start(cfg, Arc::new(SystemClock)).await.unwrap();
   let c = Client::new(&s);
   let acquire = |holder: &str, wait: Option<&str>| {
@@ -450,7 +450,7 @@ async fn locks_queue_wait_and_release() {
   let Reply::Lease(e) = c.rpc(acquire("bench/e", None)).await else { panic!() };
   s.stop().await;
   let mut cfg = config(dir.path());
-  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1, ..Default::default() });
   let s = Server::start(cfg, Arc::new(SystemClock)).await.unwrap();
   let c = Client::new(&s);
   let Reply::Lease(e2) = c.rpc(json!({"query": {"q": "lease", "lease": e.id}})).await else { panic!() };
@@ -458,6 +458,33 @@ async fn locks_queue_wait_and_release() {
   let Reply::Lease(f) = c.rpc(acquire("bench/f", None)).await else { panic!() };
   assert!(f.id > e.id, "ids continue after a restart");
   assert_eq!(f.state, LeaseState::Queued { position: 1 });
+
+  // Scopes: machine locks of one resource don't contend across machines;
+  // a config-declared global resource promotes machine requests.
+  let machine = |holder: &str, host: &str| {
+    json!({"command": {"cmd": "acquire", "resource": "nas", "mode": "exclusive", "holder": holder,
+          "scope": {"scope": "machine", "host": host}}})
+  };
+  let Reply::Lease(n1) = c.rpc(machine("bench/n1", "chef")).await else { panic!() };
+  assert!(matches!(n1.state, LeaseState::Granted { .. }));
+  assert_eq!(n1.scope, LockScope::Machine { host: "chef".into() });
+  let Reply::Lease(n2) = c.rpc(machine("bench/n2", "enclave")).await else { panic!() };
+  assert!(matches!(n2.state, LeaseState::Granted { .. }), "another machine is its own resource");
+  let Reply::Lease(n3) = c.rpc(machine("bench/n3", "chef")).await else { panic!() };
+  assert_eq!(n3.state, LeaseState::Queued { position: 1 }, "the same machine queues");
+  let Reply::Lease(promoted) = c.rpc(machine("bench/p", "chef")).await else { panic!() };
+  assert_eq!(promoted.state, LeaseState::Queued { position: 2 });
+  // gpu0 is declared in config (global), so chef's machine request is
+  // promoted to the global namespace, where e holds gpu0.
+  let Reply::Lease(g) = c
+    .rpc(json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive",
+    "holder": "bench/g", "scope": {"scope": "machine", "host": "chef"}}}))
+    .await
+  else {
+    panic!()
+  };
+  assert_eq!(g.scope, LockScope::Global, "config-declared global promotes");
+  assert_eq!(g.state, LeaseState::Queued { position: 2 }, "behind f in the global queue");
   s.stop().await;
 }
 
@@ -753,7 +780,7 @@ async fn renewing_a_lease_keeps_a_lock_only_holder_alive() {
   let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
   let mut cfg = config(dir.path());
   cfg.runs.tick = claudash_proto::Duration::from_secs(0);
-  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1, ..Default::default() });
   let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
   let c = Client::new(&s);
   // What `relay acquire` sends, then a renewal every minute (adfucker's with_gpu_lock).
@@ -950,7 +977,7 @@ async fn waiting_in_the_queue_keeps_the_holder_alive() {
   let mut cfg = config(dir.path());
   cfg.runs.tick = claudash_proto::Duration::from_secs(0);
   cfg.runs.queued_keepalive = claudash_proto::Duration::from_millis(20);
-  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1, ..Default::default() });
   let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
   let c = Client::new(&s);
   let acquire = |holder: &str, wait: &str| json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": holder, "ttl": "5m", "wait": wait}});
@@ -984,7 +1011,7 @@ async fn a_run_waiting_for_a_lock_is_queued_not_quiet_or_idle() {
   let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
   let mut cfg = config(dir.path());
   cfg.runs.tick = claudash_proto::Duration::from_secs(0);
-  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1, ..Default::default() });
   let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
   let c = Client::new(&s);
   let acquire = |holder: &str| json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "exclusive", "holder": holder, "ttl": "5m", "wait": "0s"}});
@@ -1108,7 +1135,7 @@ async fn an_agent_keeps_waiting_while_its_job_is_queued_for_the_gpu() {
   let clock = Arc::new(ManualClock::new("2026-11-24T10:00:00Z".parse().unwrap()));
   let mut cfg = config(dir.path());
   cfg.runs.tick = claudash_proto::Duration::from_secs(0);
-  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1 });
+  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 1, ..Default::default() });
   let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
   let c = Client::new(&s);
   let status = |name: &'static str| {
@@ -1236,7 +1263,7 @@ async fn a_job_with_a_busy_step_is_not_silent() {
 async fn a_run_that_only_holds_locks_ends_when_released() {
   let dir = tempfile::tempdir().unwrap();
   let mut cfg = config(dir.path());
-  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 2 });
+  cfg.resources.insert("gpu0".into(), claudash_server::config::ResourceConfig { capacity: 2, ..Default::default() });
   let s = Server::start(cfg, Arc::new(SystemClock)).await.unwrap();
   let c = Client::new(&s);
   let acquire = |holder: &str| json!({"command": {"cmd": "acquire", "resource": "gpu0", "mode": "shared", "holder": holder}});

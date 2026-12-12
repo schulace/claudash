@@ -9,7 +9,8 @@ pub mod sqlite;
 
 use crate::docs::{FieldDoc, LeaseDoc, ResourceDoc, RunDoc, SeriesDoc};
 use claudash_proto::api::{
-  AttrFilter, AttrOp, EventQuery, EventView, LeaseView, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData, SeriesQuery,
+  AttrFilter, AttrOp, EventQuery, EventView, LeaseView, LockScope, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData,
+  SeriesQuery,
 };
 use claudash_proto::ingest::{NonFinite, Value};
 use claudash_proto::rules::{IngestRules, View, ViewScope};
@@ -153,6 +154,7 @@ pub enum Op {
   DeleteView(ViewScope),
   UpsertResource {
     name: ResourceName,
+    scope: LockScope,
     doc: ResourceDoc,
   },
   UpsertLease {
@@ -198,7 +200,7 @@ pub struct Loaded {
   pub hwm: Vec<(String, u64)>,
   pub ingest_rules: Vec<IngestRules>,
   pub fields: Vec<(Source, FieldName, FieldDoc)>,
-  pub resources: Vec<(ResourceName, ResourceDoc)>,
+  pub resources: Vec<(crate::locks::ResourceKey, ResourceDoc)>,
   /// Open (queued or granted) leases.
   pub leases: Vec<LeaseDoc>,
   /// Link hosts added from the UI (`meta.link_hosts`).

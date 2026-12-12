@@ -139,6 +139,7 @@ async fn rpc(State(f): State<Fake>, body: String) -> HttpResponse {
           LeaseView {
             id,
             resource: a.resource.clone(),
+            scope: a.scope.clone().unwrap_or_default(),
             mode: a.mode,
             holder: a.holder.clone(),
             state: LeaseState::Queued { position: 0 },

@@ -25,7 +25,8 @@ pub mod time;
 pub mod ws;
 
 /// Protocol version, carried in [`ingest::Batch::v`] and [`ws::ServerFrame::Hello`].
-pub const PROTOCOL_VERSION: u16 = 1;
+/// 2: `AcquireReq.scope` and `LockScope` (machine vs global locks).
+pub const PROTOCOL_VERSION: u16 = 2;
 
 pub use names::{FieldName, MetricName, NameError, ResourceName, RunName, RunRef, Source};
 pub use time::{Duration, Timestamp};

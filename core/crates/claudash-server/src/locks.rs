@@ -4,10 +4,13 @@
 //! lower id. Grants happen strictly from the front of the queue, so an
 //! exclusive request at the front blocks every later request (shared ones
 //! included) and can't be starved by a stream of shared ones.
+//!
+//! Resources are keyed by [`ResourceKey`] (name + lock scope), so the same
+//! name on two machines, or on a machine and globally, is separate locks.
 
 use crate::clock::{dur_us, from_us, us};
 use crate::docs::{LeaseDoc, LeasePhase, ResourceDoc};
-use claudash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LeaseId, LeaseState, LeaseView, LockMode, ResourceView, RunLock};
+use claudash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LeaseId, LeaseState, LeaseView, LockMode, LockScope, ResourceView, RunLock};
 use claudash_proto::{ResourceName, RunRef};
 use jiff::Timestamp;
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,11 +97,43 @@ fn step_lease(l: &mut LeaseDoc, ev: LeaseEvent, now: Timestamp) -> Result<bool, 
   }
 }
 
+/// Which instance of a resource name leases contend on: the name within
+/// one lock scope ([`LockScope`]). Ordered by name first, so the resources
+/// of a name sort together.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ResourceKey {
+  pub name: ResourceName,
+  pub scope: LockScope,
+}
+
+/// The scope an acquire runs under: the requested scope, with a
+/// config-declared global resource promoting machine requests to global
+/// (a config entry meant a global resource before scopes existed). An
+/// absent scope (an older client) is global; `--lock-global` always wins.
+pub fn resolve_scope(requested: Option<&LockScope>, declared: Option<&LockScope>) -> LockScope {
+  match requested {
+    Some(LockScope::Global) => LockScope::Global,
+    Some(scope @ LockScope::Machine { .. }) => {
+      if declared.is_some_and(LockScope::is_global) {
+        LockScope::Global
+      } else {
+        scope.clone()
+      }
+    }
+    None => LockScope::Global,
+  }
+}
+
+/// Which instance a lease contends on.
+pub fn lease_key(l: &LeaseDoc) -> ResourceKey {
+  ResourceKey { name: l.resource.clone(), scope: l.scope.clone() }
+}
+
 /// What an operation changed, to persist and broadcast.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct LockChanges {
   pub leases: BTreeSet<LeaseId>,
-  pub resources: BTreeSet<ResourceName>,
+  pub resources: BTreeSet<ResourceKey>,
 }
 
 impl LockChanges {
@@ -121,6 +156,7 @@ pub fn lease_view(l: &LeaseDoc) -> LeaseView {
   LeaseView {
     id: l.id,
     resource: l.resource.clone(),
+    scope: l.scope.clone(),
     mode: l.mode,
     holder: l.holder.clone(),
     state,
@@ -133,7 +169,7 @@ pub fn lease_view(l: &LeaseDoc) -> LeaseView {
 
 #[derive(Debug, Default)]
 pub struct LockManager {
-  resources: BTreeMap<ResourceName, ResourceDoc>,
+  resources: BTreeMap<ResourceKey, ResourceDoc>,
   leases: BTreeMap<LeaseId, LeaseDoc>,
   next_id: LeaseId,
 }
@@ -148,7 +184,7 @@ impl LockManager {
   }
 
   /// Restore stored state (open leases only need be given).
-  pub fn load(&mut self, resources: Vec<(ResourceName, ResourceDoc)>, leases: Vec<LeaseDoc>) {
+  pub fn load(&mut self, resources: Vec<(ResourceKey, ResourceDoc)>, leases: Vec<LeaseDoc>) {
     self.resources.extend(resources);
     for l in leases {
       self.next_id = self.next_id.max(l.id + 1);
@@ -157,9 +193,9 @@ impl LockManager {
   }
 
   /// Declare a resource from config. Returns true if anything changed.
-  pub fn configure(&mut self, name: ResourceName, capacity: u32) -> bool {
+  pub fn configure(&mut self, key: ResourceKey, capacity: u32) -> bool {
     let capacity = capacity.max(1);
-    let r = self.resources.entry(name).or_insert(ResourceDoc { capacity, next_fence: 1, configured: true });
+    let r = self.resources.entry(key).or_insert(ResourceDoc { capacity, next_fence: 1, configured: true });
     let changed = r.capacity != capacity || !r.configured;
     r.capacity = capacity;
     r.configured = true;
@@ -170,29 +206,30 @@ impl LockManager {
     self.leases.get(&id)
   }
 
-  pub fn resource(&self, name: &ResourceName) -> Option<&ResourceDoc> {
-    self.resources.get(name)
+  pub fn resource(&self, key: &ResourceKey) -> Option<&ResourceDoc> {
+    self.resources.get(key)
   }
 
   pub fn view(&self, id: LeaseId) -> Option<LeaseView> {
     self.leases.get(&id).map(lease_view)
   }
 
-  pub fn resource_view(&self, name: &ResourceName) -> Option<ResourceView> {
-    let r = self.resources.get(name)?;
-    let mut holders: Vec<&LeaseDoc> = self.leases.values().filter(|l| &l.resource == name && l.phase == LeasePhase::Granted).collect();
+  pub fn resource_view(&self, key: &ResourceKey) -> Option<ResourceView> {
+    let r = self.resources.get(key)?;
+    let mut holders: Vec<&LeaseDoc> = self.leases.values().filter(|l| lease_key(l) == *key && l.phase == LeasePhase::Granted).collect();
     holders.sort_by_key(|l| l.fence);
-    let mut queue: Vec<&LeaseDoc> = self.leases.values().filter(|l| &l.resource == name && l.phase == LeasePhase::Queued).collect();
+    let mut queue: Vec<&LeaseDoc> = self.leases.values().filter(|l| lease_key(l) == *key && l.phase == LeasePhase::Queued).collect();
     queue.sort_by_key(|l| queue_key(l));
     Some(ResourceView {
-      name: name.clone(),
+      name: key.name.clone(),
+      scope: key.scope.clone(),
       capacity: r.capacity,
       holders: holders.into_iter().map(lease_view).collect(),
       queue: queue.into_iter().map(lease_view).collect(),
     })
   }
 
-  pub fn resource_names(&self) -> impl Iterator<Item = &ResourceName> {
+  pub fn resource_keys(&self) -> impl Iterator<Item = &ResourceKey> {
     self.resources.keys()
   }
 
@@ -202,6 +239,7 @@ impl LockManager {
     let open: Vec<&LeaseDoc> = self.leases.values().filter(|l| l.phase.is_open() && &l.holder == holder).collect();
     let waiting = open.iter().filter(|l| l.phase == LeasePhase::Queued).min_by_key(|l| us(l.requested)).map(|l| RunLock {
       resource: l.resource.clone(),
+      scope: l.scope.clone(),
       holding: false,
       since: l.requested,
       position: Some(l.position),
@@ -210,6 +248,7 @@ impl LockManager {
       let granted = |l: &LeaseDoc| l.granted.unwrap_or(l.requested);
       open.iter().filter(|l| l.phase == LeasePhase::Granted).min_by_key(|l| us(granted(l))).map(|l| RunLock {
         resource: l.resource.clone(),
+        scope: l.scope.clone(),
         holding: true,
         since: granted(l),
         position: None,
@@ -218,19 +257,22 @@ impl LockManager {
     waiting.or_else(held)
   }
 
-  /// Queue a request and grant whatever can be granted.
+  /// Queue a request and grant whatever can be granted. The scope must be
+  /// resolved already (see [`resolve_scope`]); absent means global.
   pub fn acquire(&mut self, req: &AcquireReq, now: Timestamp) -> (LeaseId, LockChanges) {
     let id = self.next_id;
     self.next_id += 1;
     let mut ch = LockChanges::default();
-    if !self.resources.contains_key(&req.resource) {
-      self.resources.insert(req.resource.clone(), ResourceDoc { capacity: 1, next_fence: 1, configured: false });
+    let key = ResourceKey { name: req.resource.clone(), scope: req.scope.clone().unwrap_or_default() };
+    if !self.resources.contains_key(&key) {
+      self.resources.insert(key.clone(), ResourceDoc { capacity: 1, next_fence: 1, configured: false });
     }
     self.leases.insert(
       id,
       LeaseDoc {
         id,
         resource: req.resource.clone(),
+        scope: key.scope.clone(),
         mode: req.mode,
         holder: req.holder.clone(),
         priority: req.priority,
@@ -246,7 +288,7 @@ impl LockManager {
       },
     );
     ch.leases.insert(id);
-    self.reschedule(&req.resource.clone(), now, &mut ch);
+    self.reschedule(&key, now, &mut ch);
     (id, ch)
   }
 
@@ -255,7 +297,7 @@ impl LockManager {
     let mut ch = LockChanges::default();
     if step_lease(l, LeaseEvent::Renew, now)? {
       ch.leases.insert(id);
-      ch.resources.insert(l.resource.clone());
+      ch.resources.insert(lease_key(l));
     }
     Ok(ch)
   }
@@ -266,7 +308,7 @@ impl LockManager {
     let l = self.leases.get_mut(&id).ok_or(LockError::NotFound(id))?;
     let mut ch = LockChanges::default();
     if step_lease(l, LeaseEvent::Release, now)? {
-      let res = l.resource.clone();
+      let res = lease_key(l);
       ch.leases.insert(id);
       self.reschedule(&res, now, &mut ch);
     }
@@ -299,7 +341,7 @@ impl LockManager {
         && step_lease(l, LeaseEvent::End, now).unwrap_or(false)
       {
         ch.leases.insert(id);
-        resources.insert(l.resource.clone());
+        resources.insert(lease_key(l));
       }
     }
     for r in resources {
@@ -315,13 +357,13 @@ impl LockManager {
   }
 
   /// Grant from the front of the queue, then renumber the rest.
-  fn reschedule(&mut self, resource: &ResourceName, now: Timestamp, ch: &mut LockChanges) {
+  fn reschedule(&mut self, resource: &ResourceKey, now: Timestamp, ch: &mut LockChanges) {
     ch.resources.insert(resource.clone());
     let Some(res) = self.resources.get_mut(resource) else { return };
     let mut holders: Vec<LockMode> =
-      self.leases.values().filter(|l| &l.resource == resource && l.phase == LeasePhase::Granted).map(|l| l.mode).collect();
+      self.leases.values().filter(|l| lease_key(l) == *resource && l.phase == LeasePhase::Granted).map(|l| l.mode).collect();
     let mut queue: Vec<(i64, i64, LeaseId)> =
-      self.leases.values().filter(|l| &l.resource == resource && l.phase == LeasePhase::Queued).map(queue_key).collect();
+      self.leases.values().filter(|l| lease_key(l) == *resource && l.phase == LeasePhase::Queued).map(queue_key).collect();
     queue.sort();
     let mut position = 0u32;
     let mut blocked = false;
@@ -364,7 +406,18 @@ mod tests {
       wait: None,
       priority,
       note: None,
+      scope: None, // an older client: global
     }
+  }
+
+  fn machine_req(res: &str, mode: LockMode, holder: &str, host: &str) -> AcquireReq {
+    let mut r = req(res, mode, holder, 0);
+    r.scope = Some(LockScope::Machine { host: host.into() });
+    r
+  }
+
+  fn key(name: &str) -> ResourceKey {
+    ResourceKey { name: ResourceName::new(name).unwrap(), scope: LockScope::Global }
   }
 
   fn state(m: &LockManager, id: LeaseId) -> LeaseState {
@@ -409,7 +462,7 @@ mod tests {
   fn step_lease_sets_times() {
     let c = clock();
     let mut m = LockManager::new(1);
-    m.configure(ResourceName::new("pool").unwrap(), 2);
+    m.configure(key("pool"), 2);
     let (a, _) = m.acquire(&req("pool", LockMode::Shared, "t/a", 0), c.now());
     let mut l = m.lease(a).unwrap().clone();
     assert_eq!(step_lease(&mut l, LeaseEvent::Grant { fence: 9 }, c.now()), Ok(false), "already granted");
@@ -463,7 +516,7 @@ mod tests {
   fn exclusive_is_not_starved_by_shared() {
     let c = clock();
     let mut m = LockManager::new(1);
-    m.configure(ResourceName::new("disk").unwrap(), 3);
+    m.configure(key("disk"), 3);
     let (s1, _) = m.acquire(&req("disk", LockMode::Shared, "t/s1", 0), c.now());
     let (s2, _) = m.acquire(&req("disk", LockMode::Shared, "t/s2", 0), c.now());
     assert!(matches!(state(&m, s2), LeaseState::Granted { .. }));
@@ -481,8 +534,9 @@ mod tests {
     assert_eq!(state(&m, s3), LeaseState::Queued { position: 1 });
     m.release(x, c.now()).unwrap();
     assert!(matches!(state(&m, s3), LeaseState::Granted { fence: 4, .. }));
-    let v = m.resource_view(&ResourceName::new("disk").unwrap()).unwrap();
+    let v = m.resource_view(&key("disk")).unwrap();
     assert_eq!(v.capacity, 3);
+    assert_eq!(v.scope, LockScope::Global);
     assert_eq!(v.holders.len(), 1);
   }
 
@@ -490,7 +544,7 @@ mod tests {
   fn shared_capacity() {
     let c = clock();
     let mut m = LockManager::new(1);
-    m.configure(ResourceName::new("pool").unwrap(), 2);
+    m.configure(key("pool"), 2);
     let ids: Vec<_> = (0..3).map(|i| m.acquire(&req("pool", LockMode::Shared, &format!("t/{i}"), 0), c.now()).0).collect();
     assert!(matches!(state(&m, ids[0]), LeaseState::Granted { .. }));
     assert!(matches!(state(&m, ids[1]), LeaseState::Granted { .. }));
@@ -532,6 +586,40 @@ mod tests {
     m.prune(c.now());
     assert!(m.lease(a).is_none());
     assert!(m.lease(b).is_some());
+  }
+
+  #[test]
+  fn scope_splits_the_namespace() {
+    let c = clock();
+    let mut m = LockManager::new(1);
+    // exclusive gpu0 on enclave holds; chef and global don't queue behind it
+    let (a, _) = m.acquire(&machine_req("gpu0", LockMode::Exclusive, "t/a", "enclave"), c.now());
+    c.advance(S);
+    let (b, _) = m.acquire(&machine_req("gpu0", LockMode::Exclusive, "t/b", "chef"), c.now());
+    let (g, _) = m.acquire(&req("gpu0", LockMode::Exclusive, "t/g", 0), c.now());
+    assert!(matches!(state(&m, a), LeaseState::Granted { .. }));
+    assert!(matches!(state(&m, b), LeaseState::Granted { .. }), "a different machine");
+    assert!(matches!(state(&m, g), LeaseState::Granted { .. }), "global is its own instance");
+    assert_eq!(m.view(a).unwrap().scope, LockScope::Machine { host: "enclave".into() });
+    // the same machine still queues behind itself
+    let (a2, _) = m.acquire(&machine_req("gpu0", LockMode::Exclusive, "t/a2", "enclave"), c.now());
+    assert_eq!(state(&m, a2), LeaseState::Queued { position: 1 });
+    let views: Vec<_> = m.resource_keys().collect();
+    assert_eq!(views.len(), 3, "gpu0 global, enclave and chef are three resources");
+  }
+
+  #[test]
+  fn resolve_scope_promotes_config_globals() {
+    let global = LockScope::Global;
+    let machine = LockScope::Machine { host: "enclave".into() };
+    let some_g = Some(&global);
+    assert_eq!(resolve_scope(Some(&global), None), global, "--lock-global wins");
+    assert_eq!(resolve_scope(Some(&global), Some(&machine)), global);
+    assert_eq!(resolve_scope(Some(&machine), some_g), global, "config-declared global promotes");
+    assert_eq!(resolve_scope(Some(&machine), Some(&machine)), machine);
+    assert_eq!(resolve_scope(Some(&machine), None), machine);
+    assert_eq!(resolve_scope(None, Some(&machine)), global, "an older client is global");
+    assert_eq!(resolve_scope(None, None), global);
   }
 
   #[test]

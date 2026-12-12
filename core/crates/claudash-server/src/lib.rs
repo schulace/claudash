@@ -230,7 +230,7 @@ fn engine_config(cfg: &Config) -> anyhow::Result<EngineConfig> {
   let mut resources = std::collections::BTreeMap::new();
   for (name, r) in &cfg.resources {
     let n = ResourceName::new(name.clone()).with_context(|| format!("[resources.{name}]"))?;
-    resources.insert(n, r.capacity);
+    resources.insert(n, r.clone());
   }
   Ok(EngineConfig {
     defaults: runstate::Defaults { silent_after: cfg.runs.silent_after, expect: cfg.runs.expect },

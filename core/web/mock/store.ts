@@ -811,7 +811,14 @@ export class Store {
     const queue = res.leases
       .filter((l) => l.v.state.state === "queued")
       .map((l) => l.v);
-    return { name: res.name, capacity: res.capacity, holders, queue };
+    // The mock is one machine: every resource is global.
+    return {
+      name: res.name,
+      scope: { scope: "global" },
+      capacity: res.capacity,
+      holders,
+      queue,
+    };
   }
 
   private regrant(res: ResourceRec, now: number) {
@@ -874,6 +881,7 @@ export class Store {
       const lock: RunLock | null = waiting
         ? {
             resource: waiting.v.resource,
+            scope: { scope: "global" },
             holding: false,
             since: waiting.v.requested,
             position:
@@ -884,6 +892,7 @@ export class Store {
         : held && held.v.state.state === "granted"
           ? {
               resource: held.v.resource,
+              scope: { scope: "global" },
               holding: true,
               since: held.v.state.granted,
               position: null,
@@ -919,6 +928,7 @@ export class Store {
       v: {
         id: this.nextLeaseId++,
         resource: req.resource,
+        scope: { scope: "global" },
         mode: req.mode,
         holder: req.holder,
         state: { state: "queued", position: 0 },

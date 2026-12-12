@@ -1,7 +1,7 @@
 //! Documents stored in the `doc` columns (§11.2). Their contents change only
 //! in Rust; the database stores, extracts and indexes them.
 
-use claudash_proto::api::{LeaseId, LockMode, RunId, RunLock, RunStatus, RunSummary};
+use claudash_proto::api::{LeaseId, LockMode, LockScope, RunId, RunLock, RunStatus, RunSummary};
 use claudash_proto::ingest::{ReportedState, Scalar, Value};
 use claudash_proto::{Attrs, Duration, MetricName, ResourceName, RunRef};
 use jiff::Timestamp;
@@ -186,6 +186,10 @@ impl LeasePhase {
 pub struct LeaseDoc {
   pub id: LeaseId,
   pub resource: ResourceName,
+  /// Which machines contend on the resource. Old rows (field absent):
+  /// global, as before scopes existed.
+  #[serde(default)]
+  pub scope: LockScope,
   pub mode: LockMode,
   pub holder: RunRef,
   pub priority: i32,

@@ -6,7 +6,7 @@
 
 use clap::Parser;
 use claudash_proto::FieldName;
-use claudash_proto::api::{Command, Request};
+use claudash_proto::api::{Command, LockScope, Request};
 use claudash_proto::ingest::{Body, Level, Message, ReportedState, Scalar, StreamKind};
 use claudash_relay::testkit::{Fake, TestEnv, for_run, is_kind, summarize};
 use claudash_relay::{GlobalOpts, RelayArgs};
@@ -520,13 +520,20 @@ async fn acquire_and_release() {
   assert_eq!(code, 0);
   let id = *fake.state.lock().unwrap().leases.all.keys().next().unwrap();
   assert_eq!(fake.state.lock().unwrap().leases.all[&id].holder.to_string(), "claude-code/s1");
+  // default: the lock is scoped to this machine; --lock-global is not
+  assert_eq!(fake.state.lock().unwrap().leases.all[&id].scope, LockScope::Machine { host: claudash_relay::ident::host() });
+  let code = claudash_relay::execute(args(d.path(), &fake.url, &["acquire", "nas", "--lock-global"]), &env).await.unwrap();
+  assert_eq!(code, 0);
+  let global_id = *fake.state.lock().unwrap().leases.all.keys().find(|k| **k != id).unwrap();
+  assert_eq!(fake.state.lock().unwrap().leases.all[&global_id].scope, LockScope::Global);
   // a second acquire times out while the first holds it
   let code = claudash_relay::execute(args(d.path(), &fake.url, &["acquire", "gpu0", "--timeout", "200ms"]), &env).await.unwrap();
   assert_eq!(code, 1);
   {
     // the timed-out request came back queued and was cancelled by id
     let s = fake.state.lock().unwrap();
-    let second = s.leases.all.keys().copied().find(|k| *k != id).unwrap();
+    let gpu0 = claudash_proto::ResourceName::new("gpu0").unwrap();
+    let second = s.leases.all.iter().filter(|(k, v)| **k != id && v.resource == gpu0).map(|(k, _)| *k).next().unwrap();
     assert!(s.leases.log.iter().any(|e| e.0 == second && e.2 == "released"), "{:?}", s.leases.log);
     assert!(s.leases.queues["gpu0"].is_empty());
   }

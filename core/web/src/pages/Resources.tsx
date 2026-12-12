@@ -1,6 +1,7 @@
 import type { LeaseView } from "../gen/LeaseView";
 import type { ResourceView } from "../gen/ResourceView";
 import { useCommand, useWatch } from "../api/hooks";
+import { resourceKey, scopeText } from "../lib/locks";
 import { useNow } from "../lib/hooks";
 import { formatDuration, parseTs } from "../lib/time";
 import {
@@ -82,7 +83,10 @@ function ResourceCard({ r, now }: { r: ResourceView; now: number }) {
     <Card>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="m-0 font-mono text-[15px] font-semibold select-text">
-          {r.name}
+          {r.name}{" "}
+          <span className="text-xs font-normal text-muted">
+            {scopeText(r.scope)}
+          </span>
         </h3>
         <span className="text-xs text-muted">
           {exclusive ? "exclusive" : `${used}/${r.capacity} used`} ·{" "}
@@ -150,7 +154,7 @@ export function ResourcesPage() {
   if (w.loading && !w.data) return <Loading />;
   const list = (w.data?.resources ?? [])
     .slice()
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort((a, b) => resourceKey(a).localeCompare(resourceKey(b)));
   return (
     <Section title="Resources">
       <ErrorNote error={w.error} />
@@ -161,7 +165,7 @@ export function ResourcesPage() {
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {list.map((r) => (
-            <ResourceCard key={r.name} r={r} now={now} />
+            <ResourceCard key={resourceKey(r)} r={r} now={now} />
           ))}
         </div>
       )}

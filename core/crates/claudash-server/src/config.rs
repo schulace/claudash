@@ -3,7 +3,7 @@
 //! `file:/path`.
 
 use anyhow::Context;
-use claudash_proto::Duration;
+use claudash_proto::{Duration, api::LockScope};
 use figment::Figment;
 use figment::providers::{Env, Format, Toml};
 use serde::{Deserialize, Deserializer};
@@ -127,11 +127,35 @@ impl Default for RetentionConfig {
   }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResourceConfig {
   #[serde(default = "one")]
   pub capacity: u32,
+  /// The nature of the resource: `scope = "global"` (the default, what a
+  /// config entry meant before scopes existed) declares a global
+  /// resource, so machine-scope acquires of that name are promoted to
+  /// global; a machine scope with a `host` declares that host's instance.
+  #[serde(default, deserialize_with = "scope_toml")]
+  pub scope: LockScope,
+}
+
+/// `LockScope` in TOML. Internally tagged enums reject the bare-string
+/// form, but `scope = "global"` is the one spelling worth having.
+fn scope_toml<'de, D: Deserializer<'de>>(d: D) -> Result<LockScope, D::Error> {
+  #[derive(Deserialize)]
+  #[serde(untagged)]
+  enum Repr {
+    Tagged(LockScope),
+    Bare(String),
+  }
+  match Repr::deserialize(d)? {
+    Repr::Tagged(s) => Ok(s),
+    Repr::Bare(name) if name == "global" => Ok(LockScope::Global),
+    Repr::Bare(name) => Err(serde::de::Error::custom(format!(
+      "scope {name:?} names no machine; a machine scope needs a host: \"machine\" is only valid as [resources.X.scope] scope = \"machine\" with host = \"...\""
+    ))),
+  }
 }
 
 fn one() -> u32 {
@@ -284,6 +308,11 @@ mod tests {
                 silent_after = "10m"
                 [resources.gpu0]
                 capacity = 2
+                [resources.nas]
+                scope = "global"
+                [resources.gpu1.scope]
+                scope = "machine"
+                host = "chef"
                 "#,
       ))
       .extract()
@@ -292,6 +321,19 @@ mod tests {
     assert_eq!(c.runs.silent_after, Duration::from_secs(600));
     assert_eq!(c.runs.expect, Duration::from_secs(120));
     assert_eq!(c.resources["gpu0"].capacity, 2);
+    assert_eq!(c.resources["gpu0"].scope, LockScope::Global, "the default");
+    assert_eq!(c.resources["nas"].scope, LockScope::Global);
+    assert_eq!(c.resources["gpu1"].scope, LockScope::Machine { host: "chef".into() });
+    let e: Result<Config, _> = Figment::new()
+      .merge(Toml::string(
+        r#"
+                data_dir = "/data"
+                [resources.gpu0]
+                scope = "machine"
+                "#,
+      ))
+      .extract();
+    assert!(e.unwrap_err().to_string().contains("names no machine"), "bare machine scope names no host");
     assert!(c.check().is_ok());
     let mut c = c;
     c.auth.disabled = true;

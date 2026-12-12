@@ -600,6 +600,7 @@ mod tests {
         wait: None,
         priority: 0,
         note: None,
+        scope: None,
       }))
     };
     assert!(check_access(&a, &acq("train-seg/a")).is_ok());

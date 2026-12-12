@@ -60,6 +60,8 @@ pub trait Dialect: Send + Sync {
   /// DML that sets run attr `key` to the JSON literal `json` in the runs
   /// matching `cond` that don't have it.
   fn default_run_attr(&self, key: &str, json: &str, cond: &str) -> String;
+  /// DML that ends every open lease and clears the lock shown on every run.
+  fn end_all_leases(&self) -> String;
 }
 
 pub struct SqliteDialect;
@@ -100,6 +102,11 @@ impl Dialect for SqliteDialect {
   }
   fn default_run_attr(&self, key: &str, json: &str, cond: &str) -> String {
     format!("UPDATE runs SET doc = jsonb_set(doc, '$.attrs.{key}', json('{json}')) WHERE ({cond}) AND doc -> '$.attrs.{key}' IS NULL;")
+  }
+  fn end_all_leases(&self) -> String {
+    "UPDATE leases SET state = 'expired', doc = jsonb_set(doc, '$.phase', 'expired') WHERE state IN ('queued', 'granted');
+     UPDATE runs SET doc = jsonb_remove(doc, '$.lock') WHERE doc -> '$.lock' IS NOT NULL;"
+      .to_owned()
   }
 }
 

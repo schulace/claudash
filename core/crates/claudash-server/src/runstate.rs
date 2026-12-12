@@ -420,7 +420,13 @@ mod tests {
   }
 
   fn lock(holding: bool) -> RunLock {
-    RunLock { resource: ResourceName::new("gpu0").unwrap(), holding, since: t0(), position: (!holding).then_some(1) }
+    RunLock {
+      resource: ResourceName::new("gpu0").unwrap(),
+      scope: claudash_proto::api::LockScope::Global,
+      holding,
+      since: t0(),
+      position: (!holding).then_some(1),
+    }
   }
 
   #[test]

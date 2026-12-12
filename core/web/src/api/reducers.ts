@@ -10,6 +10,7 @@ import type { View } from "../gen/View";
 import type { ViewScope } from "../gen/ViewScope";
 import type { RunFilter } from "../gen/RunFilter";
 import { globMatch } from "../lib/glob";
+import { resourceKey } from "../lib/locks";
 import { sortProjects } from "../lib/projects";
 import { assertNever } from "../lib/exhaustive";
 import { isFinal } from "../lib/status";
@@ -207,7 +208,11 @@ export function applyUpdate(
       const r = stripTag(update);
       return {
         ...reply,
-        resources: upsertBy(reply.resources, r, (x) => x.name === r.name),
+        resources: upsertBy(
+          reply.resources,
+          r,
+          (x) => resourceKey(x) === resourceKey(r),
+        ),
       };
     }
     case "lease": {

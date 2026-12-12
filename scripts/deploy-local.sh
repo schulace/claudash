@@ -9,8 +9,9 @@
 #   scripts/deploy-local.sh run <rev>      deploy now, in the foreground
 #
 # A launched deploy shows on the dashboard as "deploy claudash <sha>" and
-# logs to %LOCALAPPDATA%\claudash\deploy.log. Deploys queue on the exclusive
-# "deploy-local" lock, so pushes in a row deploy one after another.
+# logs to %LOCALAPPDATA%\claudash\deploy.log. The restart wipes locks, so the
+# deploy fails fast and loudly while the live server holds any lease (held or
+# queued): push again once the holders are done.
 set -euo pipefail
 # Git hands hooks GIT_DIR (relative, ".git") and friends; they'd point every
 # `git -C <worktree>` below back at the wrong repository.
@@ -33,6 +34,24 @@ else
 fi
 say() { printf 'deploy-local: %s\n' "$*"; }
 
+# Labels of the live server's resources with an open lease (holder or
+# waiting), one per line: "name@host" or "name" (global). Empty when
+# nothing is held — or when the server doesn't answer (then there are no
+# locks to lose). The restart wipes them, so a deploy refuses while any is
+# open. Needs the UI token; the old server answers without scope, and those
+# resources are labelled by name only.
+held_locks() {
+    local tok body
+    tok=$(sed -n 's/^ui = "\([^"]*\)".*/\1/p' "$HOME_DIR/data/tokens.toml")
+    body=$(curl -sS --max-time 5 -X POST "http://127.0.0.1:$PORT/api/v1/rpc" \
+        -H "Authorization: Bearer $tok" -H "Content-Type: application/json" \
+        -d '{"query":{"q":"resources"}}') || return 0
+    # grep exits 1 when nothing is held; pipefail must not carry that out.
+    { printf '%s' "$body" | sed 's/{"name":"/\n{"name":"/g' |
+        grep '^{"name":"' | grep '"holders":\[[^]]\|"queue":\[[^]]' |
+        sed -E 's/^\{"name":"([^"]*)".*"scope":\{"scope":"machine","host":"([^"]*)"\}.*$/\1@\2/; s/^\{"name":"([^"]*)".*/\1/'; } || true
+}
+
 HOME_DIR=$(unix "$(ps '$env:LOCALAPPDATA')\claudash")
 WT="$HOME_DIR/deploy-src"
 LOG="$HOME_DIR/deploy.log"
@@ -52,6 +71,13 @@ launch() {
         say "the local server isn't running; not redeploying"
         return 0
     fi
+    local held
+    held=$(held_locks)
+    if [ -n "$held" ]; then
+        say "the live server holds locks; the restart would wipe them:"
+        printf 'deploy-local:   %s\n' $held
+        return 1
+    fi
     mkdir -p "$HOME_DIR"
     say "redeploying ${sha:0:7} in the background (dashboard, or $(win "$LOG"))"
     # Fully detached, so it outlives the push (and this Claude session). The
@@ -70,12 +96,19 @@ job() {
     exec >"$LOG" 2>&1
     "$CLAUDASH" relay run --title "deploy claudash ${sha:0:7}" \
         --goal "Rebuild and restart the local claudash server from commit ${sha:0:7}" -- \
-        "$CLAUDASH" relay lock deploy-local --exclusive -- bash "$SELF" run "$sha"
+        bash "$SELF" run "$sha"
 }
 
 run() {
     local sha
     sha=$(git -C "$REPO" rev-parse --verify "$1^{commit}")
+    local held
+    held=$(held_locks)
+    if [ -n "$held" ]; then
+        say "the live server holds locks; the restart would wipe them:"
+        printf 'deploy-local:   %s\n' $held
+        return 1
+    fi
     if [ ! -e "$WT/.git" ]; then
         say "creating the deploy worktree $(win "$WT")"
         git -C "$REPO" worktree add --detach "$WT" "$sha"
@@ -92,7 +125,7 @@ launch) launch "${2:?commit}" ;;
 job) job "${2:?commit}" ;;
 run) run "${2:?commit}" ;;
 *)
-    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

@@ -414,6 +414,53 @@ pub struct AcquireReq {
   /// Shown in the UI: "cargo bench --bench detector".
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub note: Option<String>,
+  /// Which requests contend on this resource. `None` (an older client):
+  /// one global namespace per name, as before scopes existed.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub scope: Option<LockScope>,
+}
+
+/// Which machines' requests contend on a resource name.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum LockScope {
+  /// Contends only against requests from this machine (`host`).
+  Machine { host: String },
+  /// One scope shared by all machines, separate from every machine's own.
+  Global,
+}
+
+impl Default for LockScope {
+  /// The scope everything shared before scopes existed.
+  fn default() -> Self {
+    Self::Global
+  }
+}
+
+impl LockScope {
+  /// Storage form: `"global"` or `"machine:<host>"`. Used as a DB column
+  /// value.
+  pub fn to_key(&self) -> String {
+    match self {
+      Self::Machine { host } => format!("machine:{host}"),
+      Self::Global => "global".to_owned(),
+    }
+  }
+
+  /// Inverse of [`LockScope::to_key`].
+  pub fn from_key(key: &str) -> Option<Self> {
+    match key.split_once(':') {
+      Some(("machine", host)) if !host.is_empty() => Some(Self::Machine { host: host.to_owned() }),
+      _ if key == "global" => Some(Self::Global),
+      _ => None,
+    }
+  }
+
+  /// True for the global scope.
+  pub fn is_global(&self) -> bool {
+    matches!(self, Self::Global)
+  }
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -612,6 +659,8 @@ impl RunStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunLock {
   pub resource: ResourceName,
+  /// Which machines contend on it (the lease's scope).
+  pub scope: LockScope,
   /// It holds the lock; `false`: it's waiting in the queue.
   pub holding: bool,
   /// When it got the lock, or asked for it.
@@ -949,6 +998,8 @@ pub mod events {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResourceView {
   pub name: ResourceName,
+  /// Which machines contend on it.
+  pub scope: LockScope,
   pub capacity: u32,
   pub holders: Vec<LeaseView>,
   /// In grant order.
@@ -960,6 +1011,8 @@ pub struct ResourceView {
 pub struct LeaseView {
   pub id: LeaseId,
   pub resource: ResourceName,
+  /// Which machines contend on it.
+  pub scope: LockScope,
   pub mode: LockMode,
   pub holder: RunRef,
   pub state: LeaseState,
@@ -1029,6 +1082,29 @@ mod tests {
   }
 
   #[test]
+  fn lock_scope() {
+    for scope in [LockScope::Global, LockScope::Machine { host: "enclave".into() }, LockScope::Machine { host: "host:with:colons".into() }]
+    {
+      let key = scope.to_key();
+      assert_eq!(LockScope::from_key(&key).as_ref(), Some(&scope), "{key}");
+    }
+    assert_eq!(LockScope::from_key("machine:"), None);
+    assert_eq!(LockScope::from_key("machine"), None);
+    assert_eq!(LockScope::default(), LockScope::Global);
+    assert!(LockScope::Global.is_global());
+    assert!(!LockScope::Machine { host: "h".into() }.is_global());
+    // tagged form, and an older client's request without `scope` parses
+    assert_eq!(serde_json::to_string(&LockScope::Machine { host: "h".into() }).unwrap(), r#"{"scope":"machine","host":"h"}"#);
+    assert_eq!(serde_json::to_string(&LockScope::Global).unwrap(), r#"{"scope":"global"}"#);
+    let legacy = r#"{"resource":"gpu0","mode":"exclusive","holder":"claude-code/s1"}"#;
+    let mut req: AcquireReq = serde_json::from_str(legacy).unwrap();
+    assert_eq!(req.scope, None);
+    req.scope = Some(LockScope::Global);
+    let json = serde_json::to_string(&req).unwrap();
+    assert_eq!(serde_json::from_str::<AcquireReq>(&json).unwrap(), req);
+  }
+
+  #[test]
   fn link_hosts() {
     let hosts = ["claude.ai", "chatgpt.com"];
     assert!(link_allowed("https://claude.ai/code/session_1", &hosts));
@@ -1073,6 +1149,7 @@ mod tests {
     let lease = LeaseView {
       id: 7,
       resource: ResourceName::new("gpu0").unwrap(),
+      scope: LockScope::Global,
       mode: LockMode::Exclusive,
       holder: "bench/detector".parse().unwrap(),
       state: LeaseState::Queued { position: 2 },

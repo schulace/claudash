@@ -362,3 +362,25 @@ After the first build (2026-11-23):
   nav badge moved to the Overview link. Migration 7 drops the `alerts` table
   and the stored mutes. Slack/Discord messages for failures may come back as
   a new design. Earlier entries above describe the removed system.
+- **2026-12-09: Locks are machine-scoped by default.** `gpu0` should queue
+  behind `gpu0` on the same machine, not on every machine that runs
+  claudash. A lease now carries a `LockScope`: `Machine { host }` (the
+  requesting relay's hostname — an identity claim, not verified) or
+  `Global`. The server keys resources by (name, scope), so expiry,
+  fencing, capacity and queue order work unchanged per instance; the
+  resources table is rebuilt in migration 9, which wipes locks from before
+  scopes instead of converting them (resources come back on first use; a
+  job still holding an old lock is stopped at its next renewal), so old
+  global leases never sit beside new machine ones. The relay sends its machine scope by default and
+  `--lock-global` asks for the global one, a scope of its own that doesn't
+  block machine locks of the same name; `PROTOCOL_VERSION` is 2.
+  A resource declared in `[resources.X]` stays global — its capacity entry
+  meant "one global gpu0" before scopes existed — and a machine request to
+  it is promoted to global, so config never silently splits the namespace.
+  An older client sending no scope is global. Rejected: client-side name
+  mangling (`gpu0@enclave` as the resource name) — it leaks hostnames into
+  names, notes and fences and forks a resource when a host is renamed; and
+  inferring the host from the connection — `Command::Acquire` carries no
+  origin, and the relay naming itself is honest. The daemon's own single-
+  instance lock was already machine-scoped and is untouched. Details:
+  `docs/lock-scope.md`.

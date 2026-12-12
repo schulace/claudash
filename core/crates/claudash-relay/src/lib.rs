@@ -32,7 +32,7 @@ use crate::context::{Ctx, Session};
 use crate::parse::{Format, ParseOpts};
 use anyhow::{Context as _, bail};
 use clap::{Args, Subcommand};
-use claudash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LockMode};
+use claudash_proto::api::{AcquireReq, DEFAULT_LEASE_TTL, LockMode, LockScope};
 use claudash_proto::ingest::{Body, Event, Level, ReportedState, RunMeta, StateChange};
 use claudash_proto::{Attrs, Duration as WireDuration, ResourceName, RunRef};
 use std::path::{Path, PathBuf};
@@ -166,6 +166,10 @@ pub struct LeaseOpts {
   /// Shown in the UI.
   #[arg(long)]
   pub note: Option<String>,
+  /// Use the global lock of this name, shared by all machines, instead of
+  /// this machine's. The two are separate: neither blocks the other.
+  #[arg(long)]
+  pub lock_global: bool,
 }
 
 #[derive(Subcommand)]
@@ -382,6 +386,8 @@ async fn cmd_run(ctx: &Ctx, env: &dyn Env, id: RunIdOpts, cmd: Vec<String>) -> a
 }
 
 fn acquire_req(l: &LeaseOpts, holder: RunRef, note: Option<String>) -> anyhow::Result<AcquireReq> {
+  // Default: this machine's scope; `--lock-global` uses the global scope.
+  let scope = if l.lock_global { LockScope::Global } else { LockScope::Machine { host: crate::ident::host() } };
   Ok(AcquireReq {
     resource: ResourceName::new(l.resource.clone()).with_context(|| format!("resource {:?}", l.resource))?,
     mode: if l.exclusive { LockMode::Exclusive } else { LockMode::Shared },
@@ -390,6 +396,7 @@ fn acquire_req(l: &LeaseOpts, holder: RunRef, note: Option<String>) -> anyhow::R
     wait: Some(WireDuration::from(l.timeout)),
     priority: l.priority,
     note: l.note.clone().or(note),
+    scope: Some(scope),
   })
 }
 

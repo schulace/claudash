@@ -11,10 +11,10 @@ use super::{
 use crate::clock::from_us;
 use crate::docs::{FieldDoc, LeaseDoc, LeasePhase, ResourceDoc, RunDoc, SeriesDoc, status_str};
 use crate::glob::Glob;
-use crate::locks::lease_view;
+use crate::locks::{lease_key, lease_view};
 use anyhow::{Context, anyhow};
 use claudash_proto::api::{
-  EventQuery, EventView, LeaseView, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData, SeriesInfo, SeriesQuery,
+  EventQuery, EventView, LeaseView, LockScope, ResourceView, RunDetail, RunFilter, RunId, RunSummary, SeriesData, SeriesInfo, SeriesQuery,
 };
 use claudash_proto::ingest::{Event, Level};
 use claudash_proto::rules::{IngestRules, View, ViewScope};
@@ -331,12 +331,16 @@ impl SqliteStore {
       Op::DeleteView(scope) => {
         sqlx::query("DELETE FROM rules WHERE kind = 'view' AND scope = ?").bind(scope_key(&scope)).execute(&mut *c).await?;
       }
-      Op::UpsertResource { name, doc } => {
-        sqlx::query("INSERT INTO resources (name, doc) VALUES (?, jsonb(?)) ON CONFLICT (name) DO UPDATE SET doc = excluded.doc")
-          .bind(name.as_str())
-          .bind(to_json(&doc))
-          .execute(&mut *c)
-          .await?;
+      Op::UpsertResource { name, scope, doc } => {
+        sqlx::query(
+          "INSERT INTO resources (name, scope, doc) VALUES (?, ?, jsonb(?)) ON CONFLICT (name, scope) DO UPDATE SET \
+                     doc = excluded.doc",
+        )
+        .bind(name.as_str())
+        .bind(scope.to_key())
+        .bind(to_json(&doc))
+        .execute(&mut *c)
+        .await?;
       }
       Op::UpsertLease { holder_run_id, doc } => {
         sqlx::query(
@@ -561,9 +565,10 @@ impl Store for SqliteStore {
     for (s, f, d) in fields {
       l.fields.push((Source::new(s)?, FieldName::new(f)?, parse_doc::<FieldDoc>(&d)?));
     }
-    let res: Vec<(String, String)> = sqlx::query_as("SELECT name, json(doc) FROM resources").fetch_all(&mut *tx).await?;
-    for (n, d) in res {
-      l.resources.push((ResourceName::new(n)?, parse_doc::<ResourceDoc>(&d)?));
+    let res: Vec<(String, String, String)> = sqlx::query_as("SELECT name, scope, json(doc) FROM resources").fetch_all(&mut *tx).await?;
+    for (n, s, d) in res {
+      let scope = LockScope::from_key(&s).with_context(|| format!("resources.scope {s:?}"))?;
+      l.resources.push((crate::locks::ResourceKey { name: ResourceName::new(n)?, scope }, parse_doc::<ResourceDoc>(&d)?));
     }
     let leases: Vec<(String,)> =
       sqlx::query_as("SELECT json(doc) FROM leases WHERE state IN ('queued', 'granted')").fetch_all(&mut *tx).await?;
@@ -718,20 +723,24 @@ impl Store for SqliteStore {
     let mut c = self.read.acquire().await?;
     let mut tx = c.begin().await?;
     let v = read_version(&mut tx).await?;
-    let res: Vec<(String, String)> = sqlx::query_as("SELECT name, json(doc) FROM resources ORDER BY name").fetch_all(&mut *tx).await?;
+    let res: Vec<(String, String, String)> =
+      sqlx::query_as("SELECT name, scope, json(doc) FROM resources ORDER BY name, scope").fetch_all(&mut *tx).await?;
     let leases: Vec<(String,)> =
       sqlx::query_as("SELECT json(doc) FROM leases WHERE state IN ('queued', 'granted') ORDER BY id").fetch_all(&mut *tx).await?;
     let leases: Vec<LeaseDoc> = leases.iter().map(|(s,)| parse_doc(s)).collect::<anyhow::Result<_>>()?;
     let mut out = Vec::new();
-    for (name, doc) in res {
+    for (name, scope, doc) in res {
       let d: ResourceDoc = parse_doc(&doc)?;
       let name = ResourceName::new(name)?;
-      let mut holders: Vec<&LeaseDoc> = leases.iter().filter(|l| l.resource == name && l.phase == LeasePhase::Granted).collect();
+      let scope = LockScope::from_key(&scope).with_context(|| format!("resources.scope {scope:?}"))?;
+      let key = crate::locks::ResourceKey { name, scope };
+      let mut holders: Vec<&LeaseDoc> = leases.iter().filter(|l| lease_key(l) == key && l.phase == LeasePhase::Granted).collect();
       holders.sort_by_key(|l| l.fence);
-      let mut queue: Vec<&LeaseDoc> = leases.iter().filter(|l| l.resource == name && l.phase == LeasePhase::Queued).collect();
+      let mut queue: Vec<&LeaseDoc> = leases.iter().filter(|l| lease_key(l) == key && l.phase == LeasePhase::Queued).collect();
       queue.sort_by_key(|l| l.position);
       out.push(ResourceView {
-        name,
+        name: key.name.clone(),
+        scope: key.scope,
         capacity: d.capacity,
         holders: holders.into_iter().map(lease_view).collect(),
         queue: queue.into_iter().map(lease_view).collect(),
@@ -1043,6 +1052,42 @@ mod tests {
     );
     assert_eq!(attrs("codex/x"), serde_json::json!({"agent": "gpt-6-codex"}));
     assert_eq!(attrs("train/a"), serde_json::json!({}));
+  }
+
+  #[tokio::test]
+  async fn migration_9_wipes_locks_from_before_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("claudash.db");
+    let s = SqliteStore::open(&path).await.unwrap();
+    s.commit(vec![run_op(1, "t/holder", None, serde_json::json!({}), 1), run_op(2, "t/other", None, serde_json::json!({}), 2)])
+      .await
+      .unwrap();
+    // Schema 8, as a server from before scopes left it: no `scope` anywhere.
+    let mut c = s.write.acquire().await.unwrap();
+    put_meta(&mut c, "schema", &serde_json::json!({"version": 8})).await.unwrap();
+    sqlx::raw_sql(
+      r#"DROP TABLE resources;
+         CREATE TABLE resources (name TEXT PRIMARY KEY, doc BLOB NOT NULL);
+         INSERT INTO resources VALUES ('gpu0', jsonb('{"capacity":1,"next_fence":8,"configured":false}'));
+         INSERT INTO leases (id, resource, holder_run_id, state, priority, fence, requested_us, expires_us, doc) VALUES
+           (41, 'gpu0', 1, 'granted', 0, 7, 1, 2, jsonb('{"id":41,"resource":"gpu0","mode":"exclusive","holder":"t/holder","priority":0,"requested":"2026-12-09T10:00:00Z","ttl":"5m","phase":"granted","fence":7}')),
+           (42, 'gpu0', 2, 'queued', 0, 0, 1, NULL, jsonb('{"id":42,"resource":"gpu0","mode":"exclusive","holder":"t/other","priority":0,"requested":"2026-12-09T10:00:00Z","ttl":"5m","phase":"queued","position":1}'));
+         UPDATE runs SET doc = jsonb_set(doc, '$.lock', json('{"resource":"gpu0","holding":true,"since":"2026-12-09T10:00:00Z","position":null}')) WHERE id = 1;"#,
+    )
+    .execute(&mut *c)
+    .await
+    .unwrap();
+    drop(c);
+    drop(s);
+    let s = SqliteStore::open(&path).await.unwrap();
+    let l = s.load().await.unwrap();
+    assert!(l.resources.is_empty());
+    assert!(l.leases.is_empty());
+    assert_eq!(l.max_lease_id, 42, "ids aren't reused");
+    assert_eq!(l.runs.len(), 2);
+    assert!(l.runs.iter().all(|r| r.doc.lock.is_none()));
+    let (_, old) = s.lease(41).await.unwrap();
+    assert_eq!(old.unwrap().state, claudash_proto::api::LeaseState::Expired);
   }
 
   #[tokio::test]

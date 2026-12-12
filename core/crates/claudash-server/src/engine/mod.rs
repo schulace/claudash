@@ -12,6 +12,7 @@
 mod core;
 
 use crate::clock::Clock;
+use crate::config::ResourceConfig;
 use crate::glob::Glob;
 use crate::project_map::ProjectMap;
 use crate::runstate::Defaults;
@@ -30,6 +31,9 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 /// One thing that changed in a commit.
 #[derive(Debug, Clone)]
+// Changes are short-lived broadcasts; boxing RunSummary would only cost an
+// allocation per run update (same reasoning as `Response` in claudash-proto).
+#[allow(clippy::large_enum_variant, reason = "short-lived broadcast values")]
 pub enum Change {
   /// A run's new summary, with its owner chain (nearest first) so
   /// `descendants_of` watchers can match without a query.
@@ -87,7 +91,7 @@ enum Msg {
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
   pub defaults: Defaults,
-  pub resources: BTreeMap<ResourceName, u32>,
+  pub resources: BTreeMap<ResourceName, ResourceConfig>,
   /// Interval of the state/lease re-check. Zero: no automatic tick
   /// (tests call [`Engine::tick`]).
   pub tick: Duration,
