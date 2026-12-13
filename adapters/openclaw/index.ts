@@ -163,7 +163,8 @@ export function register(api: Api): void {
       if (!receipt) return false;
       const res = await Promise.race([
         Promise.resolve(receipt.accepted),
-        new Promise<{ ok: true }>((r) => setTimeout(() => r({ ok: true }), 5000).unref?.()),
+        // the daemon gives an inbox 5 s (http_inbox.rs DELIVER_BUDGET): answer well inside it
+        new Promise<{ ok: true }>((r) => setTimeout(() => r({ ok: true }), 2500).unref?.()),
       ]);
       if (res?.ok) adapter.note(key, "nudge", text, { via: "session_event" });
       return !!res?.ok;
