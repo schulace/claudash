@@ -13,22 +13,25 @@
 //   session_start, before_prompt_build, before_tool_call (goal gate: block
 //   only, never params), agent_end, run_stopped, session_end,
 //   model_call_started, llm_output, subagent_spawned, subagent_ended,
-//   resolve_exec_env, gateway_stop; agent events on the approval, execution
+//   resolve_exec_env, gateway_start, gateway_stop; agent events on the approval, execution
 //   and lifecycle streams for needs_input.
 // Gates (plugins.entries.claudash.hooks): allowConversationAccess: true
 // (before_prompt_build, agent_end, llm_output); allowPromptModification must
 // not be false (prompt additions, steerActiveRun). See README.md.
 
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { Adapter, type Ctx } from "./src/adapter.ts";
-import { type Inbox, startInbox } from "./src/inbox.ts";
+import { DEFAULT_PORT, type Inbox, startInbox } from "./src/inbox.ts";
 import { SOURCE } from "./src/naming.ts";
-import { IngestQueue, type Json } from "./src/queue.ts";
+import { projectAttrsVia } from "./src/project.ts";
+import { IngestQueue } from "./src/queue.ts";
+import { Serial } from "./src/serial.ts";
+import { loadToken } from "./src/token.ts";
 
 type Cfg = {
   ingestUrl?: string;
   inboxUrl?: string;
+  inboxPort?: number;
   claudashBin?: string;
   sessionUrlBase?: string;
   controlUiBasePath?: string;
@@ -57,36 +60,8 @@ function safe<A extends unknown[], R>(f: (...a: A) => R, log?: (m: string) => vo
   };
 }
 
-function projectAttrsVia(bin: string): (cwd: string) => Promise<Json> {
-  const cache = new Map<string, Promise<Json>>();
-  return (cwd) => {
-    let p = cache.get(cwd);
-    if (!p) {
-      p = new Promise((resolve) => {
-        try {
-          execFile(bin, ["relay", "project", cwd], { timeout: 5000, windowsHide: true }, (err, stdout) => {
-            if (err) return resolve({});
-            const kv: Record<string, string> = {};
-            for (const line of String(stdout).split(/\r?\n/)) {
-              const m = /^(\w+):\s*(.*)$/.exec(line);
-              if (m) kv[m[1]] = m[2].trim();
-            }
-            const out: Json = {};
-            if (kv.id) out.project = kv.id;
-            if (kv.name) out.project_name = kv.name;
-            if (kv.root) out.project_root = kv.root === "." ? cwd : kv.root;
-            if (kv.location) out.project_loc = kv.location;
-            resolve(out);
-          });
-        } catch {
-          resolve({});
-        }
-      });
-      cache.set(cwd, p);
-    }
-    return p;
-  };
-}
+/** Idle sessions are swept this often (Adapter.sweep drops those idle for its TTL). */
+const SWEEP_MS = 10 * 60_000;
 
 export function register(api: Api): void {
   const cfg: Cfg = (api.pluginConfig ?? {}) as Cfg;
@@ -124,14 +99,28 @@ export function register(api: Api): void {
   };
 
   // ---- nudges ----
-  const token = randomUUID();
+  // The port and token stay the same across gateway restarts, so the address
+  // the daemon holds for a run keeps working (it forgets an inbox only after
+  // 3 failed deliveries, and a restart is shorter than that).
+  let stateDir: string | undefined;
+  try {
+    stateDir = api.runtime?.state?.resolveStateDir?.();
+  } catch {
+    stateDir = undefined;
+  }
+  const token = loadToken(stateDir);
+  const port = Number.isInteger(cfg.inboxPort) && (cfg.inboxPort as number) >= 0 && (cfg.inboxPort as number) < 65536 ? (cfg.inboxPort as number) : DEFAULT_PORT;
   let inbox: Inbox | undefined;
+  let stopped = false;
   const getInbox = () => {
-    inbox ??= startInbox(token, (key, text) => deliver(key, text), (key) => adapter.target(key) !== undefined);
+    inbox ??= startInbox(token, (key, text) => deliver(key, text), (key) => adapter.target(key) !== undefined, port);
     return inbox;
   };
 
+  // One run's register/unregister calls go out in order.
+  const serial = new Serial();
   async function registerInbox(run: string, key: string, on: boolean): Promise<void> {
+    if (stopped) return; // the gateway is going down: the daemon keeps the address for the next start
     try {
       const address = on ? { url: await getInbox().urlFor(key), token } : null;
       await fetch(inboxUrl, {
@@ -158,16 +147,30 @@ export function register(api: Api): void {
     } catch {
       // fall through to a new turn
     }
+    // The daemon gives an inbox 5 s (http_inbox.rs DELIVER_BUDGET): answer well inside it.
+    // Just after a gateway start the agent database may still be preparing
+    // ("Retry the request shortly", seen live): retry within the budget.
+    const deadline = Date.now() + 4000;
     try {
-      const receipt = api.runtime?.system?.enqueueSessionEvent?.(text, { agentId: t.agentId, sessionKey: key });
-      if (!receipt) return false;
-      const res = await Promise.race([
-        Promise.resolve(receipt.accepted),
-        // the daemon gives an inbox 5 s (http_inbox.rs DELIVER_BUDGET): answer well inside it
-        new Promise<{ ok: true }>((r) => setTimeout(() => r({ ok: true }), 2500).unref?.()),
-      ]);
-      if (res?.ok) adapter.note(key, "nudge", text, { via: "session_event" });
-      return !!res?.ok;
+      for (;;) {
+        const receipt = api.runtime?.system?.enqueueSessionEvent?.(text, { agentId: t.agentId, sessionKey: key });
+        if (!receipt) {
+          log(`claudash: nudge for ${key} not delivered: no session event receipt`);
+          return false;
+        }
+        const left = Math.min(2500, Math.max(deadline - Date.now(), 0));
+        const res = await Promise.race([Promise.resolve(receipt.accepted), new Promise<{ ok: true }>((r) => setTimeout(() => r({ ok: true }), left).unref?.())]);
+        if (res?.ok) {
+          adapter.note(key, "nudge", text, { via: "session_event" });
+          return true;
+        }
+        if (Date.now() + 500 < deadline && /retry|not completed startup/i.test(String((res as { error?: unknown })?.error))) {
+          await new Promise((r) => setTimeout(r, 500));
+          continue;
+        }
+        log(`claudash: nudge for ${key} not delivered: ${JSON.stringify(res).slice(0, 300)}`);
+        return false;
+      }
     } catch (e) {
       log(`claudash: nudge for ${key} failed: ${(e as Error)?.message ?? e}`);
       return false;
@@ -178,7 +181,7 @@ export function register(api: Api): void {
   const adapter = new Adapter({
     post: (m) => queue.post(m),
     projectAttrs: projectAttrsVia(bin),
-    registerInbox: (run, key, on) => void registerInbox(run, key, on),
+    registerInbox: (run, key, on) => void serial.run(run, () => registerInbox(run, key, on)),
     sessionUrl,
     surface: cfg.surface ?? SOURCE,
     goalGate: cfg.goalGate,
@@ -187,7 +190,14 @@ export function register(api: Api): void {
 
   const on = (name: string, handler: (e: Ctx & Record<string, unknown>, ctx: Ctx & Record<string, unknown>) => unknown, opts?: object) => {
     try {
-      api.on(name, safe(handler, log), opts);
+      api.on(
+        name,
+        safe((e, c) => {
+          if (debug && /^(session_|before_prompt_build|subagent_|agent_end)/.test(name)) debug(`hook ${name} key=${c?.sessionKey ?? e?.sessionKey ?? e?.targetSessionKey ?? ""} reason=${e?.reason ?? ""} trigger=${c?.trigger ?? ""} sessionId=${e?.sessionId ?? c?.sessionId ?? ""} next=${e?.nextSessionId ?? ""}`);
+          return handler(e, c);
+        }, log),
+        opts,
+      );
     } catch (e) {
       log(`claudash: hook ${name} not registered: ${(e as Error)?.message ?? e}`);
     }
@@ -204,10 +214,30 @@ export function register(api: Api): void {
   on("subagent_spawned", (e, c) => adapter.subagentSpawned(e as { childSessionKey?: string }, c as { requesterSessionKey?: string }));
   on("subagent_ended", (e) => adapter.subagentEnded(e as { targetSessionKey?: string }));
   on("resolve_exec_env", (e, c) => adapter.execEnv(e, c));
+  // The listener opens at gateway_start, not at register: while the gateway
+  // loads, the plugin runtime isn't active yet and a nudge couldn't be
+  // delivered (seen live: "runtime is no longer active", answered 503). A
+  // plugin replacement runs gateway_stop and gateway_start again.
+  // Stopping keeps the inboxes registered: the gateway is back before the
+  // daemon gives up on them, and the same port and token take the nudges then.
+  // (Finished runs, and cron runs, have unregistered theirs already.)
+  let sweepTimer: ReturnType<typeof setInterval> | undefined;
+  on("gateway_start", () => {
+    stopped = false;
+    getInbox();
+    if (!sweepTimer) {
+      sweepTimer = setInterval(safe(() => adapter.sweep(), log), SWEEP_MS);
+      sweepTimer.unref?.();
+    }
+  });
   on("gateway_stop", async () => {
-    await Promise.all(adapter.runs().map((r) => registerInbox(r.run, r.key, false)));
+    stopped = true;
+    if (sweepTimer) clearInterval(sweepTimer);
+    sweepTimer = undefined;
+    const closing = inbox?.close();
+    inbox = undefined;
     await queue.drain(3000);
-    await inbox?.close();
+    await closing;
   });
 
   try {

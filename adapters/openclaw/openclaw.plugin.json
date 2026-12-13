@@ -25,6 +25,12 @@
         "type": "string",
         "description": "Relay daemon inbox registration (default: ingestUrl with /inbox)"
       },
+      "inboxPort": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 65535,
+        "description": "Loopback port of the nudge inbox (default 18769; a random port if taken; 0 = always random). Fixed so nudges survive a gateway restart."
+      },
       "claudashBin": {
         "type": "string",
         "description": "claudash binary for `relay project` (default claudash)"

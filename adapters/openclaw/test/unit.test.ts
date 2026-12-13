@@ -1,9 +1,16 @@
 // bun test adapters/openclaw/test/unit.test.ts
 import { describe, expect, test } from "bun:test";
 import { Adapter, GATE_REASON, GOAL_LINE } from "../src/adapter.ts";
-import { startInbox } from "../src/inbox.ts";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { register } from "../index.ts";
+import { DEFAULT_PORT, startInbox } from "../src/inbox.ts";
 import { isCronRunKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, titleFromPrompt, truncateBytes } from "../src/naming.ts";
+import { projectAttrsVia, type Exec } from "../src/project.ts";
 import { IngestQueue, type Json } from "../src/queue.ts";
+import { Serial } from "../src/serial.ts";
+import { loadToken } from "../src/token.ts";
 
 describe("naming", () => {
   test("agent keys become openclaw/<agentId>/<rest>", () => {
@@ -392,6 +399,19 @@ describe("state machine", () => {
     ]);
     expect(inbox).toEqual(["-openclaw/main/dashboard:old", "-openclaw/main/subagent:gone"]);
   });
+  test("a repeated session_end for a deleted session ends it once", () => {
+    const { a, states, inbox } = setup();
+    a.promptBuild({ prompt: "x", messages: [] }, ctx);
+    a.agentEnd({ success: true }, ctx);
+    a.sessionEnd({ sessionKey: K, reason: "deleted" }, ctx);
+    a.sessionEnd({ sessionKey: K, reason: "deleted" }, ctx);
+    expect(states().filter((x) => x === "done")).toHaveLength(1);
+    expect(inbox.filter((x) => x.startsWith("-"))).toHaveLength(1);
+    // the key can be used again afterwards
+    a.promptBuild({ prompt: "again", messages: [] }, { ...ctx, runId: "r2" });
+    a.sessionEnd({ sessionKey: K, reason: "deleted" }, ctx);
+    expect(states().filter((x) => x === "done")).toHaveLength(2);
+  });
   test("a subagent timeout is an error, not 'done, stopped by you'", () => {
     const { a, states, out } = setup();
     a.subagentSpawned({ childSessionKey: "agent:main:subagent:t1", mode: "run" }, { requesterSessionKey: K });
@@ -425,7 +445,7 @@ describe("inbox", () => {
     const ib = startInbox("tok", async (k, t) => {
       got.push(`${k}|${t}`);
       return k !== "agent:main:fail";
-    }, (k) => k.startsWith("agent:"));
+    }, (k) => k.startsWith("agent:"), 0);
     const url = await ib.urlFor("agent:main:dashboard:a b");
     expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/nudge\/agent%3Amain%3Adashboard%3Aa%20b$/);
     const post = (u: string, body: string, token = "tok") => fetch(u, { method: "POST", headers: { authorization: `Bearer ${token}` }, body }).then((r) => r.status);
@@ -436,5 +456,330 @@ describe("inbox", () => {
     expect(await post(url.replace(/nudge\/.*/, "nudge/zzz"), JSON.stringify({ text: "x" }))).toBe(404);
     expect(await post(await ib.urlFor("agent:main:fail"), JSON.stringify({ text: "x" }))).toBe(503);
     await ib.close();
+  });
+});
+
+const freePort = (): number => {
+  const s = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+  const p = s.port as number;
+  s.stop(true);
+  return p;
+};
+
+// A whole plugin instance against a fake daemon and a fake OpenClaw api.
+function boot(stateDir: string, port: number, extra: Record<string, unknown> = {}) {
+  const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const daemon = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      const text = await req.text();
+      const path = new URL(req.url).pathname;
+      for (const l of path === "/ingest" ? text.split("\n").filter(Boolean) : [text]) posts.push({ path, body: JSON.parse(l) });
+      return path === "/ingest" ? Response.json({}) : new Response(null, { status: 204 });
+    },
+  });
+  const hooks: Record<string, (e: Record<string, unknown>, c: Record<string, unknown>) => unknown> = {};
+  const events: Array<{ text: string; opts: unknown }> = [];
+  const api = {
+    registrationMode: "full",
+    pluginConfig: { ingestUrl: `http://127.0.0.1:${daemon.port}/ingest`, inboxPort: port, ...extra },
+    runtime: {
+      state: { resolveStateDir: () => stateDir },
+      system: { enqueueSessionEvent: (text: string, opts: unknown) => (events.push({ text, opts }), { accepted: Promise.resolve({ ok: true }) }) },
+    },
+    session: { workflow: { steerActiveRun: async () => ({ steered: false }) } },
+    logger: { info() {}, warn() {} },
+    agent: { events: { registerAgentEventSubscription() {} } },
+    on: (n: string, h: (e: Record<string, unknown>, c: Record<string, unknown>) => unknown) => {
+      hooks[n] = h;
+    },
+  };
+  register(api);
+  hooks.gateway_start?.({}, {});
+  const registrations = () => posts.filter((p) => p.path === "/inbox").map((p) => p.body as { run: string; address: { url: string; token: string } | null });
+  return { api, hooks, events, posts, registrations, stop: async () => { await hooks.gateway_stop?.({}, {}); daemon.stop(true); } };
+}
+const settle = () => new Promise((r) => setTimeout(r, 150));
+
+describe("review item 3: nudges survive a gateway restart", () => {
+  test("the token is persisted under <stateDir>/claudash and reused", () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-tok-"));
+    try {
+      const t = loadToken(dir);
+      expect(t).toMatch(/^[0-9a-f]{48}$/);
+      expect(readFileSync(join(dir, "claudash", "inbox-token"), "utf8").trim()).toBe(t);
+      expect(loadToken(dir)).toBe(t);
+      expect(loadToken(undefined)).not.toBe(t); // no state dir: random, nothing written
+      expect(loadToken(join(dir, "claudash", "inbox-token", "not-a-dir"))).toMatch(/^[0-9a-f]{48}$/); // unwritable: still a token
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("a corrupt token file is replaced", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-tok-"));
+    try {
+      await Bun.write(join(dir, "claudash", "inbox-token"), "short\n");
+      const t = loadToken(dir);
+      expect(t).toMatch(/^[0-9a-f]{48}$/);
+      expect(loadToken(dir)).toBe(t);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("the inbox takes the configured port, and a random one when it is taken", async () => {
+    const port = freePort();
+    const a = startInbox("t", async () => true, () => true, port);
+    expect(await a.urlFor("agent:main:x")).toStartWith(`http://127.0.0.1:${port}/nudge/`);
+    const b = startInbox("t", async () => true, () => true, port); // EADDRINUSE
+    const url = await b.urlFor("agent:main:x");
+    expect(url).toStartWith("http://127.0.0.1:");
+    expect(url).not.toContain(`:${port}/`);
+    expect(await fetch(url, { method: "POST", headers: { authorization: "Bearer t" }, body: '{"text":"hi"}' }).then((r) => r.status)).toBe(204);
+    await a.close();
+    await b.close();
+    expect(DEFAULT_PORT).toBe(18769);
+  });
+
+  test("after a restart the same address (port and token) takes a nudge for a session it has not seen yet", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-restart-"));
+    const port = freePort();
+    try {
+      const first = boot(dir, port);
+      first.hooks.before_prompt_build({ prompt: "hi", messages: [] }, { sessionKey: "agent:main:main", agentId: "main", runId: "r1", trigger: "user" });
+      await settle();
+      const reg = first.registrations().filter((r) => r.address).at(-1);
+      expect(reg?.address?.url).toBe(`http://127.0.0.1:${port}/nudge/agent%3Amain%3Amain`);
+      await first.stop();
+      // the gateway stopping must not have unregistered anything
+      expect(first.registrations().some((r) => r.address === null)).toBe(false);
+
+      const t0 = Date.now();
+      const second = boot(dir, port); // same state dir: same token; same port
+      const r = await fetch(reg?.address?.url as string, { method: "POST", headers: { authorization: `Bearer ${reg?.address?.token}` }, body: JSON.stringify({ text: "job x went silent" }) });
+      expect(r.status).toBe(204);
+      expect(Date.now() - t0).toBeLessThan(2000); // far inside the daemon's 5 s budget
+      expect(second.events).toEqual([{ text: "job x went silent", opts: { agentId: "main", sessionKey: "agent:main:main" } }]);
+      // and a wrong token is still refused
+      expect(await fetch(reg?.address?.url as string, { method: "POST", headers: { authorization: "Bearer nope" }, body: "{}" }).then((x) => x.status)).toBe(403);
+      // the session's next hook registers the very same address: the daemon keeps it untouched
+      second.hooks.before_prompt_build({ prompt: "hi", messages: [] }, { sessionKey: "agent:main:main", agentId: "main", runId: "r2", trigger: "user" });
+      await settle();
+      expect(second.registrations().at(-1)).toEqual(reg as object);
+      await second.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("a nudge just after a gateway start waits for the agent database (Retry the request shortly) instead of failing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-retry-"));
+    try {
+      const p = boot(dir, 0);
+      let n = 0;
+      const rt = p.api.runtime.system;
+      rt.enqueueSessionEvent = () => ({ accepted: Promise.resolve(++n < 3 ? { ok: false, error: "AgentDatabaseAdmissionError: Retry the request shortly." } : { ok: true }) });
+      p.hooks.before_prompt_build({ prompt: "hi", messages: [] }, { sessionKey: "agent:main:main", agentId: "main", runId: "r1", trigger: "user" });
+      await settle();
+      const reg = p.registrations().at(-1)?.address as { url: string; token: string };
+      const t0 = Date.now();
+      const r = await fetch(reg.url, { method: "POST", headers: { authorization: `Bearer ${reg.token}` }, body: JSON.stringify({ text: "x" }) });
+      expect(r.status).toBe(204);
+      expect(n).toBe(3);
+      expect(Date.now() - t0).toBeLessThan(3000);
+      // any other refusal is final, at once
+      rt.enqueueSessionEvent = () => ({ accepted: Promise.resolve({ ok: false, error: "nope" }) });
+      const t1 = Date.now();
+      expect((await fetch(reg.url, { method: "POST", headers: { authorization: `Bearer ${reg.token}` }, body: JSON.stringify({ text: "x" }) })).status).toBe(503);
+      expect(Date.now() - t1).toBeLessThan(1000);
+      await p.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("a finished run still unregisters its inbox", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-restart-"));
+    try {
+      const p = boot(dir, 0);
+      const c = { sessionKey: "agent:main:cron:j:run:1", agentId: "main", runId: "r1", trigger: "cron" };
+      p.hooks.before_prompt_build({ prompt: "x", messages: [] }, c);
+      p.hooks.agent_end({ success: true, messages: [] }, c);
+      await settle();
+      const r = p.registrations();
+      // the register was still waiting when the run ended: only the final word goes out
+      expect(r.map((x) => x.address === null)).toEqual([true]);
+      await p.stop();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review item 5: the sweep is wired", () => {
+  test("an unref'd 10-minute interval runs Adapter.sweep and is cleared on gateway_stop", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-sweep-"));
+    const realSet = globalThis.setInterval;
+    const realClear = globalThis.clearInterval;
+    const set: Array<{ ms: number; unref: boolean; fn: () => void; cleared: boolean }> = [];
+    // biome-ignore lint/suspicious/noExplicitAny: test double
+    (globalThis as any).setInterval = (fn: () => void, ms: number) => {
+      const t = { ms, unref: false, fn, cleared: false };
+      set.push(t);
+      return Object.assign(t, { unref() { t.unref = true; return t; } });
+    };
+    // biome-ignore lint/suspicious/noExplicitAny: test double
+    (globalThis as any).clearInterval = (t?: { cleared: boolean }) => {
+      if (t) t.cleared = true;
+    };
+    try {
+      const p = boot(dir, 0);
+      const mine = set.filter((t) => t.ms === 600_000);
+      expect(mine).toHaveLength(1);
+      expect(mine[0].unref).toBe(true);
+      expect(() => mine[0].fn()).not.toThrow();
+      await p.stop();
+      expect(mine[0].cleared).toBe(true);
+    } finally {
+      globalThis.setInterval = realSet;
+      globalThis.clearInterval = realClear;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  test("register alone opens nothing; the listener and the interval come with gateway_start, and go with gateway_stop", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-start-"));
+    const port = freePort();
+    const hooks: Record<string, (e: Record<string, unknown>, c: Record<string, unknown>) => unknown> = {};
+    register({
+      registrationMode: "full",
+      pluginConfig: { inboxPort: port },
+      runtime: { state: { resolveStateDir: () => dir } },
+      logger: {},
+      agent: { events: { registerAgentEventSubscription() {} } },
+      on: (n: string, h: (e: Record<string, unknown>, c: Record<string, unknown>) => unknown) => void (hooks[n] = h),
+    });
+    const up = () => fetch(`http://127.0.0.1:${port}/nudge/x`, { method: "POST" }).then(() => true, () => false);
+    try {
+      expect(await up()).toBe(false);
+      hooks.gateway_start({}, {});
+      expect(await up()).toBe(true);
+      await hooks.gateway_stop({}, {});
+      expect(await up()).toBe(false);
+      hooks.gateway_start({}, {}); // a plugin replacement starts again
+      expect(await up()).toBe(true);
+    } finally {
+      await hooks.gateway_stop({}, {});
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review item 7: one run's inbox calls keep their order", () => {
+  test("a slow register can't overtake the later unregister; a waiting job is replaced by the newest", async () => {
+    const s = new Serial();
+    const log: string[] = [];
+    const slow = (name: string, ms: number) => () => new Promise<void>((r) => setTimeout(() => (log.push(name), r()), ms));
+    s.run("a", slow("register", 60));
+    await new Promise((r) => setTimeout(r, 10)); // the register is in flight
+    s.run("a", slow("middle", 0)); // superseded before it starts
+    const last = s.run("a", slow("unregister", 0));
+    const other = s.run("b", slow("b", 0)); // another run isn't held up
+    await other;
+    expect(log).toEqual(["b"]);
+    await last;
+    expect(log).toEqual(["b", "register", "unregister"]);
+  });
+  test("a failing job doesn't break the chain, and idle keys are forgotten", async () => {
+    const s = new Serial();
+    const log: string[] = [];
+    await s.run("a", () => Promise.reject(new Error("boom")));
+    await s.run("a", async () => void log.push("next"));
+    expect(log).toEqual(["next"]);
+    // biome-ignore lint/suspicious/noExplicitAny: peeking at the maps
+    expect((s as any).tails.size + (s as any).latest.size).toBe(0);
+  });
+  test("through the plugin: register then unregister reach the daemon in that order even when the daemon is slow", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-order-"));
+    const seen: Array<boolean> = [];
+    const daemon = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path !== "/inbox") return Response.json({});
+        const body = (await req.json()) as { address: unknown };
+        if (body.address) await new Promise((r) => setTimeout(r, 120)); // registering is slow
+        seen.push(body.address !== null);
+        return new Response(null, { status: 204 });
+      },
+    });
+    try {
+      const hooks: Record<string, (e: Record<string, unknown>, c: Record<string, unknown>) => unknown> = {};
+      register({
+        registrationMode: "full",
+        pluginConfig: { ingestUrl: `http://127.0.0.1:${daemon.port}/ingest`, inboxPort: 0 },
+        runtime: { state: { resolveStateDir: () => dir } },
+        logger: {},
+        agent: { events: { registerAgentEventSubscription() {} } },
+        on: (n: string, h: (e: Record<string, unknown>, c: Record<string, unknown>) => unknown) => void (hooks[n] = h),
+      });
+      const c = { sessionKey: "agent:main:cron:j:run:2", agentId: "main", runId: "r", trigger: "cron" };
+      hooks.before_prompt_build({ prompt: "x", messages: [] }, c); // registers (slow)
+      await new Promise((r) => setTimeout(r, 40)); // the daemon is busy with it
+      hooks.agent_end({ success: true, messages: [] }, c); // cron run ends: unregisters
+      await new Promise((r) => setTimeout(r, 500));
+      expect(seen).toEqual([true, false]); // the unregister waited for the register, and is the last word
+      await hooks.gateway_stop({}, {});
+    } finally {
+      daemon.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("review item 9: projectAttrsVia doesn't cache failures or empty answers", () => {
+  const answer = (results: Array<string | Error>): { exec: Exec; calls: () => number } => {
+    let n = 0;
+    return {
+      calls: () => n,
+      exec: (_b, _a, _o, cb) => {
+        const r = results[Math.min(n++, results.length - 1)];
+        if (r instanceof Error) cb(r, "");
+        else cb(null, r);
+      },
+    };
+  };
+  const GOOD = "id: p1\nname: Proj\nroot: .\nlocation: local\n";
+  test("an error is asked again", async () => {
+    const { exec, calls } = answer([new Error("ENOENT"), GOOD]);
+    const f = projectAttrsVia("claudash", exec);
+    expect(await f("C:/w")).toEqual({});
+    expect(await f("C:/w")).toEqual({ project: "p1", project_name: "Proj", project_root: "C:/w", project_loc: "local" });
+    expect(calls()).toBe(2);
+  });
+  test("an empty answer is asked again", async () => {
+    const { exec, calls } = answer(["", GOOD]);
+    const f = projectAttrsVia("claudash", exec);
+    expect(await f("C:/w")).toEqual({});
+    expect((await f("C:/w")).project).toBe("p1");
+    expect(calls()).toBe(2);
+  });
+  test("a good answer is cached, per directory; concurrent calls share one run", async () => {
+    const { exec, calls } = answer([GOOD]);
+    const f = projectAttrsVia("claudash", exec);
+    const [a, b] = await Promise.all([f("C:/w"), f("C:/w")]);
+    expect(a).toEqual(b);
+    await f("C:/w");
+    expect(calls()).toBe(1);
+    await f("C:/other");
+    expect(calls()).toBe(2);
+  });
+  test("an exec that throws is asked again", async () => {
+    let n = 0;
+    const f = projectAttrsVia("claudash", () => {
+      n++;
+      throw new Error("spawn");
+    });
+    expect(await f("C:/w")).toEqual({});
+    expect(await f("C:/w")).toEqual({});
+    expect(n).toBe(2);
   });
 });

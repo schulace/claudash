@@ -5,6 +5,7 @@
 #   bash drive.sh approve                         allow-once every pending approval
 #   bash drive.sh nudge <sessionKey> <text>       POST to that session's registered inbox
 #   bash drive.sh abort <sessionKey>              chat.abort
+#   bash drive.sh compact <sessionKey>            sessions.compact (LLM summary)
 #   bash drive.sh cron <message>                  add an isolated cron job and run it once (waits)
 #   bash drive.sh show [n]                        the last n ingest lines, compact
 # Never touches ~/.openclaw.
@@ -29,6 +30,7 @@ case ${1:?command} in
     set -- "$2" "$3" $url
     body=$(bun -e 'console.log(JSON.stringify({text:process.argv[1]}))' "[claudash, automated] $2")
     curl -s -o /dev/null -w "nudge -> HTTP %{http_code}\n" -X POST -H "authorization: Bearer $4" --data-binary "$body" "$3" ;;
+  compact) openclaw sessions compact "$2" --json ;;
   abort) call chat.abort "{\"sessionKey\":\"$2\"}" ;;
   cron)
     id=$(openclaw cron add --cron "0 0 1 1 *" --disabled --name "w3 cron $(date +%s)" --message "$2" --session isolated --no-deliver --json | bun -e 'const j=await Bun.stdin.json(); console.log(j.id ?? j.job?.id)')

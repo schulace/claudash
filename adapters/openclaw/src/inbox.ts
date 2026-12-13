@@ -1,5 +1,6 @@
-// The nudge inbox: one HTTP listener on 127.0.0.1 (random port, random
-// bearer token) for every session of the gateway. The relay daemon's
+// The nudge inbox: one HTTP listener on 127.0.0.1 (a fixed port, so the
+// address the daemon holds survives a gateway restart; a random one when
+// that is taken, and a persisted bearer token) for every session of the gateway. The relay daemon's
 // generic `http-inbox` adapter POSTs `{"text": "..."}` to
 // `/nudge/<urlencoded sessionKey>`; `deliver` hands it to that session.
 //
@@ -26,10 +27,12 @@ export function nudgePath(sessionKey: string): string {
   return `/nudge/${encodeURIComponent(sessionKey)}`;
 }
 
-export function startInbox(token: string, deliver: Deliver, known: (key: string) => boolean): Inbox {
+export const DEFAULT_PORT = 18769;
+
+export function startInbox(token: string, deliver: Deliver, known: (key: string) => boolean, port = DEFAULT_PORT): Inbox {
   let server: Server | undefined;
-  const base = new Promise<string>((resolve, reject) => {
-    server = createServer((req, res) => {
+  const make = () =>
+    createServer((req, res) => {
       const reply = (code: number) => {
         try {
           if (!res.headersSent) res.writeHead(code).end();
@@ -81,9 +84,22 @@ export function startInbox(token: string, deliver: Deliver, known: (key: string)
         reply(500);
       }
     });
-    server.on("error", reject); // before listening: fails the start; later: keeps errors from crashing the gateway
-    server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server?.address() as AddressInfo).port}`));
-    server.unref();
+
+  // A taken port (EADDRINUSE; EACCES on Windows) falls back to a random one.
+  const listen = (p: number) =>
+    new Promise<string>((resolve, reject) => {
+      server = make();
+      server.once("error", reject);
+      server.listen(p, "127.0.0.1", () => {
+        server?.removeListener("error", reject);
+        server?.on("error", () => {}); // later errors must not crash the gateway
+        resolve(`http://127.0.0.1:${(server?.address() as AddressInfo).port}`);
+      });
+      server.unref();
+    });
+  const base = listen(port).catch((e: { code?: string }) => {
+    if (port !== 0 && (e?.code === "EADDRINUSE" || e?.code === "EACCES")) return listen(0);
+    throw e;
   });
   base.catch(() => {});
   return {

@@ -121,6 +121,8 @@ export class Adapter {
   private parents = new Map<string, { owner: string; mode?: "run" | "session"; label?: string }>();
   /** finished subagent runs, for subagent_ended (item: a timeout is an error, not "done") */
   private ended = new Map<string, Ended>();
+  /** keys we finished: a repeated session_end (seen live on sessions.delete) must not end them twice */
+  private finished = new Set<string>();
 
   constructor(private deps: Deps) {}
 
@@ -174,6 +176,7 @@ export class Adapter {
     const parsed = parseSessionKey(key, ctx.agentId);
     const parent = this.parents.get(key);
     this.ended.delete(key);
+    this.finished.delete(key);
     s = {
       key,
       run: runRefFor(key, ctx.agentId),
@@ -475,7 +478,7 @@ export class Adapter {
     const s = this.sessions.get(key);
     if (!s || s.done) {
       // a session we haven't seen since a restart (or dropped after the TTL)
-      if (event.reason === "deleted") this.finishUnknown(key, "done");
+      if (event.reason === "deleted") this.finishUnknown(key, "done", undefined, ctx.agentId);
       return;
     }
     if (event.reason === "compaction") {
@@ -485,8 +488,9 @@ export class Adapter {
   }
 
   /** done/error for a run we hold no state for, and forget its inbox. */
-  private finishUnknown(key: string, state: "done" | "error", reason?: string): void {
-    const run = runRefFor(key);
+  private finishUnknown(key: string, state: "done" | "error", reason?: string, agentId?: string): void {
+    if (this.finished.has(key)) return;
+    const run = runRefFor(key, agentId);
     this.deps.post([{ run, level: state === "error" ? "error" : "info", kind: "state", state, ...(reason ? { reason } : {}) }]);
     this.deps.registerInbox?.(run, key, false);
   }
@@ -498,6 +502,8 @@ export class Adapter {
     this.deps.post(out);
     this.deps.registerInbox?.(s.run, s.key, false);
     this.sessions.delete(s.key);
+    this.finished.add(s.key);
+    if (this.finished.size > MAX_ENDED) this.finished.delete(this.finished.keys().next().value as string);
     if (s.parsed.kind === "subagent") {
       const last = [...out].reverse().find((m) => m.kind === "state")?.state;
       this.ended.set(s.key, { run: s.run, owner: s.owner, state: last === "error" ? "error" : "done" });
@@ -595,10 +601,5 @@ export class Adapter {
   note(key: string, name: string, text: string, attrs: Json = {}): void {
     const s = this.sessions.get(key);
     if (s && !s.done) this.deps.post([this.msg(s, { kind: "event", name, msg: oneLine(text, MSG_LEN), attrs })]);
-  }
-
-  /** Every live run, for unregistering inboxes on shutdown. */
-  runs(): Array<{ run: string; key: string }> {
-    return [...this.sessions.values()].filter((s) => !s.done).map((s) => ({ run: s.run, key: s.key }));
   }
 }

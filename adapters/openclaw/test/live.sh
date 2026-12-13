@@ -5,6 +5,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 state="$HOME/.openclaw-w3"; live="$state/live"; ingest="$live/ingest.ndjson"
+gwlog=${GW_LOG:-/tmp/w3/gw.log}   # the gateway's output (CLAUDASH_OPENCLAW_DEBUG hook lines)
 D() { bash "$here/drive.sh" "$@"; }
 touch "$ingest"
 mark=$(wc -l < "$ingest")
@@ -70,6 +71,28 @@ section "11. delete a session (sessions.delete)"
 openclaw_env() { OPENCLAW_STATE_DIR="$state" OPENCLAW_CONFIG_PATH="$state/openclaw.json" OPENCLAW_GATEWAY_TOKEN=$(cat "$state/token") "$@"; }
 (cd "$state" && openclaw_env openclaw gateway call sessions.delete --params '{"key":"agent:main:dashboard:approve","emitLifecycleHooks":true}' --json | head -5)
 wait_for '"state":"done"' 20
+section "12. an internal session (memory flush) leaks no run"
+big=$(head -c 4000 /dev/zero | tr '\0' x)
+D turn agent:main:dashboard:flush "DO_GOAL goal first" > /dev/null
+D turn agent:main:dashboard:flush "filler $big" > /dev/null
+D turn agent:main:dashboard:flush "one more turn, after the flush should have run" > /dev/null
+echo "  memory-flush model requests so far: $(grep -c 'Pre-compaction memory flush' "$live/mock.jsonl")"
+echo "  plugin saw internal-session hooks: $(grep -c 'hook before_prompt_build key=agent:[a-z]*:internal-session-effects.*trigger=memory' "$gwlog")"
+echo "  runs named internal-* at the daemon: $(grep -c 'internal-session' "$ingest")  (must be 0)"
+section "13. compaction keeps the run (sessions.compact on a session with a goal)"
+D turn agent:main:dashboard:compact "DO_GOAL goal before compaction" > /dev/null
+D turn agent:main:dashboard:compact "DO_TOOL a tool call before compaction" > /dev/null
+mark=$(wc -l < "$ingest")
+D compact agent:main:dashboard:compact | tr -d '\n ' | cut -c1-200; echo
+sleep 2
+# OpenClaw's built-in compactor keeps the session identity and fires no session_start/session_end (only before/after_compaction)
+echo "  session hooks for the compacted session in the gateway log: $(grep -c 'hook session_[a-z]* key=agent:main:dashboard:compact' "$gwlog") (1 = the original session_start only); session_end reason=compaction anywhere: $(grep -c 'hook session_end .*reason=compaction' "$gwlog")"
+D turn agent:main:dashboard:compact "DO_TOOL a tool call after compaction (the goal is still set: no gate)" > /dev/null
+echo "  after the compaction: goal_gate events $(tail -n +$((mark + 1)) "$ingest" | grep -c 'dashboard:compact.*goal_gate') (must be 0), run resets $(tail -n +$((mark + 1)) "$ingest" | grep -c 'dashboard:compact.*"surface"') (must be 0)"
+section "14. a sub-agent that times out ends as an error under its parent"
+D turn agent:main:main "DO_SPAWN please" > /dev/null
+wait_for '"state":"error"' 60
+sleep 3
 section "end"
 echo "approver log:"; cat "$live/approver.log"
 echo "inbox registrations:"; cut -c1-200 "$live/inbox.ndjson" | tail -n 12

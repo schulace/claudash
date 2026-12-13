@@ -120,7 +120,8 @@ itself. Don't dismiss what the user still has to decide.
 
 A cron (automation) run is its own run, `openclaw/<agentId>/cron:<job>:run:<id>`,
 done when its turn ends. Jobs it starts nest under it; detach long ones as
-above, since nobody is waiting in that session.
+above, since nobody is waiting in that session. A cron run unregisters its
+nudge inbox when it ends, so the daemon's nudges about its jobs reach no one.
 
 ## Asking the dashboard
 

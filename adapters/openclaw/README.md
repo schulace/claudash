@@ -72,6 +72,7 @@ uses is `@experimental`. Re-run the tests before bumping it.
 |---|---|---|
 | `ingestUrl` | `$CLAUDASH_RELAY_INGEST`, else `http://127.0.0.1:7702/ingest` | Where to post |
 | `inboxUrl` | `ingestUrl` with `/inbox` | Where to register the nudge inbox |
+| `inboxPort` | `18769` | Loopback port of the nudge inbox; a random one if it is taken, `0` = always random |
 | `claudashBin` | `$CLAUDASH_BIN`, else `claudash` | For `relay project` |
 | `sessionUrlBase` | none | Origin of the Control UI; with it each run gets a `session_url` (`buildControlUiSessionPath`). claudash links https only |
 | `controlUiBasePath` | `gateway.controlUi.basePath` | Control UI base path |
@@ -131,15 +132,27 @@ api.agent.events.emitAgentEvent({ runId, sessionKey, stream: "enclave-exec",
 
 ## Nudges
 
-The plugin listens on `127.0.0.1` (random port, random bearer token) and
-registers each run with the daemon:
+The plugin listens on `127.0.0.1` (port `inboxPort`, default 18769, a random
+one if that is taken; opened at `gateway_start`) with a bearer token kept in
+`<gateway state dir>/claudash/inbox-token`, and registers each run with the daemon:
 `POST /inbox {run, adapter: "http-inbox", address: {url: "http://127.0.0.1:<port>/nudge/<urlencoded sessionKey>", token}}`,
-again after every turn (the daemon drops an inbox after 3 failed
-deliveries), and `address: null` when the run is done. A nudge
-(`{"text": "..."}`) steers a running turn (`steerActiveRun`) or, when the
-session is idle, starts one (`enqueueSessionEvent`). Answers: 204
-delivered, 400 bad body, 403 bad token, 404 unknown session, 503 not
-delivered.
+again after every turn (the daemon drops an inbox after 3 failed deliveries), and
+`address: null` when the run is done (cron runs, deleted sessions, ended
+subagents). One run's calls go out in order. A nudge (`{"text": "..."}`)
+steers a running turn (`steerActiveRun`) or, when the session is idle, starts
+one (`enqueueSessionEvent`; just after a gateway start it retries while the agent
+database is still preparing, inside the daemon's 5 s budget). Answers: 204
+delivered, 400 bad body, 403 bad token, 404 unknown session, 503 not delivered.
+
+**Gateway restarts.** Port and token stay the same and `gateway_stop` does not
+unregister anything, so the address the daemon holds keeps working once the
+gateway is back (the daemon re-registering the same address changes nothing,
+`since` included: `nudge::register`). A nudge for a session the restarted
+gateway hasn't seen yet is delivered too (the key names the agent). Nudges
+that arrive while the gateway is loading (about 15 s here) are refused; after 3
+in a row the daemon forgets the inbox, and the session registers it again with
+its next turn. Idle sessions are dropped from memory after 6 h (a sweep every
+10 min) and come back with their next hook.
 
 ## Testing
 
@@ -160,8 +173,11 @@ claudash relay run --title "openclaw adapter live scenarios" --goal "..." -- bas
 goal gate, a tool call with the session's env, a failing turn, a plugin
 approval and an exec approval (turns sent with `chat.send`, approved by
 `test/approval-client.mjs` after 5 s), a cron run, nudges to an idle and a
-running session, a stopped turn and a deleted session. `test/drive.sh` runs
-single steps. Plugin approvals need an approval-capable client connected:
+running session, a stopped turn, a deleted session, a memory flush (an
+internal session), a compaction and a sub-agent that times out.
+`test/live-restart.sh` kills the gateway, starts it again and nudges the old
+inbox address (run it detached: `nohup bash live-restart.sh > out 2>&1 < /dev/null &`).
+`test/drive.sh` runs single steps. Plugin approvals need an approval-capable client connected:
 CLI turns (`openclaw agent`) have none and fail them at once.
 
 ## Not done
@@ -171,4 +187,5 @@ CLI turns (`openclaw agent`) have none and fail them at once.
 - Questions to the user other than approvals (no hook for them yet).
 - Background-call tracking ("waiting" while the agent waits on a job), todo
   progress, goal age reminders: Claude Code only.
-- Subagents are unit-tested only: the mock model can't drive a spawn.
+- Subagent live coverage is one case (a spawn that times out); the other
+  subagent paths are unit-tested only.
