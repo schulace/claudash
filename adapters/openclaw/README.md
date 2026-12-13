@@ -1,0 +1,174 @@
+# Connecting OpenClaw to claudash
+
+[OpenClaw](https://openclaw.ai) sessions show up on the dashboard as
+`openclaw/<agentId>/<rest of the session key>` (`agent:main:main` →
+`openclaw/main/main`, a cron run → `openclaw/main/cron:<job>:run:<id>`),
+with the same states as Claude Code and pi sessions: running, needs input
+(an approval waits), idle after each turn, error, done. Jobs the agent
+starts through `claudash relay run` nest under the session, and the relay
+daemon's nudges reach it.
+
+One OpenClaw gateway hosts every session, so this is a single in-process
+plugin. It needs no claudash binary of its own: it speaks the relay
+daemon's NDJSON ingest, and nudges come through the daemon's generic
+`http-inbox` adapter.
+
+| | What |
+|---|---|
+| `index.ts` | Plugin entry: maps OpenClaw hooks onto the adapter, runs the nudge inbox |
+| `src/adapter.ts` | Per-session state machine (hook events in, ingest messages out); no OpenClaw imports |
+| `src/naming.ts` | Session key → run name, hashed past claudash's 128-byte limit |
+| `src/queue.ts` | Ordered NDJSON queue to `/ingest` with backoff; never throws |
+| `src/inbox.ts` | The nudge listener |
+| `skills/claudash/SKILL.md` | The claudash skill for OpenClaw (bash via enclave-exec, `detach` for long jobs) |
+| `test/` | Unit tests and the live test (see below) |
+
+Pinned to OpenClaw **2026.12.10** (`peerDependencies`): every plugin API it
+uses is `@experimental`. Re-run the tests before bumping it.
+
+## Set up
+
+1. The relay daemon runs on this machine (`claudash relay daemon`; on
+   Windows the logon task), built with the `http-inbox` adapter for nudges.
+2. Load the plugin and grant its hook gates, in the OpenClaw config:
+
+   ```json5
+   {
+     plugins: {
+       load: { paths: ["C:/Users/<you>/prog/claudash/adapters/openclaw"] },
+       allow: ["claudash"],
+       entries: {
+         claudash: {
+           enabled: true,
+           // set explicitly so `openclaw doctor` can't drop them
+           hooks: { allowConversationAccess: true, allowPromptModification: true },
+           config: {
+             sessionUrlBase: "https://enclave.mahi-morpho.ts.net", // where the Control UI is reached
+           },
+         },
+       },
+     },
+     skills: { load: { extraDirs: ["C:/Users/<you>/prog/claudash/adapters/openclaw/skills"] } },
+     mcp: { servers: { claudash: { url: "http://<server>:7700/mcp", headers: { Authorization: "Bearer ${CLAUDASH_AGENT_TOKEN}" } } } },
+   }
+   ```
+
+   Or `openclaw plugins install --link <this dir> --force --accept-capabilities`;
+   the manifest declares `contracts.conversationAccess: ["read"]`, so an
+   approved install needs no `allowConversationAccess`, but a
+   `plugins.load.paths` entry does. Without `plugins.allow` the gateway
+   warns that it can't verify the plugin's origin, and loads it anyway.
+
+### Gates
+
+| Gate (`plugins.entries.claudash.hooks`) | Needed for |
+|---|---|
+| `allowConversationAccess: true` | `before_prompt_build` (turn start, title, the prompt line), `agent_end` (turn end, errors), `llm_output` (effort) |
+| `allowPromptModification` not `false` (default on) | the prompt line (`appendSystemContext`) and steering a running turn with a nudge (`steerActiveRun`) |
+
+### Plugin config (`plugins.entries.claudash.config`)
+
+| Key | Default | Meaning |
+|---|---|---|
+| `ingestUrl` | `$CLAUDASH_RELAY_INGEST`, else `http://127.0.0.1:7702/ingest` | Where to post |
+| `inboxUrl` | `ingestUrl` with `/inbox` | Where to register the nudge inbox |
+| `claudashBin` | `$CLAUDASH_BIN`, else `claudash` | For `relay project` |
+| `sessionUrlBase` | none | Origin of the Control UI; with it each run gets a `session_url` (`buildControlUiSessionPath`). claudash links https only |
+| `controlUiBasePath` | `gateway.controlUi.basePath` | Control UI base path |
+| `surface` | `openclaw` | Badge for interactive sessions (cron runs: `cron`, subagents: `subagent`) |
+| `goalGate` | `true` | Hold the first exec/edit/write/apply_patch of a session once until a goal is set |
+| `approvalStreams` | `["enclave-exec"]` | Agent-event streams of plugins that raise approvals (below) |
+
+`CLAUDASH_OPENCLAW_DEBUG=1` in the gateway's environment logs every
+approval-related agent event the plugin sees: the first thing to check after
+an OpenClaw upgrade.
+
+## What it reports, and from which hook
+
+| claudash | OpenClaw |
+|---|---|
+| run created, idle | `session_start`, or lazily on the first hook for a key: `session_start` doesn't fire again for sessions that existed before a gateway restart |
+| title from the first prompt | `before_prompt_build` (only when the history has no assistant message, so a restored session isn't renamed); cron prompts are titled `cron: <job name>` |
+| running, `turn_ended:false`, model | `before_prompt_build` (once per OpenClaw run id) |
+| tool call event | `before_tool_call` |
+| needs input / back to running | agent events: `lifecycle` `waiting-approval`/`approval-resolved` and `approval`/`execution` (OpenClaw's own exec approvals); for plugin approvals, the asking plugin's stream (below) |
+| idle, error, `turn_ended:true` | `agent_end`; a provider failure is an assistant message with `stopReason: "error"`, not `success: false` |
+| "stopped by you" | `run_stopped` (before or after `agent_end`) |
+| done | `session_end` with reason `deleted`; cron runs and one-shot subagents at the end of their turn; `subagent_ended` |
+| model / effort changes | `model_call_started`, `llm_output.reasoningEffort` |
+| subagents | `subagent_spawned`: the child is a run owned by the parent session |
+| `CLAUDASH_OWNER` per exec | `resolve_exec_env`: `CLAUDASH_OWNER=<run>` and `""` for `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `CLAUDECODE` (claudash treats `""` as unset) |
+| goal | the agent runs `claudash relay describe`; the plugin sees it in `before_tool_call` |
+
+The goal gate in `before_tool_call` only ever blocks (`{block, blockReason}`);
+it never returns `params`, since rewriting exec belongs to enclave-exec. It
+sees the model's own command even when enclave-exec rewrites it: OpenClaw
+gives each handler its own copy of the event.
+
+The prompt line is the same every turn, by necessity: OpenClaw keeps a
+session's plugin system context from its first turn (a changed text never
+reaches the model), and `appendContext` would be saved into each user
+message. So it always asks for a goal, and the gate enforces it once.
+
+### Plugin approvals
+
+An approval raised by a plugin (`requireApproval` from `before_tool_call`,
+as enclave-exec does for ssh/sudo) reaches no agent-event stream on its own,
+so this plugin can't see it. The plugin that asks should publish it on its
+own stream (non-bundled plugins may emit only on streams named after their
+id):
+
+```ts
+api.agent.events.emitAgentEvent({ runId, sessionKey, stream: "enclave-exec",
+  data: { phase: "approval-requested", toolCallId, command } });
+// and from requireApproval.onResolution(decision):
+api.agent.events.emitAgentEvent({ runId, sessionKey, stream: "enclave-exec",
+  data: { phase: "approval-resolved", toolCallId, decision } });
+```
+
+`test/approval-helper/` does exactly this. List the stream in
+`approvalStreams` if it isn't `enclave-exec`.
+
+## Nudges
+
+The plugin listens on `127.0.0.1` (random port, random bearer token) and
+registers each run with the daemon:
+`POST /inbox {run, adapter: "http-inbox", address: {url: "http://127.0.0.1:<port>/nudge/<urlencoded sessionKey>", token}}`,
+again after every turn (the daemon drops an inbox after 3 failed
+deliveries), and `address: null` when the run is done. A nudge
+(`{"text": "..."}`) steers a running turn (`steerActiveRun`) or, when the
+session is idle, starts one (`enqueueSessionEvent`). Answers: 204
+delivered, 400 bad body, 403 bad token, 404 unknown session, 503 not
+delivered.
+
+## Testing
+
+```bash
+bun test adapters/openclaw/test/unit.test.ts
+```
+
+The live test runs a throwaway gateway (port 18703, state in
+`~/.openclaw-w3`, never `~/.openclaw`) with a scripted mock model (no real
+model is called) and a fake relay daemon that records NDJSON:
+
+```bash
+claudash relay run --service --title "openclaw adapter live gateway" --goal "..." -- bash adapters/openclaw/test/stack.sh
+claudash relay run --title "openclaw adapter live scenarios" --goal "..." -- bash adapters/openclaw/test/live.sh
+```
+
+`live.sh` prints the NDJSON of each scenario: session start and prompt, the
+goal gate, a tool call with the session's env, a failing turn, a plugin
+approval and an exec approval (turns sent with `chat.send`, approved by
+`test/approval-client.mjs` after 5 s), a cron run, nudges to an idle and a
+running session, a stopped turn and a deleted session. `test/drive.sh` runs
+single steps. Plugin approvals need an approval-capable client connected:
+CLI turns (`openclaw agent`) have none and fail them at once.
+
+## Not done
+
+- Adopting jobs on a fork: OpenClaw's session hooks name no previous session
+  key, so there's nothing to adopt from.
+- Questions to the user other than approvals (no hook for them yet).
+- Background-call tracking ("waiting" while the agent waits on a job), todo
+  progress, goal age reminders: Claude Code only.
+- Subagents are unit-tested only: the mock model can't drive a spawn.

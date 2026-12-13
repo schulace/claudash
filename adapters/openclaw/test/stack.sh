@@ -48,7 +48,11 @@ cat > "$state/openclaw.json" <<JSON
       },
     },
   },
-  agents: { defaults: { model: { primary: "mock/mock-1" }, workspace: "$(win "$state")/workspace" } },
+  agents: {
+    defaults: { model: { primary: "mock/mock-1" }, workspace: "$(win "$state")/workspace" },
+    // "asker": OpenClaw's own exec approvals (ask on every command), for the needs_input test
+    entries: { main: { default: true }, asker: { tools: { exec: { mode: "ask" } } } },
+  },
   plugins: {
     load: { paths: ["$adapter", "$helper"] },
     entries: {
@@ -58,6 +62,7 @@ cat > "$state/openclaw.json" <<JSON
         config: {
           ingestUrl: "http://127.0.0.1:$dport/ingest",
           sessionUrlBase: "https://enclave.example.test",
+          approvalStreams: ["enclave-exec", "claudash-test-approval"],
         },
       },
       "claudash-test-approval": { enabled: true },
@@ -65,6 +70,6 @@ cat > "$state/openclaw.json" <<JSON
   },
 }
 JSON
-export OPENCLAW_STATE_DIR="$state" OPENCLAW_CONFIG_PATH="$state/openclaw.json"
+export OPENCLAW_STATE_DIR="$state" OPENCLAW_CONFIG_PATH="$state/openclaw.json" CLAUDASH_OPENCLAW_DEBUG=1
 echo "gateway w3 on 127.0.0.1:$port, mock :$mport, fake daemon :$dport, state $state" >&2
 openclaw gateway run --port "$port" --bind loopback --auth token --token "$(cat "$state/token")"

@@ -8,6 +8,7 @@
 //   DO_SLOW    -> exec: Start-Sleep 25   (a running turn to nudge)
 //   DO_APPROVE -> exec: Write-Output NEEDS_APPROVAL  (the test plugin asks for approval)
 //   DO_FAIL    -> HTTP 400 (the turn fails)
+//   DO_EXEC_JSON {...} -> exec with exactly these params (e.g. {"command":"x","ask":"always"})
 //   anything else -> text "ok"
 // Each request is logged as one JSON line to the file in argv[2].
 //   bun run mock-openai.ts <log.jsonl> <portfile>
@@ -35,12 +36,14 @@ function userTurn(messages: Msg[]): string {
 }
 
 let callN = 0;
-function decide(messages: Msg[]): { text?: string; tool?: string; fail?: boolean } {
+function decide(messages: Msg[]): { text?: string; tool?: string; args?: Record<string, unknown>; fail?: boolean } {
   const last = messages.at(-1);
   const u = userTurn(messages);
   if (last?.role === "user" && u.includes("[claudash")) return { text: "NUDGE RECEIVED" };
   if (last?.role === "tool" || last?.role === "toolResult") return { text: "tool finished" };
   if (u.includes("DO_FAIL")) return { fail: true };
+  const json = /DO_EXEC_JSON (\{.*?\})(?:\s|$)/.exec(u);
+  if (json) return { tool: "", args: JSON.parse(json[1]) as Record<string, unknown> };
   if (u.includes("DO_TOOL")) return { tool: 'Write-Output "OWNER=$env:CLAUDASH_OWNER CC=[$env:CLAUDE_CODE_SESSION_ID] PI=[$env:PI_SESSION_ID] CLAUDECODE=[$env:CLAUDECODE]"' };
   if (u.includes("DO_GOAL")) return { tool: 'echo claudash relay describe --title "live test" --goal "check the openclaw adapter"' };
   if (u.includes("DO_SLOW")) return { tool: "Start-Sleep -Seconds 25; Write-Output slept" };
@@ -82,8 +85,8 @@ const server = Bun.serve({
     const id = `chatcmpl-${++callN}`;
     const base = { id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: body.model };
     const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
-    if (d.tool) {
-      const call = { index: 0, id: `call_${callN}`, type: "function", function: { name: "exec", arguments: JSON.stringify({ command: d.tool }) } };
+    if (d.tool !== undefined) {
+      const call = { index: 0, id: `call_${callN}`, type: "function", function: { name: "exec", arguments: JSON.stringify(d.args ?? { command: d.tool }) } };
       if (!body.stream)
         return Response.json({ ...base, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: call.function }] }, finish_reason: "tool_calls" }], usage });
       return sse([

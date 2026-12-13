@@ -321,6 +321,9 @@ export class Adapter {
    *   approval  {phase: requested|resolved, status, title, command, approvalId}
    *   execution {approval: {id, state: pending|resolved}}  (exec and plugin approvals)
    *   lifecycle {phase: waiting-approval|approval-resolved, approvalId}
+   * and, from a plugin that asks for approval in before_tool_call (plugin
+   * approvals reach no agent stream on their own), on that plugin's stream:
+   *   <plugin id> {phase: approval-requested|approval-resolved, approvalId?, toolCallId?, command?, title?}
    */
   agentEvent(evt: ApprovalEvent): void {
     const d = evt.data ?? {};
@@ -343,6 +346,11 @@ export class Adapter {
     } else if (evt.stream === "lifecycle") {
       id = str(d.approvalId);
       pending = d.phase === "waiting-approval" ? true : d.phase === "approval-resolved" ? false : undefined;
+    } else if (d.phase === "approval-requested" || d.phase === "approval-resolved") {
+      id = str(d.approvalId) ?? str(d.toolCallId);
+      pending = d.phase === "approval-requested";
+      const what = str(d.command) ?? str(d.title);
+      if (what) reason = `approve: ${what}`;
     }
     if (!id || pending === undefined) return;
     const key = this.keyOf({}, evt);

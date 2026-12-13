@@ -95,12 +95,15 @@ export function oneLine(s: string, n: number): string {
   return t.length <= n ? t : `${t.slice(0, n)}…`;
 }
 
-/** The first non-empty line of a prompt, as a title. */
+/** The first non-empty line of a prompt, as a title. A cron prompt (`[cron:<id> <name>] …`) is named after its job. */
 export function titleFromPrompt(prompt: string | undefined, n: number): string | undefined {
   if (!prompt) return undefined;
   const line = prompt
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find(Boolean);
-  return line ? oneLine(line, n) : undefined;
+  if (!line) return undefined;
+  const cron = /^\[cron:[^\s\]]+\s*([^\]]*)\]\s*(.*)$/.exec(line);
+  if (cron) return oneLine(`cron: ${cron[1].trim() || cron[2].trim() || "job"}`, n);
+  return oneLine(line, n);
 }

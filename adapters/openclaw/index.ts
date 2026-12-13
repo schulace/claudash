@@ -34,6 +34,7 @@ type Cfg = {
   controlUiBasePath?: string;
   surface?: string;
   goalGate?: boolean;
+  approvalStreams?: string[];
 };
 
 // The plugin API is @experimental and pinned (package.json); typed loosely
@@ -94,6 +95,8 @@ export function register(api: Api): void {
   const inboxUrl = cfg.inboxUrl ?? process.env.CLAUDASH_RELAY_INBOX ?? ingestUrl.replace(/\/ingest$/, "/inbox");
   const bin = cfg.claudashBin ?? process.env.CLAUDASH_BIN ?? "claudash";
   const queue = new IngestQueue({ url: ingestUrl });
+  // CLAUDASH_OPENCLAW_DEBUG=1: log what the approval subscription receives (for re-testing on upgrades).
+  const debug = process.env.CLAUDASH_OPENCLAW_DEBUG ? (m: string) => api.logger?.info?.(`claudash debug: ${m}`) : undefined;
   api.logger?.info?.(`claudash: registered mode=${api.registrationMode} pid=${process.pid} instance=${randomUUID().slice(0, 8)}`);
 
   // session_url: the Control UI's path for the key on a configured base URL
@@ -210,9 +213,14 @@ export function register(api: Api): void {
     api.agent.events.registerAgentEventSubscription({
       id: "claudash-approvals",
       description: "needs_input on the claudash dashboard while an approval waits",
-      streams: ["approval", "execution", "lifecycle"],
+      // Plugin approvals (requireApproval from before_tool_call) reach no agent
+      // stream, so the plugin that asks publishes them on its own stream.
+      streams: ["approval", "execution", "lifecycle", ...(cfg.approvalStreams ?? ["enclave-exec"])],
       payload: "full",
-      handle: safe((evt: { stream?: string; runId?: string; sessionKey?: string; data?: Record<string, unknown> }) => adapter.agentEvent(evt), log),
+      handle: safe((evt: { stream?: string; runId?: string; sessionKey?: string; data?: Record<string, unknown> }) => {
+        if (debug && (evt.stream !== "lifecycle" || /approval/.test(String(evt.data?.phase)))) debug(`agent event ${evt.stream} run=${evt.runId} key=${evt.sessionKey} data=${JSON.stringify(evt.data).slice(0, 300)}`);
+        adapter.agentEvent(evt);
+      }, log),
     });
   } catch (e) {
     log(`claudash: approval subscription not registered: ${(e as Error)?.message ?? e}`);

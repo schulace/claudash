@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { Adapter, GATE_REASON, GOAL_LINE } from "../src/adapter.ts";
 import { startInbox } from "../src/inbox.ts";
-import { isCronRunKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, truncateBytes } from "../src/naming.ts";
+import { isCronRunKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, titleFromPrompt, truncateBytes } from "../src/naming.ts";
 import { IngestQueue, type Json } from "../src/queue.ts";
 
 describe("naming", () => {
@@ -39,6 +39,12 @@ describe("naming", () => {
     expect(Buffer.byteLength(n)).toBeLessThanOrEqual(MAX_RUN_NAME_BYTES);
     expect(n).not.toContain("\uFFFD");
     expect(truncateBytes("aé", 2)).toBe("a");
+  });
+  test("titles: first line, cron prompts named after the job", () => {
+    expect(titleFromPrompt("\n  Fix the bug \nmore", 60)).toBe("Fix the bug");
+    expect(titleFromPrompt("[cron:2a16-f820 Nightly sweep] DO_TOOL from cron", 60)).toBe("cron: Nightly sweep");
+    expect(titleFromPrompt("[cron:2a16] summarise", 60)).toBe("cron: summarise");
+    expect(titleFromPrompt("x".repeat(80), 60)).toBe(`${"x".repeat(60)}…`);
   });
   test("control characters are replaced", () => {
     expect(runNameFor("agent:main:a\nb\tc")).toBe("main/a_b_c");
@@ -226,6 +232,14 @@ describe("state machine", () => {
     expect(out.some((m) => m.title)).toBe(false);
     a.promptBuild({ prompt: "first", messages: [{ role: "user" }] }, { ...ctx, sessionKey: "agent:main:dashboard:n", runId: "q" });
     expect(out.find((m) => m.title)?.title).toBe("first");
+  });
+  test("plugin approvals published on the asking plugin's stream", () => {
+    const { a, states } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    a.agentEvent({ stream: "enclave-exec", runId: "r1", data: { phase: "approval-requested", toolCallId: "t1", command: "ssh localhost" } });
+    a.agentEvent({ stream: "enclave-exec", runId: "r1", data: { phase: "approval-resolved", toolCallId: "t1", decision: "allow-once" } });
+    a.agentEvent({ stream: "enclave-exec", runId: "r1", data: { phase: "something-else", toolCallId: "t2" } });
+    expect(states()).toEqual(["idle", "running", "needs_input:approve: ssh localhost", "running"]);
   });
   test("an approval still pending at turn end keeps needs_input", () => {
     const { a, states } = setup();
