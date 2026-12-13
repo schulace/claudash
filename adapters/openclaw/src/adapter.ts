@@ -7,7 +7,7 @@
 // `session_start` does not fire again for sessions that existed before a
 // gateway restart.
 
-import { isCronRunKey, oneLine, parseSessionKey, runRefFor, SOURCE, titleFromPrompt, type ParsedKey } from "./naming.ts";
+import { isCronRunKey, isInternalSessionKey, oneLine, parseSessionKey, runRefFor, SOURCE, titleFromPrompt, type ParsedKey } from "./naming.ts";
 import type { Json } from "./queue.ts";
 
 // Agent sessions send no heartbeats; a long turn can go quiet for minutes.
@@ -191,7 +191,9 @@ export class Adapter {
   }
 
   private keyOf(ctx: { sessionKey?: string }, event?: { sessionKey?: string; runId?: string }): string | undefined {
-    return str(event?.sessionKey) ?? str(ctx.sessionKey) ?? (event?.runId ? this.runKeys.get(event.runId) : undefined);
+    const key = str(event?.sessionKey) ?? str(ctx.sessionKey) ?? (event?.runId ? this.runKeys.get(event.runId) : undefined);
+    // OpenClaw's housekeeping sessions (memory flush, dreaming) are never runs.
+    return key && !isInternalSessionKey(key) ? key : undefined;
   }
 
   private noteRun(runId: string | undefined, key: string): void {
@@ -291,6 +293,8 @@ export class Adapter {
       !s.oneShot &&
       ctx.trigger !== "cron" &&
       ctx.trigger !== "heartbeat" &&
+      ctx.trigger !== "memory" && // the memory flush writes files
+      ctx.trigger !== "manual" && // compaction
       GATED_TOOLS.has(name) &&
       !DESCRIBE_RE.test(command);
     if (gate) {
@@ -499,7 +503,7 @@ export class Adapter {
   target(key: string): { agentId: string; sessionKey: string } | undefined {
     const s = this.sessions.get(key);
     if (s) return { agentId: s.parsed.agentId, sessionKey: key };
-    if (/^agent:[^:]+:.+/i.test(key)) return { agentId: parseSessionKey(key).agentId, sessionKey: key };
+    if (/^agent:[^:]+:.+/i.test(key) && !isInternalSessionKey(key)) return { agentId: parseSessionKey(key).agentId, sessionKey: key };
     return undefined;
   }
 

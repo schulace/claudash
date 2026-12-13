@@ -46,6 +46,17 @@ export function parseSessionKey(key: string, fallbackAgentId = "main"): ParsedKe
   return { key: k, agentId, rest, kind, ...(cronJob ? { cronJob } : {}) };
 }
 
+/**
+ * OpenClaw's own housekeeping sessions, never reported: memory flushes and
+ * other side effects run under `agent:<id>:internal-session-effects:<runId>-<hash>`
+ * (a new key every time; src/config/sessions/internal-session-key.ts), and
+ * dreaming narratives under `dreaming-narrative-…` keys.
+ */
+export function isInternalSessionKey(key: string): boolean {
+  const rest = parseSessionKey(key).rest.toLowerCase();
+  return rest.startsWith("internal-session-effects:") || rest.startsWith("dreaming-narrative-") || key.trim().toLowerCase().startsWith("dreaming-narrative-");
+}
+
 /** A cron key with a run id (`cron:<job>:run:<id>`): one run, done when its turn ends. */
 export function isCronRunKey(key: string): boolean {
   return /^cron:[^:]+:run:[^:]+(?::|$)/i.test(parseSessionKey(key).rest);

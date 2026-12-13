@@ -321,6 +321,19 @@ describe("state machine", () => {
     expect(a.execEnv({}, {}).CLAUDASH_OWNER).toBe("relay/gw");
     expect(a.sessions.get(K)?.owner).toBe("relay/gw");
   });
+  test("internal sessions (memory flush, dreaming) are ignored; memory/manual triggers skip the gate", () => {
+    const { a, out } = setup();
+    const ik = "agent:main:internal-session-effects:run_1-0123456789abcdef";
+    expect(a.promptBuild({ prompt: "flush" }, { sessionKey: ik, runId: "m1", trigger: "memory" })).toBeUndefined();
+    expect(a.toolCall({ toolName: "write", params: { path: "memory/x.md" } }, { sessionKey: ik, trigger: "memory" })).toBeUndefined();
+    a.agentEnd({ success: true }, { sessionKey: ik });
+    a.promptBuild({ prompt: "x" }, { sessionKey: "agent:main:dreaming-narrative-abc", runId: "d1" });
+    expect(out.length).toBe(0);
+    expect(a.sessions.size).toBe(0);
+    expect(a.target(ik)).toBeUndefined();
+    expect(a.toolCall({ toolName: "write", params: { path: "m.md" } }, { ...ctx, trigger: "memory" })).toBeUndefined();
+    expect(a.toolCall({ toolName: "exec", params: { command: "ls" } }, { ...ctx, trigger: "manual" })).toBeUndefined();
+  });
   test("nudge targets", () => {
     const { a } = setup();
     expect(a.target("agent:main:main")).toEqual({ agentId: "main", sessionKey: "agent:main:main" });
