@@ -1,0 +1,24 @@
+{
+  "name": "@claudash/openclaw-adapter",
+  "version": "0.1.0",
+  "private": true,
+  "description": "claudash adapter plugin for OpenClaw",
+  "type": "module",
+  "peerDependencies": {
+    "openclaw": "2026.12.10"
+  },
+  "openclaw": {
+    "extensions": ["./index.ts"],
+    "compat": {
+      "pluginApi": "2026.12.10",
+      "minGatewayVersion": "2026.12.10"
+    },
+    "build": {
+      "openclawVersion": "2026.12.10",
+      "pluginSdkVersion": "2026.12.10"
+    }
+  },
+  "scripts": {
+    "test": "bun test test/unit.test.ts"
+  }
+}

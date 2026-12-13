@@ -1,0 +1,8 @@
+{
+  "name": "@claudash/openclaw-test-approval",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "peerDependencies": { "openclaw": "2026.12.10" },
+  "openclaw": { "extensions": ["./index.ts"] }
+}

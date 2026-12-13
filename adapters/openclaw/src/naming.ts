@@ -30,7 +30,7 @@ export type ParsedKey = {
 /** Splits `agent:<agentId>:<rest>`; anything else is agent "main" with the whole key as rest. */
 export function parseSessionKey(key: string, fallbackAgentId = "main"): ParsedKey {
   const k = key.trim();
-  const m = /^agent:([^:]+):(.+)$/i.exec(k);
+  const m = /^agent:([^:]+):([\s\S]+)$/i.exec(k);
   const agentId = (m ? m[1] : fallbackAgentId).toLowerCase() || "main";
   const rest = m ? m[2] : k;
   const lower = rest.toLowerCase();

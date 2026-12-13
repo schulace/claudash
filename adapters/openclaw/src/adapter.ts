@@ -20,7 +20,7 @@ const GATED_TOOLS = new Set(["exec", "edit", "write", "apply_patch"]);
 const DESCRIBE_RE = /claudash(\.exe)?\s+relay\s+describe\b/;
 const DESCRIBE_GOAL_RE = /claudash(\.exe)?\s+relay\s+describe\b[^\n]*--goal/;
 
-export const GOAL_LINE = `This session has no goal on the dashboard yet. As soon as you understand the task, run: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>". Run it again when the task changes.`;
+export const GOAL_LINE = `Give this session a dashboard goal as soon as you understand the task, before editing files or running commands: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>". Run it again when the task changes.`;
 export const GATE_REASON = `First set this session's dashboard goal: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>", then repeat this call.`;
 
 export type Deps = {
@@ -80,6 +80,17 @@ type ApprovalEvent = {
 
 function str(v: unknown): string | undefined {
   return typeof v === "string" && v.trim() ? v : undefined;
+}
+
+function lastAssistant(messages: unknown[] | undefined): Record<string, unknown> | undefined {
+  if (!Array.isArray(messages)) return undefined;
+  const m = messages.at(-1) as Record<string, unknown> | null | undefined;
+  return m && typeof m === "object" && m.role === "assistant" ? m : undefined;
+}
+
+/** No assistant message in the history yet: this is the session's first prompt. */
+function isFirstPrompt(messages: unknown[] | undefined): boolean {
+  return !Array.isArray(messages) || !messages.some((m) => (m as { role?: unknown } | null)?.role === "assistant");
 }
 
 function effortOf(v: unknown): string | null | undefined {
@@ -214,7 +225,7 @@ export class Adapter {
    * before_prompt_build: a turn starts (or its prompt is rebuilt: the same
    * runId is reported once). Returns the prompt additions.
    */
-  promptBuild(event: { prompt?: string; currentUserMessage?: string }, ctx: Ctx): { appendSystemContext: string; appendContext?: string } | undefined {
+  promptBuild(event: { prompt?: string; currentUserMessage?: string; messages?: unknown[] }, ctx: Ctx): { appendSystemContext: string } | undefined {
     const key = this.keyOf(ctx);
     if (!key) return undefined;
     const s = this.ensure(key, ctx);
@@ -233,7 +244,8 @@ export class Adapter {
       s.active = true;
       s.activeRunId = ctx.runId;
       s.stopped = false;
-      if (!s.titled && (user || ctx.trigger === "cron")) {
+      // After a gateway restart a known session is new to us: only its first prompt names it.
+      if (!s.titled && (user || ctx.trigger === "cron") && isFirstPrompt(event.messages)) {
         const t = titleFromPrompt(event.currentUserMessage ?? event.prompt, TITLE_LEN);
         if (t) {
           s.titled = true;
@@ -244,12 +256,17 @@ export class Adapter {
       out.push(s.pending.size > 0 ? this.pendingState(s) : this.state(s, "running"));
     }
     if (out.length) this.deps.post(out);
-    const res: { appendSystemContext: string; appendContext?: string } = {
-      // Stable per session, so the system prompt stays cacheable.
-      appendSystemContext: `This OpenClaw session reports to the claudash dashboard as the run ${s.run} (CLAUDASH_OWNER is set in your shell). The \`claudash\` skill says how to run long jobs and take the GPU.`,
-    };
-    if (!s.goalSet && !s.oneShot && ctx.trigger !== "heartbeat") res.appendContext = GOAL_LINE;
-    return res;
+    // The same text every turn: OpenClaw keeps a session's plugin system
+    // context from its first turn (seen live: a changed text never reached
+    // the model), and appendContext would be saved into each user message.
+    // So no "you have no goal yet" status here; the goal gate enforces it.
+    return { appendSystemContext: this.systemContext(s) };
+  }
+
+  systemContext(s: Session): string {
+    const lines = [`This OpenClaw session reports to the claudash dashboard as the run ${s.run} (CLAUDASH_OWNER is set in your shell). The \`claudash\` skill says how to run long jobs and take the GPU.`];
+    if (!s.oneShot) lines.push(GOAL_LINE);
+    return lines.join("\n");
   }
 
   /**
@@ -346,14 +363,20 @@ export class Adapter {
   }
 
   /** agent_end: the turn is over. */
-  agentEnd(event: { success?: boolean; error?: string; runId?: string }, ctx: Ctx): void {
+  agentEnd(event: { success?: boolean; error?: string; runId?: string; messages?: unknown[] }, ctx: Ctx): void {
     const key = this.keyOf(ctx, event);
     if (!key) return;
     const s = this.ensure(key, ctx);
     s.active = false;
     s.activeRunId = undefined;
-    const aborted = s.stopped || (!!event.error && /abort|cancel|stopped/i.test(event.error));
-    const error = event.success === false && !aborted ? (event.error ?? "the turn failed") : undefined;
+    // A provider failure ends the turn "successfully" with an assistant
+    // message whose stopReason is "error" (as in pi); success=false is for
+    // errors thrown around the prompt.
+    const last = lastAssistant(event.messages);
+    const stopReason = str(last?.stopReason);
+    const aborted = s.stopped || stopReason === "aborted" || (!!event.error && /abort|cancel|stopped/i.test(event.error));
+    const failed = event.success === false || stopReason === "error";
+    const error = failed && !aborted ? (event.error ?? str(last?.errorMessage) ?? "the turn failed") : undefined;
     s.stopped = false;
     const out: Json[] = [this.meta(s, { turn_ended: true })];
     if (s.oneShot) {
@@ -470,6 +493,12 @@ export class Adapter {
     if (s) return { agentId: s.parsed.agentId, sessionKey: key };
     if (/^agent:[^:]+:.+/i.test(key)) return { agentId: parseSessionKey(key).agentId, sessionKey: key };
     return undefined;
+  }
+
+  /** A plain event on a session's run (e.g. a nudge delivered). */
+  note(key: string, name: string, text: string, attrs: Json = {}): void {
+    const s = this.sessions.get(key);
+    if (s && !s.done) this.deps.post([this.msg(s, { kind: "event", name, msg: oneLine(text, MSG_LEN), attrs })]);
   }
 
   /** Every live run, for unregistering inboxes on shutdown. */

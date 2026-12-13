@@ -1,0 +1,21 @@
+{
+  "id": "claudash",
+  "name": "claudash",
+  "description": "Reports every OpenClaw session to the claudash dashboard as openclaw/<agentId>/<session>, gives exec calls the session's CLAUDASH_OWNER, and takes the relay daemon's nudges.",
+  "categories": ["developer-tools"],
+  "activation": { "onStartup": true },
+  "contracts": { "conversationAccess": ["read"] },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "ingestUrl": { "type": "string", "description": "Relay daemon ingest (default http://127.0.0.1:7702/ingest, or $CLAUDASH_RELAY_INGEST)" },
+      "inboxUrl": { "type": "string", "description": "Relay daemon inbox registration (default: ingestUrl with /inbox)" },
+      "claudashBin": { "type": "string", "description": "claudash binary for `relay project` (default claudash)" },
+      "sessionUrlBase": { "type": "string", "description": "Origin the Control UI is reached at, e.g. https://enclave.mahi-morpho.ts.net; sets session_url" },
+      "controlUiBasePath": { "type": "string", "description": "Control UI base path (default gateway.controlUi.basePath)" },
+      "surface": { "type": "string", "description": "Badge for interactive sessions (default openclaw)" },
+      "goalGate": { "type": "boolean", "description": "Hold the first exec/edit/write per session until a dashboard goal is set (default true)" }
+    }
+  }
+}

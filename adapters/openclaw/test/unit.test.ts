@@ -1,0 +1,335 @@
+// bun test adapters/openclaw/test/unit.test.ts
+import { describe, expect, test } from "bun:test";
+import { Adapter, GATE_REASON, GOAL_LINE } from "../src/adapter.ts";
+import { startInbox } from "../src/inbox.ts";
+import { isCronRunKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, truncateBytes } from "../src/naming.ts";
+import { IngestQueue, type Json } from "../src/queue.ts";
+
+describe("naming", () => {
+  test("agent keys become openclaw/<agentId>/<rest>", () => {
+    expect(runRefFor("agent:main:main")).toBe("openclaw/main/main");
+    expect(runRefFor("agent:Ops:dashboard:1f0c")).toBe("openclaw/ops/dashboard:1f0c");
+    expect(runRefFor("agent:main:cron:nightly:run:r1")).toBe("openclaw/main/cron:nightly:run:r1");
+    expect(runRefFor("agent:main:subagent:abc")).toBe("openclaw/main/subagent:abc");
+  });
+  test("a bare key falls back to the given agent", () => {
+    expect(runRefFor("global", "work")).toBe("openclaw/work/global");
+  });
+  test("kinds", () => {
+    expect(parseSessionKey("agent:main:main").kind).toBe("main");
+    expect(parseSessionKey("agent:main:cron:j1:run:r9")).toMatchObject({ kind: "cron", cronJob: "j1" });
+    expect(parseSessionKey("agent:main:subagent:x").kind).toBe("subagent");
+    expect(parseSessionKey("agent:main:dashboard:u").kind).toBe("dashboard");
+    expect(isCronRunKey("agent:main:cron:j1:run:r9")).toBe(true);
+    expect(isCronRunKey("agent:main:cron:j1")).toBe(false);
+  });
+  test("long names are cut and hashed, under 128 bytes, stable and distinct", () => {
+    const long = `agent:main:dashboard:${"x".repeat(200)}`;
+    const a = runNameFor(long);
+    expect(Buffer.byteLength(a)).toBeLessThanOrEqual(MAX_RUN_NAME_BYTES);
+    expect(a).toMatch(/^main\/dashboard:x+~[0-9a-f]{16}$/);
+    expect(runNameFor(long)).toBe(a);
+    expect(runNameFor(`${long}y`)).not.toBe(a);
+    // exactly at the limit is kept as is
+    const exact = `agent:main:${"y".repeat(MAX_RUN_NAME_BYTES - "main/".length)}`;
+    expect(runNameFor(exact)).toBe(`main/${"y".repeat(MAX_RUN_NAME_BYTES - 5)}`);
+  });
+  test("multi-byte characters are never split", () => {
+    const n = runNameFor(`agent:main:${"é".repeat(100)}`);
+    expect(Buffer.byteLength(n)).toBeLessThanOrEqual(MAX_RUN_NAME_BYTES);
+    expect(n).not.toContain("\uFFFD");
+    expect(truncateBytes("aé", 2)).toBe("a");
+  });
+  test("control characters are replaced", () => {
+    expect(runNameFor("agent:main:a\nb\tc")).toBe("main/a_b_c");
+  });
+});
+
+describe("queue", () => {
+  function setup(statuses: Array<number | "throw">) {
+    const bodies: string[] = [];
+    let t = 1000;
+    const timers: Array<() => void> = [];
+    const q = new IngestQueue({
+      url: "http://x/ingest",
+      now: () => t,
+      setTimer: (fn) => timers.push(fn),
+      id: (() => {
+        let i = 0;
+        return () => `id${i++}`;
+      })(),
+      fetch: async (_u, init) => {
+        const s = statuses.shift() ?? 200;
+        if (s === "throw") throw new Error("down");
+        bodies.push(String(init.body));
+        return { ok: s >= 200 && s < 300, status: s };
+      },
+    });
+    return { q, bodies, timers, advance: (ms: number) => (t += ms) };
+  }
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  test("sends in order with id and ts", async () => {
+    const { q, bodies } = setup([]);
+    q.post([{ run: "a", n: 1 }, { run: "a", n: 2 }]);
+    await tick();
+    await tick();
+    const lines = bodies.join("").trim().split("\n").map((l) => JSON.parse(l));
+    expect(lines.map((l) => l.n)).toEqual([1, 2]);
+    expect(lines[0].id).toBe("id0");
+    expect(typeof lines[0].ts).toBe("string");
+    expect(q.length).toBe(0);
+  });
+  test("keeps the backlog while the daemon is down and backs off", async () => {
+    const { q, bodies, timers, advance } = setup(["throw", "throw"]);
+    q.post([{ n: 1 }]);
+    await tick();
+    expect(q.length).toBe(1);
+    q.post([{ n: 2 }]); // still inside the backoff: no send
+    await tick();
+    expect(bodies.length).toBe(0);
+    expect(timers.length).toBe(1);
+    advance(1100);
+    timers.shift()?.();
+    await tick();
+    expect(q.length).toBe(2); // second failure, backoff now 2 s
+    advance(1100);
+    await q.flush();
+    expect(bodies.length).toBe(0);
+    advance(1000);
+    await q.flush();
+    await tick();
+    const lines = bodies.join("").trim().split("\n").map((l) => JSON.parse(l).n);
+    expect(lines).toEqual([1, 2]);
+  });
+  test("a 400 drops the batch, a 500 keeps it", async () => {
+    const a = setup([400]);
+    a.q.post([{ n: 1 }]);
+    await tick();
+    expect(a.q.length).toBe(0);
+    expect(a.q.dropped).toBe(1);
+    const b = setup([500]);
+    b.q.post([{ n: 1 }]);
+    await tick();
+    expect(b.q.length).toBe(1);
+  });
+  test("the backlog is capped, oldest dropped", () => {
+    const q = new IngestQueue({ url: "x", maxBacklog: 3, fetch: () => new Promise(() => {}) });
+    q.post([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5 }]);
+    expect(q.length).toBe(3);
+    expect(q.dropped).toBe(2);
+  });
+  test("post never throws", () => {
+    const q = new IngestQueue({ url: "x", fetch: () => Promise.reject(new Error("x")) });
+    const cyclic: Json = {};
+    cyclic.self = cyclic;
+    expect(() => q.post([cyclic])).not.toThrow();
+  });
+});
+
+describe("state machine", () => {
+  function setup(extra: Partial<ConstructorParameters<typeof Adapter>[0]> = {}) {
+    const out: Json[] = [];
+    const inbox: string[] = [];
+    const a = new Adapter({
+      post: (m) => out.push(...m),
+      registerInbox: (run, _key, on) => inbox.push(`${on ? "+" : "-"}${run}`),
+      sessionUrl: (k) => `https://host/chat/${k}`,
+      ...extra,
+    });
+    const states = () => out.filter((m) => m.kind === "state").map((m) => (m.reason ? `${m.state}:${m.reason}` : m.state));
+    return { a, out, inbox, states };
+  }
+  const K = "agent:main:main";
+  const ctx = { sessionKey: K, agentId: "main", runId: "r1", modelId: "qwen", workspaceDir: "C:/w", trigger: "user" };
+
+  test("first prompt: start meta + idle, title, running, prompt additions", () => {
+    const { a, out, states, inbox } = setup();
+    const res = a.promptBuild({ prompt: "  \nFix the login bug\nmore" }, ctx);
+    expect(out[0]).toMatchObject({ kind: "run", run: "openclaw/main/main", expect: "30m", attrs: { agent: "qwen", surface: "openclaw", resume: "openclaw resume agent:main:main", turn_ended: false, cwd: "C:/w", session_url: "https://host/chat/agent:main:main" } });
+    expect(states()).toEqual(["idle", "running"]);
+    expect(out.find((m) => m.title)?.title).toBe("Fix the login bug");
+    expect(res?.appendSystemContext).toContain("openclaw/main/main");
+    expect(res?.appendSystemContext).toContain(GOAL_LINE);
+    expect(inbox).toEqual(["+openclaw/main/main"]);
+  });
+  test("a rebuilt prompt for the same runId reports nothing new", () => {
+    const { a, out } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    const n = out.length;
+    a.promptBuild({ prompt: "x" }, ctx);
+    expect(out.length).toBe(n);
+  });
+  test("goal gate: blocks the first exec once, never returns params; describe sets the goal", () => {
+    const { a, out } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    const r1 = a.toolCall({ toolName: "exec", params: { command: "ls" } }, ctx);
+    expect(r1).toEqual({ block: true, blockReason: GATE_REASON });
+    expect(a.toolCall({ toolName: "exec", params: { command: "ls" } }, ctx)).toBeUndefined();
+    expect(a.sessions.get(K)?.goalSet).toBe(false);
+    a.toolCall({ toolName: "exec", params: { command: 'claudash relay describe --title "t" --goal "g"' } }, ctx);
+    expect(a.sessions.get(K)?.goalSet).toBe(true);
+    // the system context stays the same all session (OpenClaw keeps the first one anyway)
+    expect(a.promptBuild({ prompt: "y" }, { ...ctx, runId: "r2" })?.appendSystemContext).toBe(a.systemContext(a.sessions.get(K)!));
+    const ev = out.filter((m) => m.kind === "event" && m.name === "tool_use");
+    expect(ev[0]).toMatchObject({ msg: "exec: ls", attrs: { tool: "exec" } });
+  });
+  test("the gate lets describe itself and read-only tools through, and is off for cron", () => {
+    const { a } = setup();
+    expect(a.toolCall({ toolName: "read", params: { path: "x" } }, ctx)).toBeUndefined();
+    expect(a.toolCall({ toolName: "exec", params: { command: "claudash relay describe --title t" } }, ctx)).toBeUndefined();
+    const c = { ...ctx, sessionKey: "agent:main:cron:j:run:1", trigger: "cron" };
+    expect(a.toolCall({ toolName: "exec", params: { command: "ls" } }, c)).toBeUndefined();
+    const off = setup({ goalGate: false });
+    expect(off.a.toolCall({ toolName: "exec", params: { command: "ls" } }, ctx)).toBeUndefined();
+  });
+  test("approvals: needs_input with the command, back to running, deduped across streams", () => {
+    const { a, states } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    a.toolCall({ toolName: "read", params: {} }, ctx);
+    a.agentEvent({ stream: "execution", runId: "r1", data: { approval: { id: "ap1", state: "pending" } } });
+    a.agentEvent({ stream: "approval", runId: "r1", sessionKey: K, data: { phase: "requested", status: "pending", approvalId: "ap1", command: "ssh localhost" } });
+    a.agentEvent({ stream: "execution", runId: "r1", data: { approval: { id: "ap1", state: "pending" } } });
+    a.toolCall({ toolName: "read", params: {} }, ctx); // no running while waiting
+    a.agentEvent({ stream: "execution", sessionKey: K, data: { approval: { id: "ap1", state: "resolved" } } });
+    a.agentEvent({ stream: "lifecycle", sessionKey: K, data: { phase: "approval-resolved", approvalId: "ap1" } }); // already resolved: ignored
+    expect(states()).toEqual(["idle", "running", "running", "needs_input:waiting for an approval", "needs_input:approve: ssh localhost", "running"]);
+  });
+  test("turn end: idle, error, stopped by you (either order), inbox re-registered", () => {
+    const { a, states, out, inbox } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    a.agentEnd({ success: true }, ctx);
+    a.promptBuild({ prompt: "x" }, { ...ctx, runId: "r2" });
+    a.agentEnd({ success: false, error: "provider 500" }, ctx);
+    a.promptBuild({ prompt: "x" }, { ...ctx, runId: "r3" });
+    a.runStopped({ sessions: [{ sessionKey: K }] });
+    a.agentEnd({ success: false, error: "x" }, ctx);
+    a.runStopped({ sessions: [{ sessionKey: K }] }); // after agent_end
+    expect(states()).toEqual(["idle", "running", "idle", "running", "error:provider 500", "running", "idle:stopped by you", "idle:stopped by you"]);
+    expect(out.filter((m) => (m.attrs as Json)?.turn_ended === true).length).toBe(3);
+    expect(inbox.filter((x) => x.startsWith("+")).length).toBe(4);
+    expect(out.find((m) => m.state === "error")?.level).toBe("error");
+  });
+  test("a provider error arrives as an assistant message with stopReason error", () => {
+    const { a, states } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    a.agentEnd({ success: true, messages: [{ role: "user" }, { role: "assistant", stopReason: "error", errorMessage: "LLM request rejected | 400" }] }, ctx);
+    a.promptBuild({ prompt: "x" }, { ...ctx, runId: "r2" });
+    a.agentEnd({ success: true, messages: [{ role: "assistant", stopReason: "aborted" }] }, ctx);
+    a.promptBuild({ prompt: "x" }, { ...ctx, runId: "r3" });
+    a.agentEnd({ success: true, messages: [{ role: "assistant", stopReason: "error" }, { role: "user" }] }, ctx); // an old error: not this turn
+    expect(states()).toEqual(["idle", "running", "error:LLM request rejected | 400", "running", "idle:stopped by you", "running", "idle"]);
+  });
+  test("a known session seen first after a restart is not re-titled", () => {
+    const { a, out } = setup();
+    a.promptBuild({ prompt: "later prompt", messages: [{ role: "user" }, { role: "assistant" }] }, ctx);
+    expect(out.some((m) => m.title)).toBe(false);
+    a.promptBuild({ prompt: "first", messages: [{ role: "user" }] }, { ...ctx, sessionKey: "agent:main:dashboard:n", runId: "q" });
+    expect(out.find((m) => m.title)?.title).toBe("first");
+  });
+  test("an approval still pending at turn end keeps needs_input", () => {
+    const { a, states } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    a.agentEvent({ stream: "approval", sessionKey: K, data: { phase: "requested", status: "pending", approvalId: "q", title: "Command approval requested" } });
+    a.agentEnd({ success: true }, ctx);
+    a.agentEvent({ stream: "approval", sessionKey: K, data: { phase: "resolved", approvalId: "q" } });
+    expect(states().slice(-3)).toEqual(["needs_input:approve: Command approval requested", "needs_input:approve: Command approval requested", "idle"]);
+  });
+  test("lazy creation: any hook for an unknown key creates the run first", () => {
+    const { a, states } = setup();
+    a.agentEnd({ success: true }, { sessionKey: "agent:main:dashboard:u1" });
+    expect(states()).toEqual(["idle", "idle"]);
+    expect(a.sessions.has("agent:main:dashboard:u1")).toBe(true);
+  });
+  test("session_start: new run; a new sessionId under the key resets title and goal", () => {
+    const { a, out } = setup();
+    a.sessionStart({ sessionId: "s1", sessionKey: K }, {});
+    a.promptBuild({ prompt: "first" }, ctx);
+    a.sessions.get(K)!.goalSet = true;
+    a.agentEnd({ success: true }, ctx);
+    a.sessionStart({ sessionId: "s1", sessionKey: K }, {}); // same: nothing
+    const n = out.length;
+    a.sessionStart({ sessionId: "s2", sessionKey: K }, {});
+    expect(out.length).toBe(n + 2);
+    expect(a.sessions.get(K)).toMatchObject({ titled: false, goalSet: false, sessionId: "s2" });
+  });
+  test("session_end: only deleted is done", () => {
+    const { a, states, inbox } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    a.agentEnd({ success: true }, ctx);
+    for (const r of ["new", "reset", "idle", "daily", "compaction", "shutdown", "restart"]) a.sessionEnd({ reason: r }, ctx);
+    expect(states().at(-1)).toBe("idle");
+    a.sessionEnd({ reason: "deleted" }, ctx);
+    expect(states().at(-1)).toBe("done");
+    expect(inbox.at(-1)).toBe("-openclaw/main/main");
+    expect(a.sessions.has(K)).toBe(false);
+  });
+  test("cron runs: surface cron, titled, done at turn end", () => {
+    const { a, out, states } = setup();
+    const c = { sessionKey: "agent:main:cron:nightly:run:r7", runId: "c1", trigger: "cron", jobId: "nightly" };
+    const res = a.promptBuild({ prompt: "Summarise the night" }, c);
+    expect(res?.appendSystemContext).not.toContain(GOAL_LINE);
+    expect(out[0]).toMatchObject({ run: "openclaw/main/cron:nightly:run:r7", attrs: { surface: "cron", cron_job: "nightly" } });
+    a.agentEnd({ success: true }, c);
+    expect(states()).toEqual(["idle", "running", "done"]);
+  });
+  test("model and effort: reported only on change", () => {
+    const { a, out } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    const n = out.length;
+    a.modelSeen({ sessionKey: K, model: "qwen" }, {});
+    expect(out.length).toBe(n);
+    a.modelSeen({ model: "qwen", reasoningEffort: "high" }, { sessionKey: K });
+    a.modelSeen({ model: "qwen", reasoningEffort: "high" }, { sessionKey: K });
+    a.modelSeen({ sessionKey: K, model: "claude-sonnet" }, {});
+    a.modelSeen({ model: "claude-sonnet", reasoningEffort: "off" }, { sessionKey: K });
+    expect(out.slice(n).map((m) => m.attrs)).toEqual([{ agent: "qwen", effort: "high" }, { agent: "claude-sonnet", effort: "high" }, { agent: "claude-sonnet", effort: null }]);
+    a.modelSeen({ sessionKey: "agent:main:unknown", model: "z" }, {});
+    expect(a.sessions.has("agent:main:unknown")).toBe(false);
+  });
+  test("subagents: owned by the parent, done/error on end, either hook order", () => {
+    const { a, out } = setup();
+    a.promptBuild({ prompt: "x" }, ctx);
+    a.subagentSpawned({ childSessionKey: "agent:main:subagent:c1", agentId: "main", label: "research X", mode: "run" }, { requesterSessionKey: K });
+    const child = out.filter((m) => m.run === "openclaw/main/subagent:c1");
+    expect(child[0]).toMatchObject({ owner: "openclaw/main/main", title: "research X", attrs: { surface: "subagent" } });
+    a.subagentEnded({ targetSessionKey: "agent:main:subagent:c1", outcome: "error", error: "boom" });
+    expect(out.at(-1)).toMatchObject({ run: "openclaw/main/subagent:c1", state: "error", reason: "boom", owner: "openclaw/main/main" });
+    // child hook first, spawn second
+    a.promptBuild({ prompt: "child task" }, { sessionKey: "agent:main:subagent:c2", runId: "x2" });
+    a.subagentSpawned({ childSessionKey: "agent:main:subagent:c2", mode: "session" }, { requesterSessionKey: K });
+    expect(a.sessions.get("agent:main:subagent:c2")).toMatchObject({ owner: "openclaw/main/main", oneShot: false });
+  });
+  test("exec env: CLAUDASH_OWNER per session, leaked ids blanked", () => {
+    const { a } = setup({ inheritedOwner: "relay/gw" });
+    expect(a.execEnv({ sessionKey: K }, {})).toEqual({ CLAUDASH_OWNER: "openclaw/main/main", CLAUDE_CODE_SESSION_ID: "", PI_SESSION_ID: "", CLAUDECODE: "" });
+    expect(a.execEnv({}, { sessionKey: "agent:b:main" }).CLAUDASH_OWNER).toBe("openclaw/b/main");
+    expect(a.execEnv({}, {}).CLAUDASH_OWNER).toBe("relay/gw");
+    expect(a.sessions.get(K)?.owner).toBe("relay/gw");
+  });
+  test("nudge targets", () => {
+    const { a } = setup();
+    expect(a.target("agent:main:main")).toEqual({ agentId: "main", sessionKey: "agent:main:main" });
+    expect(a.target("nonsense")).toBeUndefined();
+  });
+});
+
+describe("inbox", () => {
+  test("token, path, body; delivers to the decoded key", async () => {
+    const got: string[] = [];
+    const ib = startInbox("tok", async (k, t) => {
+      got.push(`${k}|${t}`);
+      return k !== "agent:main:fail";
+    }, (k) => k.startsWith("agent:"));
+    const url = await ib.urlFor("agent:main:dashboard:a b");
+    expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/nudge\/agent%3Amain%3Adashboard%3Aa%20b$/);
+    const post = (u: string, body: string, token = "tok") => fetch(u, { method: "POST", headers: { authorization: `Bearer ${token}` }, body }).then((r) => r.status);
+    expect(await post(url, JSON.stringify({ text: "hi" }))).toBe(204);
+    expect(got).toEqual(["agent:main:dashboard:a b|hi"]);
+    expect(await post(url, JSON.stringify({ text: "hi" }), "bad")).toBe(403);
+    expect(await post(url, "not json")).toBe(400);
+    expect(await post(url.replace(/nudge\/.*/, "nudge/zzz"), JSON.stringify({ text: "x" }))).toBe(404);
+    expect(await post(await ib.urlFor("agent:main:fail"), JSON.stringify({ text: "x" }))).toBe(503);
+    await ib.close();
+  });
+});
