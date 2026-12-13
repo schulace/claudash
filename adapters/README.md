@@ -173,3 +173,22 @@ printf '%s\n' \
 
 Move it into `agents/<agent>/` once it works. There it gets the shared
 state files and fast delivery.
+
+## OpenClaw: an adapter without a crate
+
+`adapters/openclaw/` is a TypeScript plugin that runs inside the OpenClaw
+gateway, which hosts every session in one process. It has no Rust crate:
+
+- it reports through the relay daemon's ingest (`POST 127.0.0.1:7702/ingest`),
+  one run per session key (`openclaw/<agentId>/<rest of key>`);
+- it gives each exec call its own session's `CLAUDASH_OWNER` through
+  OpenClaw's `resolve_exec_env` hook, not through `process.env`, and blanks
+  `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID` and `CLAUDECODE`, so no
+  `session_from_env` is needed;
+- it takes nudges through the daemon's generic `http-inbox` adapter: it
+  registers `{run, adapter: "http-inbox", address: {url, token}}` and serves
+  `POST /nudge/<urlencoded session key>` on 127.0.0.1.
+
+That is the pattern for any harness that can run code in-process and post
+JSON. [Its README](openclaw/README.md) has the setup, the hook mapping and
+the live test.
