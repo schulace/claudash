@@ -2,7 +2,7 @@
 
 Built and tested: every spec item except rename, adopt on fork and
 background-call tracking (see README "Not done"). Review items 1–10 are done,
-unit-tested (53 tests) and, where OpenClaw 2026.12.10 allows, checked live on a
+unit-tested (69 tests) and, where OpenClaw 2026.12.10 allows, checked live on a
 throwaway gateway (port 18703, state `~/.openclaw-w3`, mock model, fake daemon).
 
 ## Review findings (1–10)
@@ -20,10 +20,30 @@ throwaway gateway (port 18703, state `~/.openclaw-w3`, mock model, fake daemon).
 | 9 | `projectAttrsVia` caches failures | **Done** (`src/project.ts`: failures and empty answers are asked again), unit-tested. |
 | 10 | Skill: cron runs unregister their inbox | **Done** (`skills/claudash/SKILL.md`, "Cron runs"). Live: the cron run registers, then `address: null` at its end. |
 
+## Re-review round 2 (`~/prog/openclaw_config/local/agents/w3-review-report.md`)
+
+All fixed, each with a regression test (`describe("re-review round 2")` in `test/unit.test.ts`; all fail on the previous code). Scenarios 1–14 rerun live: same results as before.
+
+| # | Fix |
+|---|---|
+| M1+M2 | `Adapter.ensure` is a real start (clears `finished`: `promptBuild`, `toolCall`, `sessionStart`, a spawned child); the end-of-turn paths (`agentEnd`, approval events, `execEnv`, the parent in `subagentSpawned`) use `live()`, which returns nothing for a finished key. Live (11): `sessions.delete` → `done`, then nothing, no new register. |
+| M3 | Only `run_stopped` reads "stopped by you". Other aborts: subagent quiet (as before), cron → `error`, main session → `idle:aborted`, or `error` if the text says timeout. Live (10): chat.abort still `idle:stopped by you`. |
+| M4 | `deliver` takes one 4 s deadline at entry; `steerActiveRun` is raced against 2 s (`within`), then the session event gets what is left. Test: steer never answers → 204 after ~2 s; steer and event both hang → under 4.6 s. A steer that finally lands after the 2 s may double a nudge (accepted). |
+| M5 | `session_end deleted` for a key with no state: unregister only, no state posted (`forget`); the key is marked finished. Side effect: an idle session swept by the TTL and then deleted stays `idle` on the dashboard until it expires. `subagent_ended` for an unknown key still posts (it carries a real outcome). |
+| L1 | `compacting` cleared by the next `promptBuild`. |
+| L2 | A subagent is one-shot only when `parents` info says mode ≠ session; unknown → not one-shot (`subagent_ended` ends it). |
+| L3 | `stopped` starts `true`, `gateway_start` sets it false: no listener, no registration before it. Unregisters (`on=false`) go out also while stopping (best effort: the process may exit first; they need no listener). Registrations stay held back. |
+| L4 | Token: written to a temp file, then `linkSync` (first starter wins, others read its token; EEXIST + a corrupt file → rename); exactly 48 hex accepted; `loadToken` skipped (random token) when `registrationMode !== "full"` (the field exists in 2026.12.10: `full`, `cli-metadata`, `tool-discovery`, …). |
+| L5 | README: 18769 is for the real gateway only, test gateways set `inboxPort`. Checked: `test/stack.sh` (the only gateway config; `live.sh`, `live-restart.sh`, `drive.sh` use it) sets 18779; every `register()` in the unit tests uses a free port or 0 (or never reaches `gateway_start`). |
+| L6 | `startInbox` retries a taken fixed port 3× at 250 ms before a random one (a replaced plugin's old listener closes a moment after the new one starts). |
+| L7 | A permanent listen failure is logged once (`claudash: nudge inbox not listening: …`), the cached inbox is dropped, and the next registration listens again. Tested by patching `http.Server.prototype.listen`. |
+
+Not rerun live this round: `test/live-restart.sh` (the restart path; token reuse and same-address-after-restart are unit-tested) and the graceful `gateway_stop`.
+
 ## Running the tests
 
 ```bash
-bun test adapters/openclaw/test/unit.test.ts            # 53 tests
+bun test adapters/openclaw/test/unit.test.ts            # 69 tests
 # live (never touches ~/.openclaw or the real daemon; state in ~/.openclaw-w3)
 nohup claudash relay run --service --title "openclaw adapter mock+fake daemon" --goal "..." -- env STACK=services bash adapters/openclaw/test/stack.sh >/tmp/w3/services.log 2>&1 &
 nohup claudash relay run --service --title "openclaw adapter live gateway" --goal "..." -- env STACK=gateway bash adapters/openclaw/test/stack.sh >/tmp/w3/gw.log 2>&1 &

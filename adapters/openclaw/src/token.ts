@@ -5,34 +5,54 @@
 // after each session's next re-registration).
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const VALID = /^[0-9a-f]{32,}$/;
+const BYTES = 24;
+/** Exactly the length we generate: a partly written file is not a token. */
+const VALID = new RegExp(`^[0-9a-f]{${BYTES * 2}}$`);
+
+function read(file: string): string | undefined {
+  try {
+    const t = readFileSync(file, "utf8").trim();
+    return VALID.test(t) ? t : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function loadToken(stateDir: string | undefined): string {
-  if (stateDir) {
-    const dir = join(stateDir, "claudash");
-    const file = join(dir, "inbox-token");
+  if (!stateDir) return randomBytes(BYTES).toString("hex");
+  const dir = join(stateDir, "claudash");
+  const file = join(dir, "inbox-token");
+  const have = read(file);
+  if (have) return have;
+  const t = randomBytes(BYTES).toString("hex");
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(tmp, `${t}\n`, { mode: 0o600 });
     try {
-      const t = readFileSync(file, "utf8").trim();
-      if (VALID.test(t)) return t;
+      chmodSync(tmp, 0o600);
     } catch {
-      // not there yet
+      // Windows: the profile's ACL is what protects it
     }
-    const t = randomBytes(24).toString("hex");
     try {
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(file, `${t}\n`, { mode: 0o600 });
-      try {
-        chmodSync(file, 0o600);
-      } catch {
-        // Windows: the profile's ACL is what protects it
-      }
-    } catch {
-      // keep the in-memory token
+      // The first process to publish wins; the others read its token.
+      linkSync(tmp, file);
+    } catch (e) {
+      const other = (e as { code?: string })?.code === "EEXIST" ? read(file) : undefined;
+      if (other) return other;
+      renameSync(tmp, file); // a corrupt file, or no hard links here
     }
-    return t;
+  } catch {
+    // keep the in-memory token
+  } finally {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // renamed away, or never written
+    }
   }
-  return randomBytes(24).toString("hex");
+  return t;
 }

@@ -60,6 +60,16 @@ function safe<A extends unknown[], R>(f: (...a: A) => R, log?: (m: string) => vo
   };
 }
 
+/** `p`, or undefined after `ms`: a hung call must not eat the whole answer budget (a late rejection is swallowed). */
+function within<T>(ms: number, p: T | Promise<T>): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((r) => {
+    timer = setTimeout(() => r(undefined), ms);
+    timer.unref?.();
+  });
+  return Promise.race([Promise.resolve(p), late]).finally(() => clearTimeout(timer));
+}
+
 /** Idle sessions are swept this often (Adapter.sweep drops those idle for its TTL). */
 const SWEEP_MS = 10 * 60_000;
 
@@ -108,21 +118,40 @@ export function register(api: Api): void {
   } catch {
     stateDir = undefined;
   }
-  const token = loadToken(stateDir);
+  // Only a full registration serves hooks (the others just describe the plugin): leave the token file alone then.
+  const token = loadToken((api.registrationMode ?? "full") === "full" ? stateDir : undefined);
   const port = Number.isInteger(cfg.inboxPort) && (cfg.inboxPort as number) >= 0 && (cfg.inboxPort as number) < 65536 ? (cfg.inboxPort as number) : DEFAULT_PORT;
   let inbox: Inbox | undefined;
-  let stopped = false;
+  // Until gateway_start the plugin runtime isn't active: no listener, no registrations.
+  let stopped = true;
   const getInbox = () => {
     inbox ??= startInbox(token, (key, text) => deliver(key, text), (key) => adapter.target(key) !== undefined, port);
     return inbox;
   };
+  // A listen that fails for good is logged once and forgotten, so a later call tries again.
+  let listenFailed = false;
+  async function nudgeUrl(key: string): Promise<string> {
+    const ib = getInbox();
+    try {
+      const url = await ib.urlFor(key);
+      listenFailed = false;
+      return url;
+    } catch (e) {
+      if (inbox === ib) inbox = undefined;
+      if (!listenFailed) log(`claudash: nudge inbox not listening: ${(e as Error)?.message ?? e}`);
+      listenFailed = true;
+      throw e;
+    }
+  }
 
   // One run's register/unregister calls go out in order.
   const serial = new Serial();
   async function registerInbox(run: string, key: string, on: boolean): Promise<void> {
-    if (stopped) return; // the gateway is going down: the daemon keeps the address for the next start
+    // Going down: the daemon keeps the addresses for the next start, but a run
+    // that ended for good (unregister) is still told; that needs no listener.
+    if (stopped && on) return;
     try {
-      const address = on ? { url: await getInbox().urlFor(key), token } : null;
+      const address = on ? { url: await nudgeUrl(key), token } : null;
       await fetch(inboxUrl, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -138,8 +167,11 @@ export function register(api: Api): void {
   async function deliver(key: string, text: string): Promise<boolean> {
     const t = adapter.target(key);
     if (!t) return false;
+    // The daemon gives an inbox 5 s (http_inbox.rs DELIVER_BUDGET): one
+    // deadline for the whole answer, taken here, well inside it.
+    const deadline = Date.now() + 4000;
     try {
-      const r = await api.session?.workflow?.steerActiveRun?.({ sessionKey: key, text, displayText: text });
+      const r = await within(2000, api.session?.workflow?.steerActiveRun?.({ sessionKey: key, text, displayText: text }));
       if (r?.steered) {
         adapter.note(key, "nudge", text, { via: "steer" });
         return true;
@@ -147,10 +179,8 @@ export function register(api: Api): void {
     } catch {
       // fall through to a new turn
     }
-    // The daemon gives an inbox 5 s (http_inbox.rs DELIVER_BUDGET): answer well inside it.
     // Just after a gateway start the agent database may still be preparing
     // ("Retry the request shortly", seen live): retry within the budget.
-    const deadline = Date.now() + 4000;
     try {
       for (;;) {
         const receipt = api.runtime?.system?.enqueueSessionEvent?.(text, { agentId: t.agentId, sessionKey: key });

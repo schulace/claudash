@@ -1,7 +1,8 @@
 // bun test adapters/openclaw/test/unit.test.ts
 import { describe, expect, test } from "bun:test";
 import { Adapter, GATE_REASON, GOAL_LINE } from "../src/adapter.ts";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { register } from "../index.ts";
@@ -231,7 +232,7 @@ describe("state machine", () => {
     a.agentEnd({ success: true, messages: [{ role: "assistant", stopReason: "aborted" }] }, ctx);
     a.promptBuild({ prompt: "x" }, { ...ctx, runId: "r3" });
     a.agentEnd({ success: true, messages: [{ role: "assistant", stopReason: "error" }, { role: "user" }] }, ctx); // an old error: not this turn
-    expect(states()).toEqual(["idle", "running", "error:LLM request rejected | 400", "running", "idle:stopped by you", "running", "idle"]);
+    expect(states()).toEqual(["idle", "running", "error:LLM request rejected | 400", "running", "idle:aborted", "running", "idle"]); // no run_stopped: not "stopped by you"
   });
   test("a known session seen first after a restart is not re-titled", () => {
     const { a, out } = setup();
@@ -388,15 +389,13 @@ describe("state machine", () => {
     expect(out.slice(n).map((m) => m.state).filter(Boolean)).toEqual(["idle", "running"]);
     expect(out.slice(n).some((m) => m.title)).toBe(false);
   });
-  test("deleted / ended sessions we hold no state for still end, and forget their inbox", () => {
+  test("deleted sessions we hold no state for only forget their inbox; failed subagents are reported", () => {
     const { a, out, inbox } = setup();
     a.sessionEnd({ sessionKey: "agent:main:dashboard:old", reason: "deleted" }, {});
     a.subagentEnded({ targetSessionKey: "agent:main:subagent:gone", outcome: "timeout" });
     a.sessionEnd({ sessionKey: "agent:main:dashboard:old2", reason: "idle" }, {}); // not deleted: nothing
-    expect(out).toEqual([
-      expect.objectContaining({ run: "openclaw/main/dashboard:old", kind: "state", state: "done" }),
-      expect.objectContaining({ run: "openclaw/main/subagent:gone", kind: "state", state: "error", reason: "timed out" }),
-    ]);
+    // a deleted session: only the inbox goes (its run may be done or an error already); a failed subagent is reported
+    expect(out).toEqual([expect.objectContaining({ run: "openclaw/main/subagent:gone", kind: "state", state: "error", reason: "timed out" })]);
     expect(inbox).toEqual(["-openclaw/main/dashboard:old", "-openclaw/main/subagent:gone"]);
   });
   test("a repeated session_end for a deleted session ends it once", () => {
@@ -467,7 +466,7 @@ const freePort = (): number => {
 };
 
 // A whole plugin instance against a fake daemon and a fake OpenClaw api.
-function boot(stateDir: string, port: number, extra: Record<string, unknown> = {}) {
+function boot(stateDir: string, port: number, extra: Record<string, unknown> = {}, start = true) {
   const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
   const daemon = Bun.serve({
     port: 0,
@@ -496,7 +495,7 @@ function boot(stateDir: string, port: number, extra: Record<string, unknown> = {
     },
   };
   register(api);
-  hooks.gateway_start?.({}, {});
+  if (start) hooks.gateway_start?.({}, {});
   const registrations = () => posts.filter((p) => p.path === "/inbox").map((p) => p.body as { run: string; address: { url: string; token: string } | null });
   return { api, hooks, events, posts, registrations, stop: async () => { await hooks.gateway_stop?.({}, {}); daemon.stop(true); } };
 }
@@ -721,6 +720,7 @@ describe("review item 7: one run's inbox calls keep their order", () => {
         agent: { events: { registerAgentEventSubscription() {} } },
         on: (n: string, h: (e: Record<string, unknown>, c: Record<string, unknown>) => unknown) => void (hooks[n] = h),
       });
+      hooks.gateway_start?.({}, {});
       const c = { sessionKey: "agent:main:cron:j:run:2", agentId: "main", runId: "r", trigger: "cron" };
       hooks.before_prompt_build({ prompt: "x", messages: [] }, c); // registers (slow)
       await new Promise((r) => setTimeout(r, 40)); // the daemon is busy with it
@@ -781,5 +781,303 @@ describe("review item 9: projectAttrsVia doesn't cache failures or empty answers
     expect(await f("C:/w")).toEqual({});
     expect(await f("C:/w")).toEqual({});
     expect(n).toBe(2);
+  });
+});
+
+describe("re-review round 2", () => {
+  const K = "agent:main:main";
+  const ctx = { sessionKey: K, agentId: "main", runId: "r1", trigger: "user" };
+  function setup(extra: Partial<ConstructorParameters<typeof Adapter>[0]> = {}) {
+    const out: Json[] = [];
+    const inbox: string[] = [];
+    const a = new Adapter({ post: (m) => out.push(...m), registerInbox: (run, _k, on) => inbox.push(`${on ? "+" : "-"}${run}`), ...extra });
+    const states = (run?: string) => out.filter((m) => m.kind === "state" && (!run || m.run === run)).map((m) => (m.reason ? `${m.state}:${m.reason}` : (m.state as string)));
+    return { a, out, inbox, states };
+  }
+
+  describe("M1/M2: an end-of-turn hook after the run finished doesn't resurrect it", () => {
+    const T = "agent:main:subagent:t1";
+    const TR = "openclaw/main/subagent:t1";
+    test("subagent_ended(timeout) before agent_end(aborted): the run stays an error, no new idle, no inbox", () => {
+      const { a, states, inbox } = setup();
+      a.subagentSpawned({ childSessionKey: T, mode: "run" }, { requesterSessionKey: K });
+      const c = { sessionKey: T, runId: "t" };
+      a.promptBuild({ prompt: "work" }, c);
+      a.subagentEnded({ targetSessionKey: T, outcome: "timeout" });
+      a.agentEnd({ success: false, error: "aborted", messages: [{ role: "assistant", stopReason: "aborted" }] }, c);
+      expect(states(TR)).toEqual(["idle", "running", "error:timed out"]);
+      expect(inbox.filter((x) => x.endsWith(TR))).toEqual([`+${TR}`, `-${TR}`]);
+    });
+    test("agent_end and a second session_end after session_end(deleted)", () => {
+      const { a, states, inbox } = setup();
+      a.promptBuild({ prompt: "x", messages: [] }, ctx);
+      a.sessionEnd({ sessionKey: K, reason: "deleted" }, ctx);
+      a.agentEnd({ success: true }, ctx);
+      a.sessionEnd({ sessionKey: K, reason: "deleted" }, ctx);
+      expect(states()).toEqual(["idle", "running", "done"]);
+      expect(inbox).toEqual(["+openclaw/main/main", "-openclaw/main/main"]);
+      expect(a.sessions.size).toBe(0);
+    });
+    test("late approval events and exec env don't resurrect it either", () => {
+      const { a, states } = setup();
+      a.promptBuild({ prompt: "x", messages: [] }, ctx);
+      a.sessionEnd({ sessionKey: K, reason: "deleted" }, ctx);
+      a.agentEvent({ stream: "lifecycle", sessionKey: K, data: { phase: "waiting-approval", approvalId: "q" } });
+      expect(a.execEnv({}, ctx).CLAUDASH_OWNER).toBe("openclaw/main/main");
+      expect(states()).toEqual(["idle", "running", "done"]);
+      expect(a.sessions.size).toBe(0);
+    });
+    test("only promptBuild, toolCall and sessionStart start it again", () => {
+      for (const start of [
+        (a: Adapter) => a.promptBuild({ prompt: "again", messages: [] }, { ...ctx, runId: "r2" }),
+        (a: Adapter) => a.toolCall({ toolName: "read", params: {} }, ctx),
+        (a: Adapter) => a.sessionStart({ sessionId: "s2" }, ctx),
+      ]) {
+        const { a, states, inbox } = setup();
+        a.promptBuild({ prompt: "x", messages: [] }, ctx);
+        a.sessionEnd({ sessionKey: K, reason: "deleted" }, ctx);
+        start(a);
+        expect(states().slice(3, 4)).toEqual(["idle"]);
+        expect(inbox.filter((x) => x.startsWith("+"))).toHaveLength(2);
+        a.agentEnd({ success: true }, ctx); // and its end of turn counts again
+        expect(states().at(-1)).toBe("idle");
+      }
+    });
+  });
+
+  describe("M3: an abort that isn't a user stop", () => {
+    const aborted = [{ role: "assistant", stopReason: "aborted" }];
+    test("a cron run that timed out or was aborted without run_stopped ends as error", () => {
+      for (const error of ["cron job timed out after 60s", "aborted", undefined]) {
+        const { a, states } = setup();
+        const c = { sessionKey: "agent:main:cron:j:run:r1", agentId: "main", runId: "c", trigger: "cron" };
+        a.promptBuild({ prompt: "x", messages: [] }, c);
+        a.agentEnd({ success: false, error, messages: aborted }, c);
+        expect(states().at(-1)).toBe(`error:${error ?? "aborted"}`);
+        expect(states().join()).not.toContain("stopped by you");
+      }
+    });
+    test("a cron run stopped by the user (run_stopped) is done, stopped by you", () => {
+      const { a, states } = setup();
+      const c = { sessionKey: "agent:main:cron:j:run:r1", agentId: "main", runId: "c", trigger: "cron" };
+      a.promptBuild({ prompt: "x", messages: [] }, c);
+      a.runStopped({ sessions: [{ sessionKey: c.sessionKey }] });
+      a.agentEnd({ success: false, error: "aborted", messages: aborted }, c);
+      expect(states().at(-1)).toBe("done:stopped by you");
+    });
+    test("a main session abort without run_stopped is 'aborted', a timeout an error; a user stop in either order is 'stopped by you'", () => {
+      const m = setup();
+      m.a.promptBuild({ prompt: "x", messages: [] }, ctx);
+      m.a.agentEnd({ success: false, messages: aborted }, ctx);
+      expect(m.states().at(-1)).toBe("idle:aborted");
+      m.a.promptBuild({ prompt: "x", messages: [] }, { ...ctx, runId: "r2" });
+      m.a.agentEnd({ success: false, error: "request timed out", messages: aborted }, ctx);
+      expect(m.states().at(-1)).toBe("error:request timed out");
+      m.a.promptBuild({ prompt: "x", messages: [] }, { ...ctx, runId: "r3" });
+      m.a.agentEnd({ success: false, messages: aborted }, ctx);
+      m.a.runStopped({ sessions: [{ sessionKey: K }] }); // after agent_end
+      expect(m.states().at(-1)).toBe("idle:stopped by you");
+    });
+  });
+
+  test("M5: session_end(deleted) for a key we hold no state for posts no state, only unregisters", () => {
+    const k = "agent:main:cron:j:run:r9";
+    const first = setup();
+    first.a.promptBuild({ prompt: "x", messages: [] }, { sessionKey: k, agentId: "main", runId: "c", trigger: "cron" });
+    first.a.agentEnd({ success: false, error: "boom" }, { sessionKey: k, agentId: "main" });
+    expect(first.states().at(-1)).toBe("error:boom");
+    const second = setup(); // gateway restarted: `finished` is gone
+    second.a.sessionEnd({ sessionKey: k, reason: "deleted" }, { agentId: "main" });
+    expect(second.out).toEqual([]);
+    expect(second.inbox).toEqual(["-openclaw/main/cron:j:run:r9"]);
+    // and a late end-of-turn hook for it afterwards doesn't bring it back
+    second.a.agentEnd({ success: true }, { sessionKey: k, agentId: "main" });
+    expect(second.out).toEqual([]);
+  });
+
+  test("L1: compacting without a successor is cleared by the next promptBuild, so a later /new resets", () => {
+    const { a } = setup();
+    a.sessionStart({ sessionId: "s1" }, { ...ctx, sessionId: "s1" });
+    a.promptBuild({ prompt: "x", messages: [] }, { ...ctx, sessionId: "s1" });
+    a.toolCall({ toolName: "exec", params: { command: "claudash relay describe --title t --goal g" } }, ctx);
+    a.agentEnd({ success: true }, ctx);
+    a.sessionEnd({ sessionKey: K, reason: "compaction" }, ctx); // in place: no successor, no session_start
+    expect(a.sessions.get(K)?.compacting).toBe(true);
+    a.promptBuild({ prompt: "more", messages: [{ role: "assistant" }] }, { ...ctx, runId: "r2", sessionId: "s1" });
+    expect(a.sessions.get(K)?.compacting).toBe(false);
+    a.agentEnd({ success: true }, ctx);
+    a.sessionStart({ sessionId: "s2" }, { ...ctx, sessionId: "s2" }); // /new
+    expect(a.sessions.get(K)?.goalSet).toBe(false);
+  });
+
+  test("L2: a subagent with no parent info is not one-shot; with subagentMode it follows the mode", () => {
+    const { a, states } = setup();
+    const k = "agent:main:subagent:thread1";
+    const c = { sessionKey: k, runId: "a" };
+    a.promptBuild({ prompt: "x", messages: [] }, c);
+    a.agentEnd({ success: true }, c);
+    a.promptBuild({ prompt: "y", messages: [] }, { ...c, runId: "b" });
+    expect(states("openclaw/main/subagent:thread1")).toEqual(["idle", "running", "idle", "running"]); // never "done"
+    const r = setup();
+    r.a.subagentSpawned({ childSessionKey: "agent:main:subagent:one", mode: "run" }, { requesterSessionKey: K });
+    r.a.promptBuild({ prompt: "x", messages: [] }, { sessionKey: "agent:main:subagent:one", runId: "o" });
+    r.a.agentEnd({ success: true }, { sessionKey: "agent:main:subagent:one" });
+    expect(r.states("openclaw/main/subagent:one").at(-1)).toBe("done");
+  });
+
+  describe("plugin level", () => {
+    const post = (url: string, token: string) => fetch(url, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ text: "x" }) });
+    const addr = (p: ReturnType<typeof boot>) => p.registrations().filter((r) => r.address).at(-1)?.address as { url: string; token: string };
+
+    test("M4: a steer that hangs is raced against 2 s; the whole answer stays under the daemon's 5 s", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "claudash-m4-"));
+      try {
+        const p = boot(dir, 0);
+        p.api.session.workflow.steerActiveRun = () => new Promise(() => {}) as never; // never answers
+        p.hooks.before_prompt_build({ prompt: "hi", messages: [] }, ctx);
+        await settle();
+        const reg = addr(p);
+        let t0 = Date.now();
+        expect((await post(reg.url, reg.token)).status).toBe(204); // the session event takes it
+        expect(Date.now() - t0).toBeGreaterThan(1800);
+        expect(Date.now() - t0).toBeLessThan(3000);
+        expect(p.events).toHaveLength(1);
+        // steer hangs and the session event never answers either: one deadline, not 2 s + 4 s
+        p.api.runtime.system.enqueueSessionEvent = () => ({ accepted: new Promise(() => {}) });
+        t0 = Date.now();
+        const r = await post(reg.url, reg.token);
+        expect(r.status).toBe(204); // accepted-by-timeout, as before
+        expect(Date.now() - t0).toBeLessThan(4600);
+        // a steer that answers in time still wins
+        p.api.session.workflow.steerActiveRun = (async () => ({ steered: true })) as never;
+        t0 = Date.now();
+        expect((await post(reg.url, reg.token)).status).toBe(204);
+        expect(Date.now() - t0).toBeLessThan(500);
+        await p.stop();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 20_000);
+
+    test("L3: no listener and no registration before gateway_start; unregisters still go out while stopping", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "claudash-l3-"));
+      const port = freePort();
+      try {
+        const p = boot(dir, port, {}, false);
+        const up = () => fetch(`http://127.0.0.1:${port}/nudge/x`, { method: "POST" }).then(() => true, () => false);
+        p.hooks.before_prompt_build({ prompt: "hi", messages: [] }, ctx);
+        await settle();
+        expect(await up()).toBe(false);
+        expect(p.registrations()).toEqual([]);
+        p.hooks.gateway_start({}, {});
+        p.hooks.agent_end({ success: true, messages: [] }, ctx);
+        await settle();
+        expect(p.registrations().at(-1)?.address).toBeTruthy();
+        await p.hooks.gateway_stop({}, {});
+        const n = p.registrations().length;
+        p.hooks.session_end({ reason: "deleted", sessionKey: K }, ctx); // deleted while the gateway stops
+        await settle();
+        expect(p.registrations().length).toBe(n + 1);
+        expect(p.registrations().at(-1)?.address).toBeNull();
+        // a plain re-registration is still held back while stopped
+        p.hooks.before_prompt_build({ prompt: "hi", messages: [] }, { ...ctx, runId: "r2" });
+        await settle();
+        expect(p.registrations().length).toBe(n + 1);
+        await p.stop();
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("L4: the token file: exactly 48 hex, tmp + link, no temp files left, a partial file is replaced", () => {
+      const dir = mkdtempSync(join(tmpdir(), "claudash-l4-"));
+      try {
+        const file = join(dir, "claudash", "inbox-token");
+        const t = loadToken(dir);
+        expect(readdirSync(join(dir, "claudash"))).toEqual(["inbox-token"]);
+        expect(loadToken(dir)).toBe(t);
+        // a half-written file (32..47 chars) is not a token
+        writeFileSync(file, `${t.slice(0, 40)}\n`);
+        const t2 = loadToken(dir);
+        expect(t2).toMatch(/^[0-9a-f]{48}$/);
+        expect(t2).not.toBe(t);
+        expect(readFileSync(file, "utf8").trim()).toBe(t2);
+        // two starts racing on an empty dir end up with the same token
+        const d2 = mkdtempSync(join(tmpdir(), "claudash-l4-"));
+        try {
+          const [x, y] = [loadToken(d2), loadToken(d2)];
+          expect(x).toBe(y);
+          expect(readdirSync(join(d2, "claudash"))).toEqual(["inbox-token"]);
+        } finally {
+          rmSync(d2, { recursive: true, force: true });
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+    test("L4: a registration that isn't 'full' doesn't touch the token file", () => {
+      const dir = mkdtempSync(join(tmpdir(), "claudash-l4b-"));
+      try {
+        register({ registrationMode: "cli-metadata", pluginConfig: {}, runtime: { state: { resolveStateDir: () => dir } }, logger: {}, agent: { events: { registerAgentEventSubscription() {} } }, on() {} });
+        expect(existsSync(join(dir, "claudash"))).toBe(false);
+        register({ registrationMode: "full", pluginConfig: {}, runtime: { state: { resolveStateDir: () => dir } }, logger: {}, agent: { events: { registerAgentEventSubscription() {} } }, on() {} });
+        expect(existsSync(join(dir, "claudash", "inbox-token"))).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("L6: a taken fixed port is tried again briefly (a replaced plugin's listener closing) before a random one", async () => {
+      const port = freePort();
+      const old = startInbox("t", async () => true, () => true, port);
+      await old.urlFor("k");
+      const next = startInbox("t", async () => true, () => true, port, { times: 6, ms: 100 });
+      setTimeout(() => void old.close(), 250);
+      expect(await next.urlFor("k")).toStartWith(`http://127.0.0.1:${port}/`);
+      await next.close();
+      // still taken after the retries: a random port
+      const hold = startInbox("t", async () => true, () => true, port);
+      await hold.urlFor("k");
+      const other = startInbox("t", async () => true, () => true, port, { times: 1, ms: 10 });
+      const url = await other.urlFor("k");
+      expect(url).not.toContain(`:${port}/`);
+      await other.close();
+      await hold.close();
+    });
+
+    test("L7: a listen that fails for good is logged once, and the next registration tries again", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "claudash-l7-"));
+      const realListen = http.Server.prototype.listen;
+      let fail = true;
+      // biome-ignore lint/suspicious/noExplicitAny: test double
+      (http.Server.prototype as any).listen = function (this: http.Server, ...args: unknown[]) {
+        if (!fail) return (realListen as (...a: unknown[]) => http.Server).apply(this, args);
+        queueMicrotask(() => this.emit("error", Object.assign(new Error("listen EPERM"), { code: "EPERM" })));
+        return this;
+      };
+      try {
+        const p = boot(dir, 0);
+        const warns: string[] = [];
+        p.api.logger.warn = (m: string) => void warns.push(m);
+        for (let i = 1; i <= 3; i++) {
+          p.hooks.before_prompt_build({ prompt: "hi", messages: [] }, { ...ctx, runId: `f${i}` });
+          p.hooks.agent_end({ success: true, messages: [] }, ctx); // each turn end registers again
+          await settle();
+        }
+        expect(warns.filter((w) => w.includes("not listening"))).toHaveLength(1);
+        expect(p.registrations()).toEqual([]);
+        fail = false;
+        p.hooks.before_prompt_build({ prompt: "hi", messages: [] }, { ...ctx, runId: "ok" });
+        p.hooks.agent_end({ success: true, messages: [] }, ctx);
+        await settle();
+        const reg = addr(p);
+        expect(reg?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/nudge\//);
+        expect((await post(reg.url, reg.token)).status).toBe(204);
+        await p.stop();
+      } finally {
+        http.Server.prototype.listen = realListen;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 });

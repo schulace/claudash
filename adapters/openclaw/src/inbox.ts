@@ -29,7 +29,12 @@ export function nudgePath(sessionKey: string): string {
 
 export const DEFAULT_PORT = 18769;
 
-export function startInbox(token: string, deliver: Deliver, known: (key: string) => boolean, port = DEFAULT_PORT): Inbox {
+/**
+ * `retry`: how often a taken fixed port is tried again (every `retryMs`)
+ * before a random one: a plugin replacement closes the old listener a moment
+ * after the new one starts.
+ */
+export function startInbox(token: string, deliver: Deliver, known: (key: string) => boolean, port = DEFAULT_PORT, retry = { times: 3, ms: 250 }): Inbox {
   let server: Server | undefined;
   const make = () =>
     createServer((req, res) => {
@@ -97,10 +102,19 @@ export function startInbox(token: string, deliver: Deliver, known: (key: string)
       });
       server.unref();
     });
-  const base = listen(port).catch((e: { code?: string }) => {
-    if (port !== 0 && (e?.code === "EADDRINUSE" || e?.code === "EACCES")) return listen(0);
-    throw e;
-  });
+  const taken = (e: { code?: string }) => e?.code === "EADDRINUSE" || e?.code === "EACCES";
+  const fixed = async (): Promise<string> => {
+    for (let i = 0; ; i++) {
+      try {
+        return await listen(port);
+      } catch (e) {
+        if (port === 0 || !taken(e as { code?: string })) throw e;
+        if (i >= retry.times) return listen(0);
+        await new Promise((r) => setTimeout(r, retry.ms));
+      }
+    }
+  };
+  const base = fixed();
   base.catch(() => {});
   return {
     token,

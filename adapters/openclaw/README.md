@@ -72,7 +72,7 @@ uses is `@experimental`. Re-run the tests before bumping it.
 |---|---|---|
 | `ingestUrl` | `$CLAUDASH_RELAY_INGEST`, else `http://127.0.0.1:7702/ingest` | Where to post |
 | `inboxUrl` | `ingestUrl` with `/inbox` | Where to register the nudge inbox |
-| `inboxPort` | `18769` | Loopback port of the nudge inbox; a random one if it is taken, `0` = always random |
+| `inboxPort` | `18769` | Loopback port of the nudge inbox; a random one if it is taken (after a few retries), `0` = always random. The default is for **the real gateway only**: any other gateway (a test one, another state dir, hence another token) must set its own `inboxPort`, or it takes 18769 while the real one is down and the daemon's addresses for the real runs answer 403 (3 strikes and the daemon forgets them). `test/stack.sh` uses 18779. |
 | `claudashBin` | `$CLAUDASH_BIN`, else `claudash` | For `relay project` |
 | `sessionUrlBase` | none | Origin of the Control UI; with it each run gets a `session_url` (`buildControlUiSessionPath`). claudash links https only |
 | `controlUiBasePath` | `gateway.controlUi.basePath` | Control UI base path |
@@ -94,7 +94,7 @@ an OpenClaw upgrade.
 | tool call event | `before_tool_call` |
 | needs input / back to running | agent events: `lifecycle` `waiting-approval`/`approval-resolved` and `approval`/`execution` (OpenClaw's own exec approvals); for plugin approvals, the asking plugin's stream (below) |
 | idle, error, `turn_ended:true` | `agent_end`; a provider failure is an assistant message with `stopReason: "error"`, not `success: false` |
-| "stopped by you" | `run_stopped` (before or after `agent_end`) |
+| "stopped by you" | `run_stopped` (before or after `agent_end`), and only that: an abort without it reads "aborted" (a main session), or ends as `error` (a cron run, or any run whose error says timeout); a subagent's timeout is left to `subagent_ended` |
 | done | `session_end` with reason `deleted`; cron runs and one-shot subagents at the end of their turn; `subagent_ended` |
 | model / effort changes | `model_call_started`, `llm_output.reasoningEffort` |
 | subagents | `subagent_spawned`: the child is a run owned by the parent session |
@@ -133,7 +133,7 @@ api.agent.events.emitAgentEvent({ runId, sessionKey, stream: "enclave-exec",
 ## Nudges
 
 The plugin listens on `127.0.0.1` (port `inboxPort`, default 18769, a random
-one if that is taken; opened at `gateway_start`) with a bearer token kept in
+one if that is taken; opened at `gateway_start`, not before: until then no listener and no registrations) with a bearer token kept in
 `<gateway state dir>/claudash/inbox-token`, and registers each run with the daemon:
 `POST /inbox {run, adapter: "http-inbox", address: {url: "http://127.0.0.1:<port>/nudge/<urlencoded sessionKey>", token}}`,
 again after every turn (the daemon drops an inbox after 3 failed deliveries), and
@@ -141,8 +141,18 @@ again after every turn (the daemon drops an inbox after 3 failed deliveries), an
 subagents). One run's calls go out in order. A nudge (`{"text": "..."}`)
 steers a running turn (`steerActiveRun`) or, when the session is idle, starts
 one (`enqueueSessionEvent`; just after a gateway start it retries while the agent
-database is still preparing, inside the daemon's 5 s budget). Answers: 204
+database is still preparing). The whole answer has one deadline taken on arrival
+(4 s, inside the daemon's 5 s): a hung `steerActiveRun` is given 2 s, then the
+session event takes over. Answers: 204
 delivered, 400 bad body, 403 bad token, 404 unknown session, 503 not delivered.
+
+A run that has finished (deleted, ended, one-shot done) stays finished: a late
+`agent_end`, `session_end`, approval event or exec env doesn't bring it back;
+only a prompt, a tool call or `session_start` does. A `deleted` session the
+adapter holds no state for (after a restart) only has its inbox unregistered:
+its run's last state may already be done or an error. While the gateway stops,
+registrations are held back, but unregisters for finished runs still go out
+(best effort: the process may exit first).
 
 **Gateway restarts.** Port and token stay the same and `gateway_stop` does not
 unregister anything, so the address the daemon holds keeps working once the

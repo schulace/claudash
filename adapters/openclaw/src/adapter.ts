@@ -166,8 +166,22 @@ export class Adapter {
 
   // ---- runs ----
 
-  /** The session for a key, created (and reported idle) on first sight. */
+  /**
+   * The session for a key, created (and reported idle) on first sight. This
+   * is a real start (a prompt, a tool call, session_start, a spawn): it also
+   * clears the finished mark. An end-of-turn hook uses `live` instead.
+   */
   ensure(key: string, ctx: Ctx = {}): Session {
+    this.finished.delete(key);
+    return this.create(key, ctx);
+  }
+
+  /** The session for a key, unless we finished it: a late end-of-turn hook must not resurrect a run. */
+  live(key: string, ctx: Ctx = {}): Session | undefined {
+    return this.finished.has(key) ? undefined : this.create(key, ctx);
+  }
+
+  private create(key: string, ctx: Ctx): Session {
     let s = this.sessions.get(key);
     if (s && !s.done) {
       s.lastSeen = this.now();
@@ -176,7 +190,6 @@ export class Adapter {
     const parsed = parseSessionKey(key, ctx.agentId);
     const parent = this.parents.get(key);
     this.ended.delete(key);
-    this.finished.delete(key);
     s = {
       key,
       run: runRefFor(key, ctx.agentId),
@@ -194,7 +207,8 @@ export class Adapter {
       model: ctx.modelId,
       effort: undefined,
       cwd: ctx.workspaceDir,
-      oneShot: isCronRunKey(key) || (parsed.kind === "subagent" && parent?.mode !== "session"),
+      // a subagent whose parent info is lost (gateway restart) is not assumed one-shot; subagent_ended ends it
+      oneShot: isCronRunKey(key) || (parsed.kind === "subagent" && !!parent && parent.mode !== "session"),
       subagentMode: parent?.mode,
       done: false,
       lastSeen: this.now(),
@@ -284,6 +298,7 @@ export class Adapter {
     const key = this.keyOf(ctx);
     if (!key) return undefined;
     const s = this.ensure(key, ctx);
+    s.compacting = false; // a compaction without a successor is over once the next turn starts
     this.noteRun(ctx.runId, key);
     const out: Json[] = [];
     if (ctx.workspaceDir && ctx.workspaceDir !== s.cwd) {
@@ -413,7 +428,8 @@ export class Adapter {
     const key = this.keyOf({}, evt);
     if (!key) return;
     if (pending) {
-      const s = this.ensure(key);
+      const s = this.live(key);
+      if (!s) return;
       const had = s.pending.get(id);
       // keep the most telling reason for an approval reported on several streams
       if (had !== undefined && reason === "waiting for an approval") return;
@@ -431,7 +447,8 @@ export class Adapter {
   agentEnd(event: { success?: boolean; error?: string; runId?: string; messages?: unknown[] }, ctx: Ctx): void {
     const key = this.keyOf(ctx, event);
     if (!key) return;
-    const s = this.ensure(key, ctx);
+    const s = this.live(key, ctx);
+    if (!s) return; // already finished: this hook came late
     s.active = false;
     s.activeRunId = undefined;
     // A provider failure ends the turn "successfully" with an assistant
@@ -439,21 +456,30 @@ export class Adapter {
     // errors thrown around the prompt.
     const last = lastAssistant(event.messages);
     const stopReason = str(last?.stopReason);
-    // For a subagent an abort is as likely a timeout as the user: only run_stopped says it was the user.
-    const aborted = s.parsed.kind === "subagent" ? s.stopped : s.stopped || stopReason === "aborted" || (!!event.error && /abort|cancel|stopped/i.test(event.error));
-    const abortedQuietly = s.parsed.kind === "subagent" && !s.stopped && (stopReason === "aborted" || (!!event.error && /abort|cancel|stopped|timeout|timed out/i.test(event.error)));
-    const failed = event.success === false || stopReason === "error";
-    const error = failed && !aborted && !abortedQuietly ? (event.error ?? str(last?.errorMessage) ?? "the turn failed") : undefined;
+    // Only run_stopped says the user stopped it. Any other abort is a timeout
+    // or a gateway stop: a subagent stays quiet (subagent_ended says why), a
+    // cron run or a timed-out turn is an error, other aborts read "aborted".
+    const err = event.error;
+    const abortLike = stopReason === "aborted" || (!!err && /abort|cancel|stopped|timeout|timed out/i.test(err));
+    const timedOut = !!err && /timeout|timed out/i.test(err);
+    let error: string | undefined;
+    let note: string | undefined;
+    if (s.stopped) note = "stopped by you";
+    else if (abortLike) {
+      if (s.parsed.kind === "subagent") note = undefined;
+      else if (s.parsed.kind === "cron" || timedOut) error = err ?? "aborted";
+      else note = "aborted";
+    } else if (event.success === false || stopReason === "error") error = err ?? str(last?.errorMessage) ?? "the turn failed";
     s.stopped = false;
     const out: Json[] = [this.meta(s, { turn_ended: true })];
     if (s.oneShot) {
-      out.push(error ? this.state(s, "error", oneLine(error, MSG_LEN), "error") : this.state(s, "done", aborted ? "stopped by you" : undefined));
+      out.push(error ? this.state(s, "error", oneLine(error, MSG_LEN), "error") : this.state(s, "done", note));
       this.finish(s, out);
       return;
     }
     if (error) out.push(this.state(s, "error", oneLine(error, MSG_LEN), "error"));
     else if (s.pending.size > 0) out.push(this.pendingState(s));
-    else out.push(this.state(s, "idle", aborted ? "stopped by you" : undefined));
+    else out.push(this.state(s, "idle", note));
     this.deps.post(out);
     // A daemon started (or restarted) since, or it dropped the inbox after failures.
     this.deps.registerInbox?.(s.run, s.key, true);
@@ -478,7 +504,7 @@ export class Adapter {
     const s = this.sessions.get(key);
     if (!s || s.done) {
       // a session we haven't seen since a restart (or dropped after the TTL)
-      if (event.reason === "deleted") this.finishUnknown(key, "done", undefined, ctx.agentId);
+      if (event.reason === "deleted") this.forget(key, ctx.agentId);
       return;
     }
     if (event.reason === "compaction") {
@@ -487,7 +513,23 @@ export class Adapter {
     } else if (event.reason === "deleted") this.finish(s, [this.state(s, "done")]);
   }
 
-  /** done/error for a run we hold no state for, and forget its inbox. */
+  /**
+   * A deleted session we hold no state for (after a restart, the TTL, or the
+   * eviction of `finished`): its run may already be done or an error, so post
+   * no state, only forget its inbox.
+   */
+  private forget(key: string, agentId?: string): void {
+    if (this.finished.has(key)) return;
+    this.deps.registerInbox?.(runRefFor(key, agentId), key, false);
+    this.markFinished(key);
+  }
+
+  private markFinished(key: string): void {
+    this.finished.add(key);
+    if (this.finished.size > MAX_ENDED) this.finished.delete(this.finished.keys().next().value as string);
+  }
+
+  /** done/error for a subagent run we hold no state for, and forget its inbox. */
   private finishUnknown(key: string, state: "done" | "error", reason?: string, agentId?: string): void {
     if (this.finished.has(key)) return;
     const run = runRefFor(key, agentId);
@@ -502,8 +544,7 @@ export class Adapter {
     this.deps.post(out);
     this.deps.registerInbox?.(s.run, s.key, false);
     this.sessions.delete(s.key);
-    this.finished.add(s.key);
-    if (this.finished.size > MAX_ENDED) this.finished.delete(this.finished.keys().next().value as string);
+    this.markFinished(s.key);
     if (s.parsed.kind === "subagent") {
       const last = [...out].reverse().find((m) => m.kind === "state")?.state;
       this.ended.set(s.key, { run: s.run, owner: s.owner, state: last === "error" ? "error" : "done" });
@@ -539,8 +580,8 @@ export class Adapter {
     const child = str(event.childSessionKey);
     const parentKey = str(ctx.requesterSessionKey);
     if (!child) return;
-    const parent = parentKey ? this.ensure(parentKey) : undefined;
-    const owner = parent?.run ?? this.deps.inheritedOwner;
+    const parent = parentKey ? this.live(parentKey) : undefined;
+    const owner = parent?.run ?? (parentKey ? runRefFor(parentKey) : this.deps.inheritedOwner);
     if (owner) {
       this.parents.set(child, { owner, mode: event.mode, label: event.label });
       if (this.parents.size > MAX_PARENTS) this.parents.delete(this.parents.keys().next().value as string);
@@ -585,7 +626,7 @@ export class Adapter {
    */
   execEnv(event: { sessionKey?: string }, ctx: Ctx): Record<string, string> {
     const key = this.keyOf(ctx, event);
-    const run = key ? this.ensure(key, ctx).run : (this.deps.inheritedOwner ?? "");
+    const run = key ? (this.live(key, ctx)?.run ?? runRefFor(key, ctx.agentId)) : (this.deps.inheritedOwner ?? "");
     return { CLAUDASH_OWNER: run, CLAUDE_CODE_SESSION_ID: "", PI_SESSION_ID: "", CLAUDECODE: "" };
   }
 
