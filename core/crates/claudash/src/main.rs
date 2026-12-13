@@ -31,8 +31,10 @@ enum Cmd {
 
 /// The agent adapters linked into this binary. pi comes first: pi started
 /// from a Claude Code shell inherits its session id, and the innermost agent
-/// owns the command.
-static ADAPTERS: &[&dyn claudash_relay::agents::Adapter] = &[&claudash_pi::Pi, &claudash_claude_code::ClaudeCode];
+/// owns the command. `http-inbox` (nudges for harnesses with no crate here,
+/// e.g. OpenClaw) reads no environment, so its place doesn't matter.
+static ADAPTERS: &[&dyn claudash_relay::agents::Adapter] =
+  &[&claudash_pi::Pi, &claudash_claude_code::ClaudeCode, &claudash_relay::agents::http_inbox::HttpInbox];
 
 #[derive(Args)]
 struct Relay {

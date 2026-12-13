@@ -384,3 +384,14 @@ After the first build (2026-11-23):
   origin, and the relay naming itself is honest. The daemon's own single-
   instance lock was already machine-scoped and is untouched. Details:
   `docs/lock-scope.md`.
+- **2026-12-13: A generic `http-inbox` nudge adapter in core.** A harness
+  whose plugin lives in another language (OpenClaw, in TypeScript) gets
+  nudges by registering a loopback HTTP inbox with `adapter: "http-inbox"`
+  (`{url, token}`; `POST <url>` with a bearer token and `{"text"}`), with
+  no crate of its own. It is pi's wire, so pi's `deliver` now calls it and
+  pi keeps its `"pi"` name (the extension is unchanged). It lives in
+  `claudash-relay` because it names no agent. Delivery only goes to
+  loopback `http://` urls: an inbox registered at the daemon must not make
+  it post to other hosts. Rejected: one crate per harness (~60 lines each
+  of the same code); letting the inbox pick any url (the token and text
+  could leave the machine).

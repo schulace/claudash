@@ -15,6 +15,11 @@
 //! lives here is shared by adapters: per-session state files, quick delivery
 //! from a short-lived hook process, the goal reminder and first-prompt
 //! titles; and [`Adapter`], what the rest of the relay asks of them.
+//!
+//! One adapter lives here, since it names no agent: [`http_inbox`], nudges
+//! for any harness whose plugin listens on loopback HTTP.
+
+pub mod http_inbox;
 
 use crate::context::{self, Ctx, enqueue};
 use crate::ident;

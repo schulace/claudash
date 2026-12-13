@@ -121,6 +121,37 @@ The MCP server (`/mcp`, streamable HTTP, `Authorization: Bearer
 <[[agent]] token>`) works with any MCP client. Its tools answer "what needs
 me", "how far along is X" and the like, for every agent.
 
+## Nudges without a crate: the generic `http-inbox`
+
+A harness whose plugin can listen on loopback HTTP takes nudges with no
+Rust of its own: the core adapter `http-inbox`
+(`core/crates/claudash-relay/src/agents/http_inbox.rs`) delivers them.
+The plugin listens on `127.0.0.1` with a random port and a random bearer
+token, and registers each session's inbox with the relay daemon:
+
+```json
+POST http://127.0.0.1:7702/inbox
+{"run": "<source>/<session id>", "adapter": "http-inbox",
+ "address": {"url": "http://127.0.0.1:<port>/<any path>", "token": "<token>"}}
+```
+
+- A nudge is `POST <url>` with `Authorization: Bearer <token>` and
+  `{"text": "[claudash, automated] …"}`. The path goes out as registered
+  (percent-escapes kept), so a per-session url such as
+  `/nudge/<urlencoded session key>` works. Answer any 2xx (e.g. 204) once
+  the text is in front of the agent.
+- Only loopback `http://` urls are taken (`127.x.x.x`, `[::1]`,
+  `localhost`); anything else fails delivery.
+- Three failed deliveries in a row and the daemon forgets the inbox, so
+  register again after each turn (cheap when unchanged). `"address": null`
+  forgets it when the session ends.
+- It finds no session from the environment: the harness nests its jobs by
+  exporting `CLAUDASH_OWNER=<source>/<session id>` to its shells, and must
+  unset other agents' session variables (`CLAUDE_CODE_SESSION_ID`,
+  `PI_SESSION_ID`, `CLAUDECODE`), which `relay describe` would prefer.
+
+pi's adapter delivers through the same code under its own name (`"pi"`).
+
 ## Without writing Rust
 
 Any program that can POST JSON lines can report:

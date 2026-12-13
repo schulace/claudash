@@ -1,7 +1,8 @@
 //! Test helpers for the relay and its adapters (not for use outside tests):
 //! a tiny fake claudash server that records every `/api/v1/rpc` request, can
 //! fail on purpose, drops duplicates by `origin.relay` + `seq` like the real
-//! one, and has toy leases; and a fake environment.
+//! one, has toy leases, and answers run queries from a list of runs; and a
+//! fake environment.
 
 use axum::Router;
 use axum::extract::State;
@@ -9,7 +10,9 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response as HttpResponse};
 use axum::routing::post;
 use claudash_proto::Timestamp;
-use claudash_proto::api::{ApiError, Command, ErrorCode, LeaseState, LeaseView, LockMode, Reply, Request, Response};
+use claudash_proto::api::{
+  ApiError, AttrOp, Command, ErrorCode, LeaseState, LeaseView, LockMode, Query, Reply, Request, Response, RunFilter, RunSummary,
+};
 use claudash_proto::ingest::{Body, Message};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -41,6 +44,8 @@ pub struct FakeState {
   pub leases: Leases,
   /// Renewals answer "expired".
   pub expire_on_renew: bool,
+  /// What `Query::Runs` answers from (see [`runs_matching`]).
+  pub runs: Vec<RunSummary>,
 }
 
 #[derive(Clone)]
@@ -195,9 +200,33 @@ async fn rpc(State(f): State<Fake>, body: String) -> HttpResponse {
     }
     // Recorded in `requests`; the fake has no runs to move.
     Request::Command(Command::AdoptRuns { .. }) => Response::Ok(Reply::Adopted { runs: 0 }),
+    Request::Query(Query::Runs(filter)) => Response::Ok(Reply::Runs { runs: runs_matching(&f.state.lock().unwrap().runs, &filter) }),
     _ => api_err(ErrorCode::BadRequest, "not in the fake"),
   };
   (StatusCode::OK, axum::Json(resp)).into_response()
+}
+
+/// The runs the fake answers `filter` with. Only what the relay asks:
+/// `descendants_of` (through `owner`), `status`, and `exists` attr filters.
+pub fn runs_matching(runs: &[RunSummary], filter: &RunFilter) -> Vec<RunSummary> {
+  let under = |r: &RunSummary, top: &claudash_proto::RunRef| {
+    let mut owner = r.owner.clone();
+    for _ in 0..runs.len() + 1 {
+      match owner {
+        Some(o) if &o == top => return true,
+        Some(o) => owner = runs.iter().find(|x| x.run == o).and_then(|x| x.owner.clone()),
+        None => return false,
+      }
+    }
+    false
+  };
+  runs
+    .iter()
+    .filter(|r| filter.descendants_of.as_ref().is_none_or(|top| under(r, top)))
+    .filter(|r| filter.status.is_empty() || filter.status.contains(&r.status))
+    .filter(|r| filter.attrs.iter().all(|a| a.op != AttrOp::Exists || a.path.first().is_some_and(|k| r.attrs.contains_key(k.as_str()))))
+    .cloned()
+    .collect()
 }
 
 impl Fake {
