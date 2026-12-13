@@ -596,7 +596,13 @@ impl Core {
       self.run_mut(tx, id).doc.attrs.insert("host".into(), h.into());
     }
     self.set_owner(tx, id, msg.owner.as_ref(), ts, now);
-    self.touch(tx, id, touch, now);
+    // A note about the run from someone else (a relay's nudge) isn't the
+    // run's own message: it mustn't count as a sign of life (`last_seen`)
+    // or as activity, or a nudge about a lost run would revive it.
+    let note = matches!(&msg.body, Body::Event(e) if events::is_note(e.name.as_deref()));
+    if !note {
+      self.touch(tx, id, touch, now);
+    }
     match msg.body {
       Body::Record(rec) => {
         let source = msg.run.source.clone();

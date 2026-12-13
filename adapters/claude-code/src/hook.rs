@@ -328,6 +328,11 @@ pub fn map_hook(
     None => ident::message(session.clone(), owner.clone(), lvl, body),
   };
   // The project follows the cwd: sent on SessionStart and whenever it changes.
+  // Only the session's own cwd picks a project. A subagent sends its cwd
+  // but no project of its own (the keys cleared), so the server files it
+  // under its session's project, nested under the session, wherever it
+  // works (a worktree, another repo, a folder outside git), and it moves
+  // with the session when the session's cwd moves to another project.
   let here_run = agent_run.clone().unwrap_or_else(|| session.clone()).to_string();
   let ev = HookEvent::parse(event);
   let starting = ev == Some(HookEvent::SessionStart);
@@ -336,7 +341,8 @@ pub fn map_hook(
     && (starting || st.last_cwd.get(&here_run).map(String::as_str) != Some(cwd))
   {
     st.last_cwd.insert(here_run, cwd.to_owned());
-    let mut a = project_of(cwd).map(|pr| pr.attrs()).unwrap_or_else(project::cleared_attrs);
+    let own = if agent_run.is_some() { None } else { project_of(cwd) };
+    let mut a = own.map(|pr| pr.attrs()).unwrap_or_else(project::cleared_attrs);
     a.insert(keys::CWD.into(), cwd.into());
     where_attrs = Some(a);
   }
@@ -695,6 +701,38 @@ mod tests {
     assert!(meta.attrs[keys::PROJECT_LOC].is_null());
     assert_eq!(meta.attrs[keys::CWD], "/tmp");
     assert_eq!(calls, vec!["/w", "/tmp"]);
+  }
+
+  /// A subagent in another checkout (an isolated worktree, another repo)
+  /// reports its cwd but no project: it inherits its session's, so it
+  /// stays nested under the session in the session's project.
+  #[test]
+  fn subagents_follow_the_session_project() {
+    let mut st = SessionState::default();
+    let mut calls = Vec::new();
+    let mut lookup = |cwd: &str| {
+      calls.push(cwd.to_owned());
+      Some(Project { id: format!("h/{cwd}"), name: "w".into(), root: cwd.into(), loc: format!("pc:{cwd}") })
+    };
+    let start = json!({"session_id":"s","cwd":"/w","hook_event_name":"SessionStart","source":"startup"});
+    map_hook("SessionStart", &start, &mut st, None, &mut lookup);
+    let wt = "/w/.claude/worktrees/agent-a1";
+    let pre = json!({"session_id":"s","agent_id":"a1","cwd":wt,"tool_name":"Bash","tool_input":{}});
+    let out = map_hook("PreToolUse", &pre, &mut st, None, &mut lookup);
+    let m = out.messages.iter().find(|m| matches!(m.body, Body::Run(_))).expect("the subagent's cwd");
+    assert_eq!(m.run.to_string(), "claude-code/s/a1");
+    let Body::Run(meta) = &m.body else { unreachable!() };
+    assert_eq!(meta.attrs[keys::CWD], wt);
+    for k in [keys::PROJECT, keys::PROJECT_NAME, keys::PROJECT_ROOT, keys::PROJECT_LOC] {
+      assert!(meta.attrs[k].is_null(), "{k} cleared: {:?}", meta.attrs);
+    }
+    // the session still follows its own cwd
+    let pre = json!({"session_id":"s","cwd":"/other","tool_name":"Bash","tool_input":{}});
+    let out = map_hook("PreToolUse", &pre, &mut st, None, &mut lookup);
+    let Body::Run(meta) = &out.messages[0].body else { panic!() };
+    assert_eq!(out.messages[0].run.to_string(), "claude-code/s");
+    assert_eq!(meta.attrs[keys::PROJECT], "h//other");
+    assert_eq!(calls, vec!["/w", "/other"], "no lookup for the subagent's cwd");
   }
 
   #[test]

@@ -4,7 +4,7 @@
 //! [`claudash_proto::project`]. Every project also carries its location
 //! (this host and its root), which the server uses to keep a project when
 //! its id changes. Results are cached per directory, in memory and (for
-//! hooks) in `<state>/projects-v2.json`, keyed by the config's mtime.
+//! hooks) in `<state>/projects-v3.json`, keyed by the config's mtime.
 
 use crate::spool::write_atomic;
 use claudash_proto::Attrs;
@@ -65,6 +65,51 @@ pub fn cleared_attrs() -> Attrs {
 pub struct Checkout {
   pub root: PathBuf,
   pub config: PathBuf,
+  /// For a linked worktree (`git worktree add`), the main checkout's root
+  /// (or the bare repository): the project it belongs to (project rule 2).
+  pub main: Option<PathBuf>,
+}
+
+/// A POSIX path that MSYS2 or Cygwin git wrote into a `.git` file or
+/// `commondir` (`/c/Users/x`, `/cygdrive/c/Users/x`), as a Windows path
+/// (`C:/Users/x`). `None` for anything else. Pure, so tests run anywhere;
+/// only applied on Windows ([`git_path`]).
+pub fn msys_drive_path(p: &str) -> Option<String> {
+  let rest = p.strip_prefix("/cygdrive/").or_else(|| p.strip_prefix('/'))?;
+  let mut chars = rest.chars();
+  let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+  let after = chars.as_str();
+  if !(after.is_empty() || after.starts_with('/')) {
+    return None;
+  }
+  Some(format!("{}:/{}", drive.to_ascii_uppercase(), after.trim_start_matches('/')))
+}
+
+/// A path read from a git file, resolved against `base` when relative.
+/// On Windows an MSYS2 git (the `git` in MSYS2 and in some Git Bash setups)
+/// writes `gitdir: /c/...`, which Windows doesn't read as absolute.
+fn git_path(raw: &str, base: &Path) -> PathBuf {
+  let raw = raw.trim();
+  let native = if cfg!(windows) { msys_drive_path(raw) } else { None };
+  let p = PathBuf::from(native.as_deref().unwrap_or(raw));
+  clean(&if p.is_absolute() { p } else { base.join(p) })
+}
+
+/// `a/b/../c` → `a/c`, by components (no filesystem access): `commondir`
+/// is usually `../..`, and the main checkout's root becomes a location.
+fn clean(p: &Path) -> PathBuf {
+  use std::path::Component;
+  let mut out = PathBuf::new();
+  for c in p.components() {
+    match c {
+      Component::CurDir => {}
+      Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+        out.pop();
+      }
+      c => out.push(c),
+    }
+  }
+  out
 }
 
 /// `gitdir: <path>` in a `.git` file (worktrees, submodules).
@@ -74,18 +119,15 @@ fn read_gitdir_file(dot_git: &Path, base: &Path) -> Option<PathBuf> {
   if line.is_empty() {
     return None;
   }
-  let p = PathBuf::from(line);
-  Some(if p.is_absolute() { p } else { base.join(p) })
+  Some(git_path(line, base))
 }
 
-/// The directory whose `config` applies: `commondir` if the git dir has one.
-fn common_dir(git_dir: &Path) -> PathBuf {
+/// The git dir's `commondir`, if it has one (linked worktrees do; a
+/// submodule's git dir and a main checkout's don't).
+fn linked_common_dir(git_dir: &Path) -> Option<PathBuf> {
   match fs::read_to_string(git_dir.join("commondir")) {
-    Ok(s) if !s.trim().is_empty() => {
-      let p = PathBuf::from(s.trim());
-      if p.is_absolute() { p } else { git_dir.join(p) }
-    }
-    _ => git_dir.to_owned(),
+    Ok(s) if !s.trim().is_empty() => Some(git_path(&s, git_dir)),
+    _ => None,
   }
 }
 
@@ -102,7 +144,15 @@ pub fn find_checkout(dir: &Path) -> Option<Checkout> {
         None => continue,
       }
     };
-    return Some(Checkout { root: d.to_owned(), config: common_dir(&git_dir).join("config") });
+    let common = linked_common_dir(&git_dir);
+    // The main checkout holds the common dir as its `.git`; a bare
+    // repository is its own common dir.
+    let main = common.as_ref().map(|c| match c.file_name() {
+      Some(n) if n == ".git" => c.parent().map_or_else(|| c.clone(), Path::to_owned),
+      _ => c.clone(),
+    });
+    let config = common.unwrap_or(git_dir).join("config");
+    return Some(Checkout { root: d.to_owned(), config, main });
   }
   None
 }
@@ -171,14 +221,24 @@ fn key_value(line: &str, key: &str) -> Option<String> {
 }
 
 /// The project of a directory, uncached. `None` outside any checkout.
+///
+/// `root` and `loc` are the checkout's own, also for a linked worktree,
+/// so a worktree that used to report a project of its own (before rule 2)
+/// now reports the main checkout's id from the same location, and the
+/// server merges the old project into it. Without a remote, the id (and the
+/// name) is the main checkout's location.
 pub fn detect(dir: &Path) -> Option<Project> {
   let c = find_checkout(dir)?;
   let root = c.root.display().to_string();
-  let loc = location(&crate::ident::host(), &root);
+  let host = crate::ident::host();
+  let loc = location(&host, &root);
   let remote = fs::read_to_string(&c.config).ok().as_deref().and_then(origin_url);
   let project = match remote.as_deref().and_then(id_from_remote) {
     Some(id) => Project { name: name_from(&id), id, root, loc },
-    None => Project { id: loc.clone(), name: name_from(&root), root, loc },
+    None => {
+      let main = c.main.as_ref().map(|m| m.display().to_string()).unwrap_or_else(|| root.clone());
+      Project { id: location(&host, &main), name: name_from(&main), root, loc }
+    }
   };
   Some(project)
 }
@@ -372,6 +432,61 @@ mod tests {
     fs::create_dir_all(&sm).unwrap();
     fs::write(sm.join(".git"), "gitdir: ../.git/modules/lib\n").unwrap();
     assert_eq!(detect(&sm).unwrap().id, "github.com/other/lib");
+    assert_eq!(find_checkout(&sm).unwrap().main, None, "a submodule is not a linked worktree");
+  }
+
+  /// `git worktree add` on a repo without a remote: the worktree's id (and
+  /// name) is the main checkout's location; its own root and loc stay, so
+  /// the server merges what the worktree reported before into the main project.
+  #[test]
+  fn worktree_without_remote_is_the_main_checkout() {
+    let d = tempfile::tempdir().unwrap();
+    let main = d.path().join("Main-Repo");
+    repo(&main, "[core]\n\tbare = false\n");
+    let wt_git = main.join(".git").join("worktrees").join("agent-1");
+    fs::create_dir_all(&wt_git).unwrap();
+    fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+    // Claude Code's isolated agents: a worktree inside the main checkout.
+    let wt = main.join(".claude").join("worktrees").join("agent-1");
+    fs::create_dir_all(wt.join("src")).unwrap();
+    fs::write(wt.join(".git"), format!("gitdir: {}\n", wt_git.display())).unwrap();
+    let m = detect(&main).unwrap();
+    let w = detect(&wt.join("src")).unwrap();
+    assert_eq!(w.id, m.id, "one project");
+    assert_eq!(w.name, "Main-Repo");
+    assert_eq!(w.root, wt.display().to_string(), "the worktree's own root");
+    assert_eq!(w.loc, location(&crate::ident::host(), &wt.display().to_string()), "and location");
+    assert_eq!(find_checkout(&wt).unwrap().main.as_deref(), Some(main.as_path()));
+  }
+
+  #[test]
+  fn msys_paths() {
+    assert_eq!(msys_drive_path("/c/Users/x/.git/worktrees/w").as_deref(), Some("C:/Users/x/.git/worktrees/w"));
+    assert_eq!(msys_drive_path("/cygdrive/d/src").as_deref(), Some("D:/src"));
+    assert_eq!(msys_drive_path("/c").as_deref(), Some("C:/"));
+    assert_eq!(msys_drive_path("/tmp/x"), None, "not a drive");
+    assert_eq!(msys_drive_path("C:/x"), None);
+    assert_eq!(msys_drive_path("../.."), None);
+    assert_eq!(clean(Path::new("a/b/.git/worktrees/w/../..")), PathBuf::from("a/b/.git"));
+    assert_eq!(clean(Path::new("../../x")), PathBuf::from("../../x"));
+  }
+
+  /// A worktree made by MSYS2's git: `gitdir: /c/...` in its `.git` file.
+  #[cfg(windows)]
+  #[test]
+  fn msys_worktree_on_windows() {
+    let d = tempfile::tempdir().unwrap();
+    let main = d.path().join("main");
+    repo(&main, "[remote \"origin\"]\n\turl = git@github.com:me/proj\n");
+    let wt_git = main.join(".git").join("worktrees").join("wt");
+    fs::create_dir_all(&wt_git).unwrap();
+    fs::write(wt_git.join("commondir"), "../..\n").unwrap();
+    let wt = d.path().join("wt");
+    fs::create_dir_all(&wt).unwrap();
+    let win = wt_git.display().to_string().replace('\\', "/");
+    let (drive, rest) = win.split_once(':').unwrap();
+    fs::write(wt.join(".git"), format!("gitdir: /{}{rest}\n", drive.to_ascii_lowercase())).unwrap();
+    assert_eq!(detect(&wt).unwrap().id, "github.com/me/proj");
   }
 
   #[test]

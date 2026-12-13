@@ -334,7 +334,7 @@ async fn nudge_once(client: &Client, server: &str, state_dir: &Path, pipeline: &
           let mut a = claudash_proto::Attrs::new();
           a.insert("agent".into(), inbox.run.to_string().into());
           a.insert("status".into(), status.clone().into());
-          let ev = Event { name: Some("nudged_agent".into()), msg: Some(format!("told {} it is {status}", inbox.run)), attrs: a };
+          let ev = Event { name: Some(claudash_proto::api::events::NUDGED_AGENT.into()), msg: Some(format!("told {} it is {status}", inbox.run)), attrs: a };
           pipeline.push(ident::message(r.run.clone(), None, Level::Info, Body::Event(ev)));
         }
         changed = true;

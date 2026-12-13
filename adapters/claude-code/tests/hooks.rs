@@ -133,7 +133,7 @@ async fn hook_posts_directly_and_fast() {
   let start = serde_json::json!({"session_id":"abc","transcript_path":"/t.jsonl","cwd":cwd,"hook_event_name":"SessionStart","source":"startup","model":"claude-opus-5"}).to_string();
   // warm up (first use creates the relay id, state dirs and project cache)
   hook_with(&g, "SessionStart", &env, &mut start.as_bytes());
-  assert!(d.path().join("projects-v2.json").exists());
+  assert!(d.path().join("projects-v3.json").exists());
   let t = Instant::now();
   hook_with(&g, "SessionStart", &env, &mut start.as_bytes());
   let took = t.elapsed();

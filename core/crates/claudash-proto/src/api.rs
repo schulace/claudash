@@ -992,6 +992,19 @@ pub mod events {
   /// reports the other's id (on the `claudash/server` run).
   /// attrs: `{from, to, location}`.
   pub const PROJECT_MOVED: &str = "project_moved";
+  /// The relay told an agent session about this run (a nudge: the run is
+  /// lost, silent or failed). attrs: `{agent, status}`. A note *about* the
+  /// run, not from it: see [`is_note`].
+  pub const NUDGED_AGENT: &str = "nudged_agent";
+
+  /// Events that others write on a run (the relay's nudges): stored on its
+  /// timeline, but not the run's own message, so they don't count as its
+  /// activity or as a sign of life. A nudge about a lost run used to make
+  /// it look alive again (lost → running), which undid the user's dismiss,
+  /// and the run went lost and was nudged again, every few minutes.
+  pub fn is_note(name: Option<&str>) -> bool {
+    matches!(name, Some(NUDGED_AGENT))
+  }
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]

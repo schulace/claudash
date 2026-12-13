@@ -326,7 +326,7 @@ Drops are reported later. The relay reports its own stats as the run
 | **Task list updates** (`PostToolUse` for the todo or task tool) | record with `todo.total`, `todo.done`, `todo.in_progress`, and `todo.current` (the active item's text → attr). The default `claude-code` view turns this into a progress bar: "step 3 of 7: Write the migration" (§7) |
 | `PermissionRequest`, `Elicitation` | `state: needs_input`, reason = the tool or message, level `warn` (the permission `Notification` is only an event: it names no subagent and can arrive after the answer) |
 | `Notification` (idle), `Stop` | `state: idle` |
-| `SubagentStart` / `SubagentStop` | a child run (owner = the session), `running` → `done` |
+| `SubagentStart` / `SubagentStop` | a child run (owner = the session; no project of its own, so the session's), `running` → `done` |
 | `SessionEnd` | `state: done` |
 
 **Links back to the session** (`api::attrs::CLAUDE_*`). On every hook the
@@ -512,7 +512,12 @@ shares the Windows host name). Display name = the repo or folder name.
   (`api::attrs`). The answer is cached per directory. A Claude Code session
   outside any checkout uses the folder it was started in
   (`CLAUDE_PROJECT_DIR`) as its project, except the home folder and
-  filesystem roots. `relay run` and file watches outside git set no project
+  filesystem roots. A subagent sends its `cwd` but no project of its own:
+  it inherits its session's, so it stays nested under the session (in an
+  isolated worktree, another repo or a plain folder alike). A linked
+  worktree belongs to its main checkout's project (with or without a
+  remote; `gitdir: /c/...` written by MSYS2's git is read as `C:/...`).
+  `relay run` and file watches outside git set no project
   and inherit their owner's.
 - **Projects continue when their id changes**
   ([`project_map.rs`](../core/crates/claudash-server/src/project_map.rs)). The server

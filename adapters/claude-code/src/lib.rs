@@ -137,7 +137,9 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
   let event = s(&payload, "hook_event_name").unwrap_or(event).to_owned();
   let Some(session) = s(&payload, "session_id").map(str::to_owned) else { return Ok(()) };
   let env_owner = env.var("CLAUDASH_OWNER").and_then(|o| o.parse().ok());
-  let cache = ctx.state_dir.join("projects-v2.json");
+  // v3: worktrees without a remote resolve to their main checkout, so
+  // answers cached by v2 (keyed by an unchanged config mtime) are stale.
+  let cache = ctx.state_dir.join("projects-v3.json");
   let project_dir = env.var("CLAUDE_PROJECT_DIR").map(PathBuf::from);
   let mut project_of =
     |cwd: &str| project::for_session(Path::new(cwd), project_dir.as_deref(), &mut |d| project::detect_persisted(&cache, d));

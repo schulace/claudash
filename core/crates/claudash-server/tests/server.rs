@@ -855,6 +855,49 @@ async fn archiving_leaves_needs_you_records_when_and_titles_are_editable() {
   s.stop().await;
 }
 
+/// The relay's nudge about a lost job is an event on the job. It used to
+/// count as the job's own message: the job looked alive again (lost →
+/// running), which ended the user's dismissal, went lost again after 3x
+/// expect, and was nudged again, every ~95 s.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_nudge_about_a_lost_run_does_not_revive_it() {
+  let dir = tempfile::tempdir().unwrap();
+  let clock = Arc::new(ManualClock::new("2026-11-23T10:00:00Z".parse().unwrap()));
+  let mut cfg = config(dir.path());
+  cfg.runs.tick = claudash_proto::Duration::from_secs(0);
+  let s = Server::start(cfg, clock.clone() as Arc<dyn Clock>).await.unwrap();
+  let c = Client::new(&s);
+  let job = || async { c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == "deploy/j1").unwrap() };
+  c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "attrs": {"agent": true}}))).await;
+  c.ingest(&line(json!({"kind": "heartbeat", "run": "deploy/j1", "owner": "claude-code/s1", "level": "trace", "expect": "10s", "alive": true}))).await;
+  c.ingest(&line(json!({"kind": "state", "run": "deploy/j1", "level": "info", "state": "running"}))).await;
+  clock.advance(Duration::from_secs(31));
+  s.engine.tick().await;
+  assert_eq!(job().await.status, RunStatus::Lost);
+  let seen = job().await.last_seen;
+  c.rpc(json!({"command": {"cmd": "dismiss_run", "run": "deploy/j1", "dismissed": true}})).await;
+  // The relay tells the agent, and records that on the job.
+  clock.advance(Duration::from_secs(5));
+  let nudge = json!({"kind": "event", "run": "deploy/j1", "level": "info", "name": "nudged_agent",
+    "msg": "told claude-code/s1 it is lost", "attrs": {"agent": "claude-code/s1", "status": "lost"}});
+  c.ingest(&line(nudge)).await;
+  s.engine.tick().await;
+  let j = job().await;
+  assert_eq!((j.status, j.dismissed), (RunStatus::Lost, true), "still lost, still dismissed");
+  assert_eq!(j.last_seen, seen, "a note about the run is no sign of life");
+  let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "deploy/j1", "name": "nudged_agent"}})).await else { panic!() };
+  assert_eq!(events.len(), 1, "but it is on the job's timeline");
+  clock.advance(Duration::from_secs(120));
+  s.engine.tick().await;
+  let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "deploy/j1", "name": "status"}})).await else { panic!() };
+  let trail: Vec<&str> = events.iter().rev().map(|e| e.event.attrs["status"].as_str().unwrap()).collect();
+  assert_eq!(trail, ["running", "lost"], "no lost → running → lost loop");
+  // Its own heartbeat still brings it back.
+  c.ingest(&line(json!({"kind": "heartbeat", "run": "deploy/j1", "level": "trace", "alive": true}))).await;
+  assert_eq!(job().await.status, RunStatus::Running);
+  s.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dismissed_run_stops_needing_you_until_its_status_changes() {
   let dir = tempfile::tempdir().unwrap();
