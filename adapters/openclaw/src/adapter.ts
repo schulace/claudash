@@ -34,7 +34,14 @@ export type Deps = {
   goalGate?: boolean;
   /** CLAUDASH_OWNER of the gateway process: the parent of its session runs. */
   inheritedOwner?: string;
+  now?: () => number;
+  /** Idle sessions with nothing pending are dropped after this (default 6 h); they come back lazily. */
+  idleTtlMs?: number;
 };
+
+export const IDLE_TTL_MS = 6 * 3600_000;
+const MAX_ENDED = 200;
+const MAX_PARENTS = 500;
 
 export type Ctx = {
   sessionKey?: string;
@@ -69,7 +76,14 @@ export type Session = {
   oneShot: boolean;
   subagentMode?: "run" | "session";
   done: boolean;
+  /** the sessionId compaction said comes next (session_end nextSessionId) */
+  expectSessionId?: string;
+  compacting?: boolean;
+  lastSeen: number;
 };
+
+/** What is kept of a finished subagent run, so subagent_ended can correct it. */
+type Ended = { run: string; owner?: string; state: "done" | "error" };
 
 type ApprovalEvent = {
   runId?: string;
@@ -105,8 +119,31 @@ export class Adapter {
   private runKeys = new Map<string, string>();
   /** child sessionKey -> parent run, from subagent_spawned */
   private parents = new Map<string, { owner: string; mode?: "run" | "session"; label?: string }>();
+  /** finished subagent runs, for subagent_ended (item: a timeout is an error, not "done") */
+  private ended = new Map<string, Ended>();
 
   constructor(private deps: Deps) {}
+
+  private now(): number {
+    return this.deps.now ? this.deps.now() : Date.now();
+  }
+
+  /**
+   * Drops idle sessions with nothing pending that weren't seen for the TTL.
+   * Their inbox registration stays, and the next hook re-creates them.
+   */
+  sweep(): number {
+    const ttl = this.deps.idleTtlMs ?? IDLE_TTL_MS;
+    const cutoff = this.now() - ttl;
+    let n = 0;
+    for (const [k, s] of this.sessions) {
+      if (!s.active && s.pending.size === 0 && s.lastSeen < cutoff) {
+        this.sessions.delete(k);
+        n++;
+      }
+    }
+    return n;
+  }
 
   // ---- messages ----
 
@@ -130,15 +167,21 @@ export class Adapter {
   /** The session for a key, created (and reported idle) on first sight. */
   ensure(key: string, ctx: Ctx = {}): Session {
     let s = this.sessions.get(key);
-    if (s && !s.done) return s;
+    if (s && !s.done) {
+      s.lastSeen = this.now();
+      return s;
+    }
     const parsed = parseSessionKey(key, ctx.agentId);
     const parent = this.parents.get(key);
+    this.ended.delete(key);
     s = {
       key,
       run: runRefFor(key, ctx.agentId),
       parsed,
       sessionId: ctx.sessionId,
-      owner: parent?.owner ?? this.deps.inheritedOwner,
+      // claudash keeps the first owner it sees: a subagent gets none until
+      // subagent_spawned names its parent.
+      owner: parent?.owner ?? (parsed.kind === "subagent" ? undefined : this.deps.inheritedOwner),
       titled: false,
       goalSet: false,
       goalGateUsed: false,
@@ -151,6 +194,7 @@ export class Adapter {
       oneShot: isCronRunKey(key) || (parsed.kind === "subagent" && parent?.mode !== "session"),
       subagentMode: parent?.mode,
       done: false,
+      lastSeen: this.now(),
     };
     this.sessions.set(key, s);
     let url: string | undefined;
@@ -210,7 +254,13 @@ export class Adapter {
     if (!key) return;
     const known = this.sessions.get(key);
     if (known && !known.done) {
-      if (event.sessionId && known.sessionId && event.sessionId !== known.sessionId) {
+      known.lastSeen = this.now();
+      // Compaction (and anything mid-turn) only moves the session to a new
+      // sessionId; /new and reset start over.
+      const continuation = known.compacting || (event.sessionId !== undefined && event.sessionId === known.expectSessionId) || known.active;
+      known.compacting = false;
+      known.expectSessionId = undefined;
+      if (!continuation && event.sessionId && known.sessionId && event.sessionId !== known.sessionId) {
         known.titled = false;
         known.goalSet = false;
         known.goalGateUsed = false;
@@ -386,9 +436,11 @@ export class Adapter {
     // errors thrown around the prompt.
     const last = lastAssistant(event.messages);
     const stopReason = str(last?.stopReason);
-    const aborted = s.stopped || stopReason === "aborted" || (!!event.error && /abort|cancel|stopped/i.test(event.error));
+    // For a subagent an abort is as likely a timeout as the user: only run_stopped says it was the user.
+    const aborted = s.parsed.kind === "subagent" ? s.stopped : s.stopped || stopReason === "aborted" || (!!event.error && /abort|cancel|stopped/i.test(event.error));
+    const abortedQuietly = s.parsed.kind === "subagent" && !s.stopped && (stopReason === "aborted" || (!!event.error && /abort|cancel|stopped|timeout|timed out/i.test(event.error)));
     const failed = event.success === false || stopReason === "error";
-    const error = failed && !aborted ? (event.error ?? str(last?.errorMessage) ?? "the turn failed") : undefined;
+    const error = failed && !aborted && !abortedQuietly ? (event.error ?? str(last?.errorMessage) ?? "the turn failed") : undefined;
     s.stopped = false;
     const out: Json[] = [this.meta(s, { turn_ended: true })];
     if (s.oneShot) {
@@ -417,12 +469,26 @@ export class Adapter {
   }
 
   /** session_end: only a deleted session is done; /new, reset, compaction and restarts keep the key. */
-  sessionEnd(event: { sessionKey?: string; reason?: string; nextSessionKey?: string }, ctx: Ctx): void {
+  sessionEnd(event: { sessionKey?: string; reason?: string; nextSessionKey?: string; nextSessionId?: string }, ctx: Ctx): void {
     const key = this.keyOf(ctx, event);
     if (!key) return;
     const s = this.sessions.get(key);
-    if (!s || s.done) return;
-    if (event.reason === "deleted") this.finish(s, [this.state(s, "done")]);
+    if (!s || s.done) {
+      // a session we haven't seen since a restart (or dropped after the TTL)
+      if (event.reason === "deleted") this.finishUnknown(key, "done");
+      return;
+    }
+    if (event.reason === "compaction") {
+      s.compacting = !event.nextSessionId;
+      s.expectSessionId = event.nextSessionId;
+    } else if (event.reason === "deleted") this.finish(s, [this.state(s, "done")]);
+  }
+
+  /** done/error for a run we hold no state for, and forget its inbox. */
+  private finishUnknown(key: string, state: "done" | "error", reason?: string): void {
+    const run = runRefFor(key);
+    this.deps.post([{ run, level: state === "error" ? "error" : "info", kind: "state", state, ...(reason ? { reason } : {}) }]);
+    this.deps.registerInbox?.(run, key, false);
   }
 
   private finish(s: Session, out: Json[]): void {
@@ -432,6 +498,11 @@ export class Adapter {
     this.deps.post(out);
     this.deps.registerInbox?.(s.run, s.key, false);
     this.sessions.delete(s.key);
+    if (s.parsed.kind === "subagent") {
+      const last = [...out].reverse().find((m) => m.kind === "state")?.state;
+      this.ended.set(s.key, { run: s.run, owner: s.owner, state: last === "error" ? "error" : "done" });
+      if (this.ended.size > MAX_ENDED) this.ended.delete(this.ended.keys().next().value as string);
+    }
     this.parents.delete(s.key);
   }
 
@@ -464,7 +535,10 @@ export class Adapter {
     if (!child) return;
     const parent = parentKey ? this.ensure(parentKey) : undefined;
     const owner = parent?.run ?? this.deps.inheritedOwner;
-    if (owner) this.parents.set(child, { owner, mode: event.mode, label: event.label });
+    if (owner) {
+      this.parents.set(child, { owner, mode: event.mode, label: event.label });
+      if (this.parents.size > MAX_PARENTS) this.parents.delete(this.parents.keys().next().value as string);
+    }
     const known = this.sessions.get(child);
     if (known && !known.done) {
       // the child's first hook came first: attach it now
@@ -480,11 +554,21 @@ export class Adapter {
   /** subagent_ended: the child run is over. */
   subagentEnded(event: { targetSessionKey?: string; outcome?: string; error?: string; reason?: string }): void {
     const key = str(event.targetSessionKey);
-    if (!key) return;
-    const s = this.sessions.get(key);
-    if (!s || s.done) return;
+    if (!key || isInternalSessionKey(key)) return;
     const o = event.outcome;
-    if (o === "error" || o === "timeout") this.finish(s, [this.state(s, "error", oneLine(event.error ?? (o === "timeout" ? "timed out" : (event.reason ?? "failed")), MSG_LEN), "error")]);
+    const failed = o === "error" || o === "timeout";
+    const why = oneLine(event.error ?? (o === "timeout" ? "timed out" : (event.reason ?? "failed")), MSG_LEN);
+    const s = this.sessions.get(key);
+    if (!s || s.done) {
+      const e = this.ended.get(key);
+      this.ended.delete(key);
+      if (e) {
+        // agent_end already ended it; correct a timeout or failure it read as done
+        if (failed && e.state !== "error") this.deps.post([{ run: e.run, level: "error", ...(e.owner ? { owner: e.owner } : {}), kind: "state", state: "error", reason: why }]);
+      } else this.finishUnknown(key, failed ? "error" : "done", failed ? why : undefined);
+      return;
+    }
+    if (failed) this.finish(s, [this.state(s, "error", why, "error")]);
     else this.finish(s, [this.state(s, "done", o === "killed" ? "stopped" : undefined)]);
   }
 

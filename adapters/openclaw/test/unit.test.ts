@@ -334,6 +334,84 @@ describe("state machine", () => {
     expect(a.toolCall({ toolName: "write", params: { path: "m.md" } }, { ...ctx, trigger: "memory" })).toBeUndefined();
     expect(a.toolCall({ toolName: "exec", params: { command: "ls" } }, { ...ctx, trigger: "manual" })).toBeUndefined();
   });
+  test("compaction keeps title, goal and turn; /new still resets", () => {
+    const { a, out, states } = setup();
+    a.sessionStart({ sessionId: "s1", sessionKey: K }, {});
+    a.promptBuild({ prompt: "first" }, ctx);
+    a.toolCall({ toolName: "exec", params: { command: "claudash relay describe --title t --goal g" } }, ctx);
+    a.sessionEnd({ sessionKey: K, reason: "compaction", nextSessionId: "s2" }, {});
+    const n = out.length;
+    a.sessionStart({ sessionId: "s2", sessionKey: K }, {});
+    expect(out.length).toBe(n); // nothing posted mid-turn
+    expect(a.sessions.get(K)).toMatchObject({ sessionId: "s2", titled: true, goalSet: true, active: true });
+    // compaction without a next id, then the turn ends and a new id arrives
+    a.sessionEnd({ sessionKey: K, reason: "compaction" }, {});
+    a.agentEnd({ success: true }, ctx);
+    a.sessionStart({ sessionId: "s3", sessionKey: K }, {});
+    expect(a.sessions.get(K)).toMatchObject({ sessionId: "s3", goalSet: true });
+    // a real /new resets
+    a.sessionStart({ sessionId: "s4", sessionKey: K }, {});
+    expect(a.sessions.get(K)).toMatchObject({ sessionId: "s4", goalSet: false, titled: false });
+    expect(states().at(-1)).toBe("idle");
+  });
+  test("a subagent gets no owner until subagent_spawned names the parent", () => {
+    const { a, out } = setup({ inheritedOwner: "relay/gw" });
+    a.promptBuild({ prompt: "child" }, { sessionKey: "agent:main:subagent:c9", runId: "z" });
+    expect(out.filter((m) => m.run === "openclaw/main/subagent:c9").every((m) => m.owner === undefined)).toBe(true);
+    a.subagentSpawned({ childSessionKey: "agent:main:subagent:c9", mode: "run" }, { requesterSessionKey: K });
+    expect(out.at(-1)).toMatchObject({ run: "openclaw/main/subagent:c9", owner: "openclaw/main/main" });
+    // other sessions still take the gateway's owner
+    expect(out.find((m) => m.run === "openclaw/main/main")?.owner).toBe("relay/gw");
+  });
+  test("idle sessions are dropped after the TTL, kept while active or waiting, and come back lazily", () => {
+    let now = 0;
+    const { a, out, inbox } = setup({ now: () => now, idleTtlMs: 1000 });
+    a.promptBuild({ prompt: "x" }, ctx);
+    a.agentEnd({ success: true }, ctx);
+    a.promptBuild({ prompt: "y" }, { ...ctx, sessionKey: "agent:main:dashboard:busy", runId: "b" }); // active
+    a.promptBuild({ prompt: "z" }, { ...ctx, sessionKey: "agent:main:dashboard:wait", runId: "w" });
+    a.agentEvent({ stream: "lifecycle", sessionKey: "agent:main:dashboard:wait", data: { phase: "waiting-approval", approvalId: "q" } });
+    a.agentEnd({ success: true }, { sessionKey: "agent:main:dashboard:wait" });
+    now = 5000;
+    expect(a.sweep()).toBe(1);
+    expect([...a.sessions.keys()].sort()).toEqual(["agent:main:dashboard:busy", "agent:main:dashboard:wait"]);
+    expect(inbox.some((x) => x.startsWith("-"))).toBe(false); // the inbox stays registered
+    const n = out.length;
+    a.promptBuild({ prompt: "back", messages: [{ role: "assistant" }] }, { ...ctx, runId: "r9" });
+    expect(out.slice(n).map((m) => m.state).filter(Boolean)).toEqual(["idle", "running"]);
+    expect(out.slice(n).some((m) => m.title)).toBe(false);
+  });
+  test("deleted / ended sessions we hold no state for still end, and forget their inbox", () => {
+    const { a, out, inbox } = setup();
+    a.sessionEnd({ sessionKey: "agent:main:dashboard:old", reason: "deleted" }, {});
+    a.subagentEnded({ targetSessionKey: "agent:main:subagent:gone", outcome: "timeout" });
+    a.sessionEnd({ sessionKey: "agent:main:dashboard:old2", reason: "idle" }, {}); // not deleted: nothing
+    expect(out).toEqual([
+      expect.objectContaining({ run: "openclaw/main/dashboard:old", kind: "state", state: "done" }),
+      expect.objectContaining({ run: "openclaw/main/subagent:gone", kind: "state", state: "error", reason: "timed out" }),
+    ]);
+    expect(inbox).toEqual(["-openclaw/main/dashboard:old", "-openclaw/main/subagent:gone"]);
+  });
+  test("a subagent timeout is an error, not 'done, stopped by you'", () => {
+    const { a, states, out } = setup();
+    a.subagentSpawned({ childSessionKey: "agent:main:subagent:t1", mode: "run" }, { requesterSessionKey: K });
+    const c = { sessionKey: "agent:main:subagent:t1", runId: "t" };
+    a.promptBuild({ prompt: "work" }, c);
+    a.agentEnd({ success: false, error: "aborted", messages: [{ role: "assistant", stopReason: "aborted" }] }, c);
+    expect(out.at(-1)).toMatchObject({ run: "openclaw/main/subagent:t1", state: "done" });
+    expect(out.at(-1)?.reason).toBeUndefined();
+    a.subagentEnded({ targetSessionKey: "agent:main:subagent:t1", outcome: "timeout" });
+    expect(out.at(-1)).toMatchObject({ run: "openclaw/main/subagent:t1", state: "error", reason: "timed out", owner: "openclaw/main/main" });
+    // a subagent the user stopped
+    a.subagentSpawned({ childSessionKey: "agent:main:subagent:t2", mode: "run" }, { requesterSessionKey: K });
+    const c2 = { sessionKey: "agent:main:subagent:t2", runId: "t2" };
+    a.promptBuild({ prompt: "work" }, c2);
+    a.runStopped({ sessions: [{ sessionKey: "agent:main:subagent:t2" }] });
+    a.agentEnd({ success: false, error: "aborted" }, c2);
+    a.subagentEnded({ targetSessionKey: "agent:main:subagent:t2", outcome: "killed" });
+    expect(out.filter((m) => m.run === "openclaw/main/subagent:t2" && m.kind === "state").map((m) => m.reason ?? m.state).slice(-1)).toEqual(["stopped by you"]);
+    expect(states().length).toBeGreaterThan(0);
+  });
   test("nudge targets", () => {
     const { a } = setup();
     expect(a.target("agent:main:main")).toEqual({ agentId: "main", sessionKey: "agent:main:main" });
