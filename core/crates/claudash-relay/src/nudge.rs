@@ -85,6 +85,19 @@ pub fn unregister(state_dir: &Path, run: &RunRef) {
   let _ = fs::remove_file(inbox_path(state_dir, run));
 }
 
+/// Forgets `inbox` if it is still the one registered for its run (not
+/// one the session registered again since).
+fn unregister_if_same(state_dir: &Path, inbox: &Inbox) {
+  let path = inbox_path(state_dir, &inbox.run);
+  if read_inbox(&path).as_ref() == Some(inbox) {
+    let _ = fs::remove_file(path);
+  }
+}
+
+/// Failed deliveries in a row, per registration: a session that registers
+/// a new address (a new `since`) starts again from none.
+type Failures = HashMap<(RunRef, Timestamp), u32>;
+
 /// Every registered inbox.
 pub fn inboxes(state_dir: &Path) -> Vec<Inbox> {
   let Ok(rd) = fs::read_dir(inbox_dir(state_dir)) else { return Vec::new() };
@@ -278,10 +291,11 @@ fn nearest_only(inbox: &RunRef, under: &HashMap<RunRef, Under>) -> Vec<RunSummar
 
 /// One pass over the registered inboxes. `failures` counts failed
 /// deliveries per inbox, across passes.
-async fn nudge_once(client: &Client, server: &str, state_dir: &Path, pipeline: &Pipeline, failures: &mut HashMap<RunRef, u32>) {
+async fn nudge_once(client: &Client, server: &str, state_dir: &Path, pipeline: &Pipeline, failures: &mut Failures) {
   let mut told = Told::load(state_dir);
   let mut changed = false;
   let all = inboxes(state_dir);
+  failures.retain(|(run, since), _| all.iter().any(|i| &i.run == run && &i.since == since));
   let mut under = HashMap::new();
   for inbox in &all {
     let trouble = RunFilter { status: vec![RunStatus::Silent, RunStatus::Lost, RunStatus::Error], ..Default::default() };
@@ -313,7 +327,7 @@ async fn nudge_once(client: &Client, server: &str, state_dir: &Path, pipeline: &
     let sent = tokio::task::spawn_blocking(move || adapter.deliver(&address, &text)).await;
     match sent {
       Ok(Ok(())) => {
-        failures.remove(&inbox.run);
+        failures.remove(&(inbox.run.clone(), inbox.since));
         for r in &jobs {
           told.keys.insert(key(r), now);
           let status = format!("{:?}", r.status).to_lowercase();
@@ -327,13 +341,13 @@ async fn nudge_once(client: &Client, server: &str, state_dir: &Path, pipeline: &
         tracing::info!(session = %inbox.run, jobs = jobs.len(), "nudged an agent about its jobs");
       }
       Ok(Err(e)) => {
-        let n = failures.entry(inbox.run.clone()).or_default();
+        let n = failures.entry((inbox.run.clone(), inbox.since)).or_default();
         *n += 1;
         tracing::warn!(session = %inbox.run, failures = *n, "nudges: can't reach the session: {e:#}");
         if *n >= FAILURES_TO_FORGET {
           tracing::info!(session = %inbox.run, "nudges: forgetting the session's inbox");
-          unregister(state_dir, &inbox.run);
-          failures.remove(&inbox.run);
+          unregister_if_same(state_dir, &inbox);
+          failures.remove(&(inbox.run.clone(), inbox.since));
         }
       }
       Err(e) => tracing::error!("nudges: delivery task failed: {e}"),
@@ -346,7 +360,7 @@ async fn nudge_once(client: &Client, server: &str, state_dir: &Path, pipeline: &
 
 /// The daemon's nudge task: a pass every [`NUDGE_EVERY`] until `stop`.
 pub async fn nudge_loop(client: Client, server: String, state_dir: PathBuf, pipeline: Pipeline, mut stop: watch::Receiver<bool>) {
-  let mut failures = HashMap::new();
+  let mut failures = Failures::new();
   loop {
     nudge_once(&client, &server, &state_dir, &pipeline, &mut failures).await;
     tokio::select! {
@@ -492,6 +506,15 @@ mod tests {
     // New address: replaced.
     register(d.path(), &run, "claude-code", serde_json::json!({"socket": "p2"})).unwrap();
     assert_eq!(inboxes(d.path())[0].address["socket"], "p2");
+    // Forgetting after failures spares a newer registration.
+    let failed = inboxes(d.path()).remove(0);
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    register(d.path(), &run, "claude-code", serde_json::json!({"socket": "p3"})).unwrap();
+    unregister_if_same(d.path(), &failed);
+    assert_eq!(inboxes(d.path())[0].address["socket"], "p3");
+    unregister_if_same(d.path(), &inboxes(d.path())[0]);
+    assert!(inboxes(d.path()).is_empty());
+    register(d.path(), &run, "claude-code", serde_json::json!({"socket": "p4"})).unwrap();
     unregister(d.path(), &run);
     assert!(inboxes(d.path()).is_empty());
   }

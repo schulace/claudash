@@ -24,7 +24,7 @@ use crate::rawhttp;
 use anyhow::{Context as _, bail};
 use claudash_proto::RunRef;
 use serde_json::{Value, json};
-use std::net::IpAddr;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::time::Duration;
 
 /// The adapter name inboxes register with.
@@ -60,7 +60,16 @@ pub fn loopback_url(url: &str) -> anyhow::Result<(&str, &str)> {
   }
   let Some(rest) = url.strip_prefix("http://") else { bail!("the inbox url {url:?} isn't http://") };
   let parsed = rawhttp::parse_http_url(url).with_context(|| format!("the inbox url {url:?} isn't http://host:port/path"))?;
-  let loopback = parsed.host.eq_ignore_ascii_case("localhost") || parsed.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+  // `localhost` counts only if every address it resolves to is loopback
+  // (the POST tries each in turn: `::1` first, then 127.0.0.1, on Windows).
+  let loopback = match parsed.host.parse::<IpAddr>() {
+    Ok(ip) => ip.is_loopback(),
+    Err(_) if parsed.host.eq_ignore_ascii_case("localhost") => {
+      let addrs: Vec<_> = (parsed.host.as_str(), parsed.port).to_socket_addrs().map(Iterator::collect).unwrap_or_default();
+      !addrs.is_empty() && addrs.iter().all(|a: &std::net::SocketAddr| a.ip().is_loopback())
+    }
+    Err(_) => false,
+  };
   if !loopback {
     bail!("the inbox url {url:?} isn't on loopback (127.0.0.1, [::1] or localhost)");
   }
@@ -174,6 +183,16 @@ mod tests {
     assert!(lower.contains("\r\ncontent-type: application/json\r\n"), "{head}");
     let v: Value = serde_json::from_str(body).unwrap();
     assert_eq!(v, json!({"text": "[claudash, automated] \"quoted\"\nline 2"}));
+  }
+
+  /// The plugin listens on 127.0.0.1; `localhost` reaches it even where it
+  /// resolves to `::1` first.
+  #[test]
+  fn localhost_reaches_an_ipv4_inbox() {
+    let (base, server) = one_shot_inbox("204 No Content");
+    let port = base.rsplit(':').next().unwrap();
+    deliver(&json!({"url": format!("http://localhost:{port}/n"), "token": "t"}), "hi").unwrap();
+    assert!(server.join().unwrap().starts_with("POST /n "));
   }
 
   #[test]

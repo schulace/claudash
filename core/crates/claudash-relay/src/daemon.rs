@@ -15,7 +15,7 @@ use crate::stats::HostSampler;
 use crate::watch::{FileWatcher, WatchSpec, run_watcher};
 use anyhow::{Context as _, bail};
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use claudash_proto::ingest::{Body, Heartbeat, Level, Message, Metric, Record, ReportedState, RunMeta, StateChange, StreamKind, Value};
@@ -110,7 +110,23 @@ struct InboxReq {
   address: Option<serde_json::Value>,
 }
 
-async fn http_inbox(State(st): State<HttpState>, Json(req): Json<InboxReq>) -> StatusCode {
+/// Is `host` (a `Host` header) this machine by a loopback name, any port?
+/// A web page that rebinds its own name to 127.0.0.1 still sends its name,
+/// so it can't register inboxes (which the daemon then posts to).
+fn loopback_host(host: &str) -> bool {
+  let name = match host.strip_prefix('[') {
+    Some(v6) => v6.split_once(']').map_or("", |(h, _)| h),
+    None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+  };
+  name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+async fn http_inbox(State(st): State<HttpState>, headers: HeaderMap, Json(req): Json<InboxReq>) -> StatusCode {
+  let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
+  if !host.is_some_and(loopback_host) {
+    tracing::warn!(run = %req.run, ?host, "inbox refused: not addressed to this machine by a loopback name");
+    return StatusCode::FORBIDDEN;
+  }
   match req.address {
     Some(a) if !a.is_null() => match crate::nudge::register(&st.state_dir, &req.run, &req.adapter, a) {
       Ok(()) => StatusCode::NO_CONTENT,
@@ -456,6 +472,18 @@ pub async fn daemon(ctx: &Ctx, env: &dyn Env, stop: Option<watch::Receiver<bool>
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn inbox_hosts() {
+    for ok in ["127.0.0.1:7702", "127.0.0.1", "localhost:7702", "LOCALHOST", "[::1]:7702", "[::1]"] {
+      assert!(loopback_host(ok), "{ok}");
+    }
+    for bad in
+      ["evil.example:7702", "evil.example", "192.168.1.14:7702", "enclave.mahi-morpho.ts.net:7702", "localhost.evil.example", "[::2]:1", ""]
+    {
+      assert!(!loopback_host(bad), "{bad}");
+    }
+  }
 
   #[test]
   fn udp_http_lines() {

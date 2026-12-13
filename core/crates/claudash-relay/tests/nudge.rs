@@ -97,9 +97,32 @@ async fn the_daemon_nudges_an_http_inbox() {
   let (base, got) = plugin_inbox();
   let url = format!("{base}/nudge/agent%3Amain%3Amain");
 
-  // The plugin registers its inbox, exactly as a harness plugin does.
   let (tx, task, http) = start_daemon(d.path(), &fake.url).await;
   let reg = serde_json::json!({"run": session.to_string(), "adapter": "http-inbox", "address": {"url": url, "token": "tok-9"}});
+
+  // A web page that rebound its name to 127.0.0.1 sends that name as Host:
+  // refused.
+  let body = reg.to_string();
+  let rebound = tokio::task::spawn_blocking({
+    let http = http.clone();
+    move || {
+      let mut c = std::net::TcpStream::connect(&http).unwrap();
+      let req = format!(
+        "POST /inbox HTTP/1.1\r\nHost: evil.example:7702\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+      );
+      c.write_all(req.as_bytes()).unwrap();
+      let mut resp = String::new();
+      c.read_to_string(&mut resp).unwrap();
+      resp
+    }
+  })
+  .await
+  .unwrap();
+  assert!(rebound.starts_with("HTTP/1.1 403"), "{rebound}");
+  assert!(claudash_relay::nudge::inboxes(d.path()).is_empty());
+
+  // The plugin registers its inbox, exactly as a harness plugin does.
   let resp = reqwest::Client::new().post(format!("http://{http}/inbox")).json(&reg).send().await.unwrap();
   assert_eq!(resp.status(), 204);
   let inboxes = claudash_relay::nudge::inboxes(d.path());

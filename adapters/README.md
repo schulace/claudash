@@ -141,7 +141,8 @@ POST http://127.0.0.1:7702/inbox
   `/nudge/<urlencoded session key>` works. Answer any 2xx (e.g. 204) once
   the text is in front of the agent.
 - Only loopback `http://` urls are taken (`127.x.x.x`, `[::1]`,
-  `localhost`); anything else fails delivery.
+  `localhost`); anything else fails delivery. The daemon's `/inbox` takes
+  only requests whose `Host` is a loopback name (no DNS rebinding).
 - Three failed deliveries in a row and the daemon forgets the inbox, so
   register again after each turn (cheap when unchanged). `"address": null`
   forgets it when the session ends.
