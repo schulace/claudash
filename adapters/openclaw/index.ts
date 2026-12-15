@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { Adapter, type Ctx } from "./src/adapter.ts";
 import { DEFAULT_PORT, type Inbox, startInbox } from "./src/inbox.ts";
 import { SOURCE } from "./src/naming.ts";
+import { OPEN_PATH, Opener } from "./src/open.ts";
 import { projectAttrsVia } from "./src/project.ts";
 import { IngestQueue } from "./src/queue.ts";
 import { Serial } from "./src/serial.ts";
@@ -123,6 +124,43 @@ export function register(api: Api): void {
   // Only a full registration serves hooks (the others just describe the plugin): leave the token file alone then.
   const full = (api.registrationMode ?? "full") === "full";
   const token = loadToken(full ? stateDir : undefined);
+
+  // ---- "Open in OpenClaw" (src/open.ts) ----
+  let openEvents: { emit: (name: string, payload: unknown, opts: { scope: string }) => void } | undefined;
+  const opener = new Opener(token, () => openEvents?.emit("open", {}, { scope: "operator.read" }));
+  let opens = false;
+  if (full && cfg.sessionUrlBase) {
+    try {
+      api.registerService({
+        id: "claudash-open",
+        start(ctx: { gatewayEvents?: typeof openEvents }) {
+          openEvents = ctx.gatewayEvents;
+        },
+        stop() {
+          openEvents = undefined;
+        },
+      });
+      api.registerGatewayMethod("claudash.open.take", async () => opener.take(), { scope: "operator.read" });
+      api.registerHttpRoute({
+        path: OPEN_PATH,
+        auth: "plugin",
+        match: "exact",
+        handler: async (req: { method?: string; url?: string }, res: { writeHead: (code: number, headers: object) => { end: () => void } }) => {
+          // The dashboard is another origin and reads the status.
+          res.writeHead(opener.request(req.method, req.url), { "access-control-allow-origin": "*" }).end();
+          return true;
+        },
+      });
+      opens = true;
+    } catch (e) {
+      log(`claudash: "Open in OpenClaw" not registered: ${(e as Error)?.message ?? e}`);
+    }
+  }
+  const appAttrs = (key: string): Record<string, string> =>
+    opens && cfg.sessionUrlBase
+      ? { app_name: "OpenClaw", app_platform: "mac", app_url: "openclaw://dashboard", app_open_url: opener.urlFor(key, cfg.sessionUrlBase) }
+      : {};
+
   // Which sessions have a title already, so one seen after a restart is named by its next prompt (titles.ts).
   // No state dir: no memory across restarts, so only first prompts name sessions.
   const titles = full && stateDir ? new FileTitles(join(stateDir, "claudash", "titled.json")) : undefined;
@@ -219,6 +257,7 @@ export function register(api: Api): void {
     projectAttrs: projectAttrsVia(bin),
     registerInbox: (run, key, on) => void serial.run(run, () => registerInbox(run, key, on)),
     sessionUrl,
+    appAttrs,
     surface: cfg.surface ?? SOURCE,
     goalGate: cfg.goalGate,
     inheritedOwner: inherited && !inherited.startsWith(`${SOURCE}/`) ? inherited : undefined,

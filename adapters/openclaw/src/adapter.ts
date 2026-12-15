@@ -32,6 +32,8 @@ export type Deps = {
   /** Tell the daemon where this run takes nudges (`on: false` forgets it). */
   registerInbox?: (run: string, key: string, on: boolean) => void;
   sessionUrl?: (key: string) => string | undefined;
+  /** Attrs that let the dashboard open the session in the OpenClaw app. */
+  appAttrs?: (key: string) => Record<string, string>;
   surface?: string;
   goalGate?: boolean;
   /** CLAUDASH_OWNER of the gateway process: the parent of its session runs. */
@@ -235,6 +237,7 @@ export class Adapter {
       turn_ended: false,
       ...(s.cwd ? { cwd: s.cwd } : {}),
       ...(url ? { session_url: url } : {}),
+      ...this.deps.appAttrs?.(key),
       ...(parsed.cronJob ? { cron_job: parsed.cronJob } : {}),
     };
     // Report before anything async, so this idle comes before the turn's running.

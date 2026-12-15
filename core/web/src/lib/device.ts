@@ -66,6 +66,15 @@ export function useThisDevice(): string | null {
   return thisDevice(savedHost, window.location.hostname, serverHost);
 }
 
+/** This browser's OS as `attrs.app_platform` names it; only "mac" so far. */
+export function browserPlatform(
+  platform = navigator.platform,
+  touchPoints = navigator.maxTouchPoints,
+): string | null {
+  // An iPad also says "MacIntel", but has a touch screen.
+  return platform.startsWith("Mac") && touchPoints <= 1 ? "mac" : null;
+}
+
 /** Host names compare case-insensitively (Windows shouts, WSL doesn't). */
 export function sameHost(a: string | null, b: string | null): boolean {
   return a !== null && b !== null && a.toLowerCase() === b.toLowerCase();

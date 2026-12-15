@@ -1,6 +1,6 @@
 // Agent sessions, whatever the agent (`api::attrs`: agent, effort,
-// turn_ended, session_url, session_title, resume, app_url, surface,
-// link_hint). Attrs come from producers: links are checked here and only
+// turn_ended, session_url, session_title, resume, app_url, app_name,
+// app_platform, app_open_url, surface, link_hint). Attrs come from producers: links are checked here and only
 // ever used as an `href`, never rendered as HTML.
 import type { JsonValue } from "../gen/serde_json/JsonValue";
 import { attrText as str } from "./attrs";
@@ -74,6 +74,35 @@ export function appLink(
   const scheme = s?.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]?.toLowerCase();
   if (!s || !scheme || !schemes.includes(scheme)) return null;
   return [...s].some((c) => c <= " " || c.charCodeAt(0) === 127) ? null : s;
+}
+
+/**
+ * An app that opens sessions of another machine (`attrs.app_platform`: the
+ * OS it runs on), e.g. OpenClaw's Mac app.
+ */
+export interface RemoteApp {
+  /** Brings the app to the front. */
+  href: string;
+  /** Asks it to show this session (a POST), on an allowed host. */
+  openUrl: string;
+  name: string;
+}
+
+/** The app to open this session in from a browser on `platform`, or null. */
+export function remoteApp(
+  attrs: Attrs,
+  schemes: readonly string[],
+  hosts: readonly string[],
+  platform: string | null,
+): RemoteApp | null {
+  const href = appLink(attrs, schemes);
+  const openUrl = str(attrs.app_open_url);
+  const name = str(attrs.app_name);
+  const host = openUrl ? httpsLinkHost(openUrl) : null;
+  if (!platform || str(attrs.app_platform) !== platform) return null;
+  if (!href || !openUrl || !name || !host || !hostAllowed(host, hosts))
+    return null;
+  return { href, openUrl, name };
 }
 
 export interface SessionLink {

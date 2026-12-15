@@ -67,7 +67,8 @@ Optional, for the run page and rows:
 | Attr | Meaning |
 |---|---|
 | `surface` | Where the session runs, as a short badge label: `cloud`, `remote control`, `desktop`, `cli`, … |
-| `app_url` | A deep link into the agent's desktop app (e.g. `claude://code/continue?session=…`). Shown only in a browser on the session's machine, and only if its scheme is in `[links] app_schemes` (default `["claude"]`). |
+| `app_url` | A deep link into the agent's desktop app (e.g. `claude://code/continue?session=…`). Shown only in a browser on the session's machine, and only if its scheme is in `[links] app_schemes` (default `["claude", "openclaw"]`). |
+| `app_name`, `app_platform`, `app_open_url` | For an app that shows sessions of another machine and has no deep link to one. "Open in <`app_name`>" replaces the `session_url` link in browsers on `app_platform` (only `mac`): it follows `app_url` and POSTs to `app_open_url` (https, on an allowed host), which has the app show the session. |
 | `link_hint` | How to get a `session_url` when there's none, in one sentence (Claude Code: "Turn on Remote Control for this session to get a link."). |
 
 ### States

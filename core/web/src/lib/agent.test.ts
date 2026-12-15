@@ -3,6 +3,7 @@ import type { JsonValue } from "../gen/serde_json/JsonValue";
 import {
   agentLabel,
   appLink,
+  remoteApp,
   hostAllowed,
   httpsLinkHost,
   isAgent,
@@ -68,6 +69,30 @@ test("sessionLink: allowed, asked-about, or just the resume command", () => {
     ),
   ).toMatchObject({ url: null, allowed: false, resume: "codex resume c" });
   expect(sessionLink({ cwd: "x" }, HOSTS)).toBeNull();
+});
+
+test("remoteApp: only on its platform, with an allowed scheme and host", () => {
+  const attrs = {
+    app_url: "openclaw://dashboard",
+    app_name: "OpenClaw",
+    app_platform: "mac",
+    app_open_url: "https://gw.example.ts.net/claudash/open?session=s&sig=x",
+  };
+  const S = ["openclaw"];
+  const H = ["gw.example.ts.net"];
+  expect(remoteApp(attrs, S, H, "mac")).toEqual({
+    href: attrs.app_url,
+    openUrl: attrs.app_open_url,
+    name: "OpenClaw",
+  });
+  expect(remoteApp(attrs, S, H, null)).toBeNull();
+  expect(remoteApp(attrs, [], H, "mac")).toBeNull();
+  expect(remoteApp(attrs, S, [], "mac")).toBeNull();
+  expect(
+    remoteApp({ ...attrs, app_open_url: "http://x.y/" }, S, H, "mac"),
+  ).toBeNull();
+  // Claude's app link has no platform: not a remote app.
+  expect(remoteApp({ app_url: "claude://x" }, ["claude"], H, "mac")).toBeNull();
 });
 
 test("app links: only allowed schemes, nothing that breaks out of an href", () => {

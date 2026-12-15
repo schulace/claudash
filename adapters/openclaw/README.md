@@ -74,7 +74,7 @@ uses is `@experimental`. Re-run the tests before bumping it.
 | `inboxUrl` | `ingestUrl` with `/inbox` | Where to register the nudge inbox |
 | `inboxPort` | `18769` | Loopback port of the nudge inbox; a random one if it is taken (after a few retries), `0` = always random. The default is for **the real gateway only**: any other gateway (a test one, another state dir, hence another token) must set its own `inboxPort`, or it takes 18769 while the real one is down and the daemon's addresses for the real runs answer 403 (3 strikes and the daemon forgets them). `test/stack.sh` uses 18779. |
 | `claudashBin` | `$CLAUDASH_BIN`, else `claudash` | For `relay project` |
-| `sessionUrlBase` | none | Origin of the Control UI; with it each run gets a `session_url` (`buildControlUiSessionPath`). claudash links https only |
+| `sessionUrlBase` | none | Origin of the Control UI; with it each run gets a `session_url` (`buildControlUiSessionPath`). claudash links https only. Also turns on "Open in OpenClaw" (below) |
 | `controlUiBasePath` | `gateway.controlUi.basePath` | Control UI base path |
 | `surface` | `openclaw` | Badge for interactive sessions (cron runs: `cron`, subagents: `subagent`) |
 | `goalGate` | `true` | Hold the first exec/edit/write/apply_patch of a session once until a goal is set |
@@ -111,6 +111,18 @@ The prompt line is the same every turn, by necessity: OpenClaw keeps a
 session's plugin system context from its first turn (a changed text never
 reaches the model), and `appendContext` would be saved into each user
 message. So it always asks for a goal, and the gate enforces it once.
+
+### "Open in OpenClaw"
+
+In a browser on a Mac, the dashboard's button opens the session in the
+OpenClaw Mac app. The app has no link to a session (openclaw/openclaw#204020),
+only `openclaw://dashboard`, which brings it to the front. So the button also
+POSTs to `/claudash/open` on the gateway (`src/open.ts`; the URL is signed per
+session), and `dist/control-ui/index.js` (hand-written; OpenClaw only serves UI code from `dist/`), running in the app's Control UI, opens the
+session. It does nothing in browser tabs. A closed app has 60 s to start and
+take the request. Needs `sessionUrlBase`, its host on the dashboard's link
+allowlist, and the app's web view (not its native chat windows). Once OpenClaw
+has a session link, `app_url` can be that and the rest can go.
 
 ### Plugin approvals
 

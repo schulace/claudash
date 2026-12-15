@@ -830,7 +830,7 @@ pub const DEFAULT_LINK_HOSTS: [&str; 12] = [
 ];
 
 /// The desktop-app link schemes when the config doesn't set `[links] app_schemes`.
-pub const DEFAULT_APP_SCHEMES: [&str; 1] = ["claude"];
+pub const DEFAULT_APP_SCHEMES: [&str; 2] = ["claude", "openclaw"];
 
 /// A host as an allowlist entry: lowercase, no scheme, port, path or
 /// trailing dot; `None` if that leaves nothing like a host name.
@@ -922,6 +922,13 @@ pub mod attrs {
   /// it only (e.g. `claude://code/continue?session=…`). Its scheme must be
   /// in `[links] app_schemes`.
   pub const APP_URL: &str = "app_url";
+  /// With these three, `app_url` only brings the app to the front, on any
+  /// computer running `app_platform` (`mac`), and the UI also POSTs to
+  /// `app_open_url` (https, on an allowed host) to have the app show this
+  /// session. `app_name` is for the button: "Open in OpenClaw".
+  pub const APP_NAME: &str = "app_name";
+  pub const APP_PLATFORM: &str = "app_platform";
+  pub const APP_OPEN_URL: &str = "app_open_url";
   /// Where the session runs, as a short label for a badge: `cloud`,
   /// `remote control`, `desktop`, `cli`, …
   pub const SURFACE: &str = "surface";

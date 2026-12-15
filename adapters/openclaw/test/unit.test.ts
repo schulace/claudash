@@ -9,6 +9,7 @@ import { register } from "../index.ts";
 import { DEFAULT_PORT, startInbox } from "../src/inbox.ts";
 import { isCronRunKey, isInternalSessionKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, titleFromPrompt, truncateBytes } from "../src/naming.ts";
 import { FileTitles, MemoryTitles } from "../src/titles.ts";
+import { OPEN_PATH, OPEN_TTL_MS, Opener } from "../src/open.ts";
 import { projectAttrsVia, type Exec } from "../src/project.ts";
 import { IngestQueue, type Json } from "../src/queue.ts";
 import { Serial } from "../src/serial.ts";
@@ -1141,5 +1142,113 @@ describe("re-review round 2", () => {
         rmSync(dir, { recursive: true, force: true });
       }
     });
+  });
+});
+
+describe("Open in OpenClaw", () => {
+  const K = "agent:ops:dashboard:1f0c";
+  const path = (u: string) => u.slice("https://gw.ts.net".length);
+
+  test("a signed URL opens its session once; anything else is refused", () => {
+    let told = 0;
+    const o = new Opener("secret", () => told++);
+    const url = path(o.urlFor(K, "https://gw.ts.net"));
+    expect(url).toStartWith(`${OPEN_PATH}?`);
+    expect(o.request("GET", url)).toBe(405);
+    expect(o.request("POST", OPEN_PATH)).toBe(403);
+    expect(o.request("POST", url.replace("1f0c", "beef"))).toBe(403);
+    expect(o.request("POST", path(new Opener("other", () => {}).urlFor(K, "https://gw.ts.net")))).toBe(403);
+    expect(o.take()).toBeNull();
+    expect(told).toBe(0);
+    expect(o.request("POST", url)).toBe(204);
+    expect(told).toBe(1);
+    expect(o.take()).toEqual({ sessionKey: K, agentId: "ops" });
+    expect(o.take()).toBeNull();
+  });
+  test("a request nobody took expires", () => {
+    let now = 0;
+    const o = new Opener("secret", () => {}, () => now);
+    o.request("POST", path(o.urlFor(K, "https://gw.ts.net")));
+    now = OPEN_TTL_MS + 1;
+    expect(o.take()).toBeNull();
+  });
+
+  test("a run gets the app attrs only when the route is registered", async () => {
+    const attrs = async (methods: object) => {
+      const dir = mkdtempSync(join(tmpdir(), "claudash-open-"));
+      const posts: Array<{ attrs?: Json }> = [];
+      const daemon = Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        async fetch(req) {
+          if (new URL(req.url).pathname === "/ingest") for (const l of (await req.text()).split("\n").filter(Boolean)) posts.push(JSON.parse(l));
+          return Response.json({});
+        },
+      });
+      const hooks: Record<string, (e: object, c: object) => unknown> = {};
+      register({
+        registrationMode: "full",
+        pluginConfig: { ingestUrl: `http://127.0.0.1:${daemon.port}/ingest`, inboxPort: 0, sessionUrlBase: "https://gw.ts.net" },
+        runtime: { state: { resolveStateDir: () => dir } },
+        logger: {},
+        agent: { events: { registerAgentEventSubscription() {} } },
+        on: (n: string, h: (e: object, c: object) => unknown) => void (hooks[n] = h),
+        ...methods,
+      });
+      hooks.before_prompt_build({ prompt: "hi", messages: [] }, { sessionKey: K, agentId: "ops", runId: "r" });
+      await settle();
+      await hooks.gateway_stop({}, {});
+      daemon.stop(true);
+      rmSync(dir, { recursive: true, force: true });
+      return posts.find((p) => p.attrs?.agent)?.attrs;
+    };
+    const ok = await attrs({ registerService() {}, registerGatewayMethod() {}, registerHttpRoute() {} });
+    expect(ok).toMatchObject({ app_name: "OpenClaw", app_platform: "mac", app_url: "openclaw://dashboard" });
+    expect(String(ok?.app_open_url)).toStartWith(`https://gw.ts.net${OPEN_PATH}?session=${encodeURIComponent(K)}&sig=`);
+    expect((await attrs({}))?.app_url).toBeUndefined();
+  });
+
+  async function ui(inApp: boolean) {
+    const plugin = (await import("../dist/control-ui/index.js")).default;
+    const opened: unknown[] = [];
+    let pending: unknown = { sessionKey: K, agentId: "ops" };
+    let changed = () => {};
+    let event = () => {};
+    const connection = { connected: false };
+    const g = globalThis as { webkit?: unknown };
+    if (inApp) g.webkit = { messageHandlers: { openclawCommands: {} } };
+    try {
+      plugin.activate({
+        connection,
+        request: async () => {
+          const p = pending;
+          pending = null;
+          return p;
+        },
+        sessions: { open: (t: unknown) => opened.push(t) },
+        onEvent: (_n: string, f: () => void) => ((event = f), () => {}),
+        subscribe: (f: () => void) => ((changed = f), () => {}),
+      });
+    } finally {
+      delete g.webkit;
+    }
+    return { opened, connect: () => ((connection.connected = true), changed()), ask: (t: unknown) => ((pending = t), event()) };
+  }
+  test("the app opens a waiting request on connecting, and later ones on the event", async () => {
+    const u = await ui(true);
+    expect(u.opened).toEqual([]);
+    u.connect();
+    await settle();
+    expect(u.opened).toEqual([{ sessionKey: K, agentId: "ops" }]);
+    u.ask({ sessionKey: "agent:main:main", agentId: "main" });
+    await settle();
+    expect(u.opened).toHaveLength(2);
+  });
+  test("a browser tab leaves the request alone", async () => {
+    const u = await ui(false);
+    u.connect();
+    u.ask({ sessionKey: K, agentId: "ops" });
+    await settle();
+    expect(u.opened).toEqual([]);
   });
 });

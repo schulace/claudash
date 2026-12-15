@@ -8,6 +8,9 @@
   "activation": {
     "onStartup": true
   },
+  "controlUi": {
+    "entry": "dist/control-ui/index.js"
+  },
   "contracts": {
     "conversationAccess": [
       "read"

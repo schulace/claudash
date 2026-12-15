@@ -1,11 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import type { JsonValue } from "../gen/serde_json/JsonValue";
 import { useLinkHosts, useSetLinkHost } from "../api/links";
-import { runHost, sameHost, useAppSchemes, useThisDevice } from "../lib/device";
+import {
+  browserPlatform,
+  runHost,
+  sameHost,
+  useAppSchemes,
+  useThisDevice,
+} from "../lib/device";
 import {
   agentSurface,
   appLink,
+  remoteApp,
   sessionLink,
+  type RemoteApp,
   type SessionLink,
 } from "../lib/agent";
 import { ErrorNote } from "./bits";
@@ -162,6 +170,39 @@ function AppLink({ href }: { href: string }) {
   );
 }
 
+/** Opens the session in an app on this computer, whichever machine runs it. */
+function RemoteAppLink({ app }: { app: RemoteApp }) {
+  const [failed, setFailed] = useState(false);
+  const ask = async () => {
+    setFailed(false);
+    try {
+      const res = await fetch(app.openUrl, { method: "POST", keepalive: true });
+      setFailed(!res.ok);
+    } catch {
+      setFailed(true);
+    }
+  };
+  return (
+    <a
+      href={app.href}
+      data-tip={
+        failed
+          ? `${app.name} didn't take the request, so it opened without switching to this session`
+          : `Open this session in the ${app.name} app`
+      }
+      className={`${LINK_CLASS} ${failed ? "border-yellow" : ""}`}
+      style={{ color: "inherit" }}
+      onClick={(e) => {
+        e.stopPropagation();
+        // The link itself brings the app to the front.
+        void ask();
+      }}
+    >
+      {failed ? "Couldn't switch session" : `Open in ${app.name} ↗`}
+    </a>
+  );
+}
+
 /** Where to find a session without a link, for the run page. */
 function NoLinkHint({ l, desktop }: { l: SessionLink; desktop: boolean }) {
   return (
@@ -184,8 +225,9 @@ function NoLinkHint({ l, desktop }: { l: SessionLink; desktop: boolean }) {
 
 /**
  * The way back into an agent session: "Open on <host> ↗" (asking first for
- * a host not on the allowlist), the desktop-app link on the session's own
- * machine; else the resume command and how to get a link.
+ * a host not on the allowlist), or "Open in <app> ↗" instead when this
+ * computer can have the session's app; the desktop-app link on the session's
+ * own machine; else the resume command and how to get a link.
  * `compact` (rows, cards): just the buttons.
  */
 export function SessionActions({
@@ -199,7 +241,13 @@ export function SessionActions({
   const hosts = useLinkHosts();
   const schemes = useAppSchemes();
   const l = sessionLink(attrs, hosts);
-  const app = sameHost(device, runHost(attrs)) ? appLink(attrs, schemes) : null;
+  const remote = remoteApp(attrs, schemes, hosts, browserPlatform());
+  if (remote) return <RemoteAppLink app={remote} />;
+  // An app for one platform only opens there, not on the session's machine.
+  const app =
+    !attrs.app_platform && sameHost(device, runHost(attrs))
+      ? appLink(attrs, schemes)
+      : null;
   if (!l && !app) return null;
   const web = l?.url && l.host ? { ...l, url: l.url, host: l.host } : null;
   if (web || app)

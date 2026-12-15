@@ -1365,7 +1365,7 @@ export class Store {
       instance_id: this.instanceId,
       started: toRfc3339(this.started),
       host: "mock-host",
-      app_schemes: ["claude"],
+      app_schemes: ["claude", "openclaw"],
     };
   }
 
