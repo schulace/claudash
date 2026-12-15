@@ -89,7 +89,8 @@ an OpenClaw upgrade.
 | claudash | OpenClaw |
 |---|---|
 | run created, idle | `session_start`, or lazily on the first hook for a key: `session_start` doesn't fire again for sessions that existed before a gateway restart |
-| title from the first prompt | `before_prompt_build` (only when the history has no assistant message, so a restored session isn't renamed); cron prompts are titled `cron: <job name>` |
+| title from the first prompt | `before_prompt_build`; cron prompts are titled `cron: <job name>`. The plugin keeps the keys of titled sessions in `<state dir>/claudash/titled.json`, so a session it first sees mid-life (after a gateway restart) is named by its next prompt, while one that has a title (first prompt, subagent label, `claudash relay describe --title`) is never renamed. Without a state dir, only a prompt with no assistant message in the history names a session |
+| not reported | OpenClaw's housekeeping sessions: `internal-session-effects:…`, `dreaming-narrative-…`, the active-memory recall before each reply (`<key>:active-memory:<hex>`), GitHub publication (`dashboard:github-…`) |
 | running, `turn_ended:false`, model | `before_prompt_build` (once per OpenClaw run id) |
 | tool call event | `before_tool_call` |
 | needs input / back to running | agent events: `lifecycle` `waiting-approval`/`approval-resolved` and `approval`/`execution` (OpenClaw's own exec approvals); for plugin approvals, the asking plugin's stream (below) |

@@ -49,12 +49,23 @@ export function parseSessionKey(key: string, fallbackAgentId = "main"): ParsedKe
 /**
  * OpenClaw's own housekeeping sessions, never reported: memory flushes and
  * other side effects run under `agent:<id>:internal-session-effects:<runId>-<hash>`
- * (a new key every time; src/config/sessions/internal-session-key.ts), and
- * dreaming narratives under `dreaming-narrative-…` keys.
+ * (a new key every time; src/config/sessions/internal-session-key.ts),
+ * dreaming narratives under `dreaming-narrative-…` keys, the active-memory
+ * recall before each reply under `<parent key>:active-memory:<12 hex>` (a
+ * new key every reply), and GitHub publication under
+ * `dashboard:github-publication-<32 hex>` / `dashboard:github-<uuid v8>`. The
+ * last two are what OpenClaw's own session list hides as system-created
+ * (src/shared/session-list-visibility.ts, isSystemCreatedSessionRow).
  */
 export function isInternalSessionKey(key: string): boolean {
   const rest = parseSessionKey(key).rest.toLowerCase();
-  return rest.startsWith("internal-session-effects:") || rest.startsWith("dreaming-narrative-") || key.trim().toLowerCase().startsWith("dreaming-narrative-");
+  return (
+    rest.startsWith("internal-session-effects:") ||
+    rest.startsWith("dreaming-narrative-") ||
+    key.trim().toLowerCase().startsWith("dreaming-narrative-") ||
+    /(?:^|:)active-memory:[0-9a-f]+$/.test(rest) ||
+    /^dashboard:(?:github-publication-[0-9a-f]{32}|github-[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.test(rest)
+  );
 }
 
 /** A cron key with a run id (`cron:<job>:run:<id>`): one run, done when its turn ends. */

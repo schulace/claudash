@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { register } from "../index.ts";
 import { DEFAULT_PORT, startInbox } from "../src/inbox.ts";
-import { isCronRunKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, titleFromPrompt, truncateBytes } from "../src/naming.ts";
+import { isCronRunKey, isInternalSessionKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, titleFromPrompt, truncateBytes } from "../src/naming.ts";
+import { FileTitles, MemoryTitles } from "../src/titles.ts";
 import { projectAttrsVia, type Exec } from "../src/project.ts";
 import { IngestQueue, type Json } from "../src/queue.ts";
 import { Serial } from "../src/serial.ts";
@@ -47,6 +48,33 @@ describe("naming", () => {
     expect(Buffer.byteLength(n)).toBeLessThanOrEqual(MAX_RUN_NAME_BYTES);
     expect(n).not.toContain("\uFFFD");
     expect(truncateBytes("aé", 2)).toBe("a");
+  });
+  test("housekeeping keys are internal: active-memory recalls, GitHub publication", () => {
+    expect(isInternalSessionKey("agent:main:main:active-memory:a3ef1656216f")).toBe(true);
+    expect(isInternalSessionKey("agent:main:dashboard:6c2ee222-0e50-4db3-8602-41dbcec2b7cb:active-memory:7cc3d0e1e097")).toBe(true);
+    expect(isInternalSessionKey("agent:main:ios-c481df6d-3925-49ab-88f0-9453cc7bb57b:active-memory:2277deaf6d57")).toBe(true);
+    expect(isInternalSessionKey("agent:main:gate-mcp:active-memory:5d3faa66429c")).toBe(true);
+    expect(isInternalSessionKey(`agent:main:dashboard:github-publication-${"a".repeat(32)}`)).toBe(true);
+    expect(isInternalSessionKey("agent:main:dashboard:github-1b2c3d4e-0000-8abc-9def-0123456789ab")).toBe(true);
+    expect(isInternalSessionKey("agent:main:internal-session-effects:r1-ab")).toBe(true);
+    // real sessions
+    for (const k of ["agent:main:main", "agent:main:ios-c481df6d-3925-49ab-88f0-9453cc7bb57b", "agent:main:dashboard:6c2ee222-0e50-4db3-8602-41dbcec2b7cb", "agent:main:subagent:x", "agent:main:cron:j:run:r"])
+      expect(isInternalSessionKey(k)).toBe(false);
+  });
+  test("title memory file survives a restart and keeps the newest keys", () => {
+    const dir = mkdtempSync(join(tmpdir(), "claudash-titles-"));
+    try {
+      const f = join(dir, "claudash", "titled.json");
+      const t = new FileTitles(f, 3);
+      for (const k of ["a", "b", "c", "d"]) t.add(k);
+      t.delete("c");
+      const u = new FileTitles(f, 3);
+      expect(["a", "b", "c", "d"].map((k) => u.has(k))).toEqual([false, true, false, true]);
+      writeFileSync(f, "not json");
+      expect(new FileTitles(f).has("b")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
   test("titles: first line, cron prompts named after the job", () => {
     expect(titleFromPrompt("\n  Fix the bug \nmore", 60)).toBe("Fix the bug");
@@ -240,6 +268,40 @@ describe("state machine", () => {
     expect(out.some((m) => m.title)).toBe(false);
     a.promptBuild({ prompt: "first", messages: [{ role: "user" }] }, { ...ctx, sessionKey: "agent:main:dashboard:n", runId: "q" });
     expect(out.find((m) => m.title)?.title).toBe("first");
+  });
+  test("with title memory, a session first seen after a restart is named by its next prompt, once", () => {
+    const titles = new MemoryTitles();
+    const { a, out } = setup({ titles });
+    const later = { prompt: "Check the iOS build\nmore", messages: [{ role: "user" }, { role: "assistant" }] };
+    a.promptBuild(later, ctx);
+    expect(out.filter((m) => m.title).map((m) => m.title)).toEqual(["Check the iOS build"]);
+    expect(titles.has(K)).toBe(true);
+    a.promptBuild({ ...later, prompt: "another" }, { ...ctx, runId: "r2" });
+    expect(out.filter((m) => m.title).length).toBe(1);
+    // the next gateway process remembers it: no rename
+    const b = setup({ titles });
+    b.a.promptBuild({ ...later, prompt: "third" }, ctx);
+    expect(b.out.some((m) => m.title)).toBe(false);
+  });
+  test("title memory: describe --title and subagent labels count as titles; /new forgets", () => {
+    const titles = new MemoryTitles();
+    const { a, out } = setup({ titles });
+    const D = "agent:main:dashboard:d1";
+    const dctx = { ...ctx, sessionKey: D, runId: "d" };
+    a.toolCall({ toolName: "exec", params: { command: 'claudash relay describe --title "Fix login" --goal "g"' } }, dctx);
+    expect(titles.has(D)).toBe(true);
+    a.subagentSpawned({ childSessionKey: "agent:main:subagent:s1", agentId: "main", label: "research X", mode: "run" }, { requesterSessionKey: D });
+    expect(titles.has("agent:main:subagent:s1")).toBe(true);
+    // a fresh process sees D mid-life: describe named it, the prompt doesn't override
+    const b = setup({ titles });
+    b.a.promptBuild({ prompt: "later", messages: [{ role: "assistant" }] }, dctx);
+    expect(b.out.some((m) => m.title)).toBe(false);
+    // /new under the key: a new session, named again
+    a.sessionStart({ sessionId: "s1", sessionKey: K }, ctx);
+    a.sessionStart({ sessionId: "s2", sessionKey: K }, ctx);
+    expect(titles.has(K)).toBe(false);
+    a.promptBuild({ prompt: "new topic" }, { ...ctx, runId: "n1" });
+    expect(out.filter((m) => m.run === "openclaw/main/main" && m.title).map((m) => m.title)).toEqual(["new topic"]);
   });
   test("plugin approvals published on the asking plugin's stream", () => {
     const { a, states } = setup();

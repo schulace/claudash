@@ -20,12 +20,14 @@
 // not be false (prompt additions, steerActiveRun). See README.md.
 
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import { Adapter, type Ctx } from "./src/adapter.ts";
 import { DEFAULT_PORT, type Inbox, startInbox } from "./src/inbox.ts";
 import { SOURCE } from "./src/naming.ts";
 import { projectAttrsVia } from "./src/project.ts";
 import { IngestQueue } from "./src/queue.ts";
 import { Serial } from "./src/serial.ts";
+import { FileTitles } from "./src/titles.ts";
 import { loadToken } from "./src/token.ts";
 
 type Cfg = {
@@ -119,7 +121,11 @@ export function register(api: Api): void {
     stateDir = undefined;
   }
   // Only a full registration serves hooks (the others just describe the plugin): leave the token file alone then.
-  const token = loadToken((api.registrationMode ?? "full") === "full" ? stateDir : undefined);
+  const full = (api.registrationMode ?? "full") === "full";
+  const token = loadToken(full ? stateDir : undefined);
+  // Which sessions have a title already, so one seen after a restart is named by its next prompt (titles.ts).
+  // No state dir: no memory across restarts, so only first prompts name sessions.
+  const titles = full && stateDir ? new FileTitles(join(stateDir, "claudash", "titled.json")) : undefined;
   const port = Number.isInteger(cfg.inboxPort) && (cfg.inboxPort as number) >= 0 && (cfg.inboxPort as number) < 65536 ? (cfg.inboxPort as number) : DEFAULT_PORT;
   let inbox: Inbox | undefined;
   // Until gateway_start the plugin runtime isn't active: no listener, no registrations.
@@ -216,6 +222,7 @@ export function register(api: Api): void {
     surface: cfg.surface ?? SOURCE,
     goalGate: cfg.goalGate,
     inheritedOwner: inherited && !inherited.startsWith(`${SOURCE}/`) ? inherited : undefined,
+    titles,
   });
 
   const on = (name: string, handler: (e: Ctx & Record<string, unknown>, ctx: Ctx & Record<string, unknown>) => unknown, opts?: object) => {

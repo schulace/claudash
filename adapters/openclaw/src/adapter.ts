@@ -9,6 +9,7 @@
 
 import { isCronRunKey, isInternalSessionKey, oneLine, parseSessionKey, runRefFor, SOURCE, titleFromPrompt, type ParsedKey } from "./naming.ts";
 import type { Json } from "./queue.ts";
+import type { TitleMemory } from "./titles.ts";
 
 // Agent sessions send no heartbeats; a long turn can go quiet for minutes.
 export const EXPECT = "30m";
@@ -19,6 +20,7 @@ export const MSG_LEN = 200;
 const GATED_TOOLS = new Set(["exec", "edit", "write", "apply_patch"]);
 const DESCRIBE_RE = /claudash(\.exe)?\s+relay\s+describe\b/;
 const DESCRIBE_GOAL_RE = /claudash(\.exe)?\s+relay\s+describe\b[^\n]*--goal/;
+const DESCRIBE_TITLE_RE = /claudash(\.exe)?\s+relay\s+describe\b[^\n]*--title/;
 
 export const GOAL_LINE = `Give this session a dashboard goal as soon as you understand the task, before editing files or running commands: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>". Run it again when the task changes.`;
 export const GATE_REASON = `First set this session's dashboard goal: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>", then repeat this call.`;
@@ -37,6 +39,12 @@ export type Deps = {
   now?: () => number;
   /** Idle sessions with nothing pending are dropped after this (default 6 h); they come back lazily. */
   idleTtlMs?: number;
+  /**
+   * Sessions that already have a title, across gateway restarts. With it, a
+   * session first seen mid-life is named by its next prompt; without it,
+   * only a session's first prompt names it.
+   */
+  titles?: TitleMemory;
 };
 
 export const IDLE_TTL_MS = 6 * 3600_000;
@@ -198,7 +206,7 @@ export class Adapter {
       // claudash keeps the first owner it sees: a subagent gets none until
       // subagent_spawned names its parent.
       owner: parent?.owner ?? (parsed.kind === "subagent" ? undefined : this.deps.inheritedOwner),
-      titled: false,
+      titled: this.deps.titles?.has(key) ?? false,
       goalSet: false,
       goalGateUsed: false,
       active: false,
@@ -230,11 +238,17 @@ export class Adapter {
       ...(parsed.cronJob ? { cron_job: parsed.cronJob } : {}),
     };
     // Report before anything async, so this idle comes before the turn's running.
-    this.deps.post([this.meta(s, attrs, parent?.label ? oneLine(parent.label, TITLE_LEN) : undefined), this.state(s, "idle")]);
-    if (parent?.label) s.titled = true;
+    const label = !s.titled && parent?.label ? oneLine(parent.label, TITLE_LEN) : undefined;
+    this.deps.post([this.meta(s, attrs, label), this.state(s, "idle")]);
+    if (label) this.markTitled(s);
     this.deps.registerInbox?.(s.run, key, true);
     if (s.cwd) this.loadProject(s, s.cwd);
     return s;
+  }
+
+  private markTitled(s: Session): void {
+    s.titled = true;
+    this.deps.titles?.add(s.key);
   }
 
   private loadProject(s: Session, cwd: string): void {
@@ -279,6 +293,7 @@ export class Adapter {
       known.expectSessionId = undefined;
       if (!continuation && event.sessionId && known.sessionId && event.sessionId !== known.sessionId) {
         known.titled = false;
+        this.deps.titles?.delete(key);
         known.goalSet = false;
         known.goalGateUsed = false;
         known.pending.clear();
@@ -314,11 +329,13 @@ export class Adapter {
       s.active = true;
       s.activeRunId = ctx.runId;
       s.stopped = false;
-      // After a gateway restart a known session is new to us: only its first prompt names it.
-      if (!s.titled && (user || ctx.trigger === "cron") && isFirstPrompt(event.messages)) {
+      // A session first seen mid-life (gateway restart, idle sweep) is named by
+      // its next prompt if the title memory says it has none yet; without that
+      // memory only its first prompt may name it (it may have a title already).
+      if (!s.titled && (user || ctx.trigger === "cron") && (isFirstPrompt(event.messages) || this.deps.titles !== undefined)) {
         const t = titleFromPrompt(event.currentUserMessage ?? event.prompt, TITLE_LEN);
         if (t) {
-          s.titled = true;
+          this.markTitled(s);
           out.push(this.meta(s, {}, t));
         }
       }
@@ -354,6 +371,7 @@ export class Adapter {
     const detail = str(p.command) ?? str(p.path) ?? str(p.file_path) ?? str(p.pattern) ?? str(p.query) ?? str(p.url) ?? "";
     const command = name === "exec" ? (str(p.command) ?? "") : "";
     if (command && DESCRIBE_GOAL_RE.test(command)) s.goalSet = true;
+    if (command && DESCRIBE_TITLE_RE.test(command)) this.markTitled(s); // the agent named it: no prompt overrides that
     const gate =
       this.deps.goalGate !== false &&
       !s.goalSet &&
@@ -593,7 +611,7 @@ export class Adapter {
       known.oneShot = event.mode !== "session";
       known.subagentMode = event.mode;
       const title = !known.titled && event.label ? oneLine(event.label, TITLE_LEN) : undefined;
-      if (title) known.titled = true;
+      if (title) this.markTitled(known);
       this.deps.post([this.meta(known, { surface: "subagent" }, title)]);
     } else this.ensure(child, { agentId: event.agentId });
   }

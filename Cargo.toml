@@ -3,6 +3,8 @@ resolver = "3"
 # core/: the agent-neutral dashboard (protocol, server, relay, MCP, the binary).
 # adapters/: one crate per coding agent, linked into the binary.
 members = ["core/crates/*", "adapters/*"]
+# adapters/openclaw is a TypeScript plugin, not a crate.
+exclude = ["adapters/openclaw"]
 
 [workspace.package]
 edition = "2024"

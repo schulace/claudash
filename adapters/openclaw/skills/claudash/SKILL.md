@@ -1,6 +1,6 @@
 ---
 name: claudash
-description: How to run long jobs, take the GPU, and report goals so they show on the claudash dashboard, from OpenClaw. Use whenever you start anything that runs longer than a minute (training, generation, evaluation, benchmarks, big builds), start a server or watcher, need exclusive GPU access, or set or change what this session is working towards.
+description: How to run long jobs, take the GPU, and report goals so they show on the claudash dashboard, from OpenClaw, and how to answer "what needs me / what's idle / what needs input / what errored" and "clear the error and lost jobs". Use whenever you start anything that runs longer than a minute (training, generation, evaluation, benchmarks, big builds), start a server or watcher, need exclusive GPU access, set or change what this session is working towards, or the user asks about or wants to clear what's on the dashboard.
 ---
 
 # Reporting to claudash (OpenClaw)
@@ -125,6 +125,37 @@ nudge inbox when it ends, so the daemon's nudges about its jobs reach no one.
 
 ## Asking the dashboard
 
-The `claudash` MCP server (`mcp.servers.claudash` in the OpenClaw config)
-answers "what needs me", "how far along is training" and "pull up the
-dashboard for this project" in one call.
+The `claudash` MCP server (`mcp.servers.claudash` in the OpenClaw config;
+here its tools are `claudash__<name>`) answers in one call. For questions
+about everything on the dashboard, pass neither `cwd` nor `project`; pass
+`cwd` only when the user means this project.
+
+- "What needs me?", "what's idle?", "what needs input?", "what errored a
+  while ago?": `needs_attention`. It lists everything in "needs you",
+  grouped by status (needs input, idle, error, lost, silent), each group
+  oldest first with how long it has been like that, and names the oldest
+  failure and how many are over a day old. Answer from the groups the user
+  asked about; summarise long error/lost groups (count, oldest, the few
+  that look real) rather than pasting every line.
+- "How far along is training?": `progress`; one run in detail:
+  `run_status`; "pull up the dashboard": `dashboard_url`.
+
+### Clearing errors and lost jobs
+
+"Clear all the error and lost jobs" (or "get rid of the failures"):
+`clear_runs` with `status: ["error", "lost"]` and no `cwd`/`project`. It
+archives every matching run in "needs you" in one call: gone from the
+overview and "needs you", data kept. Then tell the user how many went, by
+status.
+
+- The user said to clear them: call it directly. If they're only asking
+  what would go, or the request is vague ("clean up the dashboard"), call
+  it with `dry_run: true` first and show the count.
+- `older_than: "1d"` keeps recent failures ("clear the old errors").
+- `only_needs_you: false` also takes old error/lost runs already dismissed
+  from "needs you"; only when the user wants those gone too.
+- Undo: the same call with `archived: false`.
+- Never put `running`, `idle` or `needs_input` in `status` unless the user
+  named those; idle and waiting agents are the user's conversations.
+- For your own jobs that you dealt with, keep using `claudash relay
+  dismiss` with a note (above); `clear_runs` is for the user's clean-ups.
