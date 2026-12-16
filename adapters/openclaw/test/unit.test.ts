@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { register } from "../index.ts";
 import { DEFAULT_PORT, startInbox } from "../src/inbox.ts";
 import { isCronKey, isUnreportedKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, titleFromPrompt, truncateBytes } from "../src/naming.ts";
-import { FileTitles, MemoryTitles } from "../src/titles.ts";
+import { FileKeys, MemoryKeys } from "../src/key-memory.ts";
 import { OPEN_PATH, OPEN_TTL_MS, Opener } from "../src/open.ts";
 import { projectAttrsVia, type Exec } from "../src/project.ts";
 import { IngestQueue, type Json } from "../src/queue.ts";
@@ -65,13 +65,13 @@ describe("naming", () => {
     const dir = mkdtempSync(join(tmpdir(), "claudash-titles-"));
     try {
       const f = join(dir, "claudash", "titled.json");
-      const t = new FileTitles(f, 3);
+      const t = new FileKeys(f, 3);
       for (const k of ["a", "b", "c", "d"]) t.add(k);
       t.delete("c");
-      const u = new FileTitles(f, 3);
+      const u = new FileKeys(f, 3);
       expect(["a", "b", "c", "d"].map((k) => u.has(k))).toEqual([false, true, false, true]);
       writeFileSync(f, "not json");
-      expect(new FileTitles(f).has("b")).toBe(false);
+      expect(new FileKeys(f).has("b")).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -216,6 +216,25 @@ describe("state machine", () => {
     const ev = out.filter((m) => m.kind === "event" && m.name === "tool_use");
     expect(ev[0]).toMatchObject({ msg: "exec: ls", attrs: { tool: "exec" } });
   });
+  test("a goal survives a reload or restart; /new asks again; a session without one is asked again", () => {
+    const goals = new MemoryKeys();
+    const exec = (a: Adapter, command: string, c: object = ctx) => a.toolCall({ toolName: "exec", params: { command } }, c as typeof ctx);
+    const blocked = { block: true, blockReason: GATE_REASON } as const;
+    const first = setup({ goals });
+    first.a.promptBuild({ prompt: "x" }, { ...ctx, sessionId: "s1" } as typeof ctx);
+    exec(first.a, 'claudash relay describe --title "t" --goal "g"');
+    const other = { ...ctx, sessionKey: "agent:main:dashboard:nogoal" };
+    expect(exec(first.a, "ls", other)).toEqual(blocked);
+    // a new adapter with the same memory: the plugin was reloaded
+    const second = setup({ goals });
+    second.a.promptBuild({ prompt: "y" }, { ...ctx, sessionId: "s1" } as typeof ctx);
+    expect(exec(second.a, "ls")).toBeUndefined();
+    expect(exec(second.a, "ls", other)).toEqual(blocked);
+    second.a.agentEnd({ success: true }, ctx);
+    second.a.sessionStart({ sessionId: "s2", sessionKey: K }, {}); // /new
+    expect(goals.has(K)).toBe(false);
+    expect(exec(second.a, "ls")).toEqual(blocked);
+  });
   test("the gate lets describe itself and read-only tools through, and is off for cron", () => {
     const { a } = setup();
     expect(a.toolCall({ toolName: "read", params: { path: "x" } }, ctx)).toBeUndefined();
@@ -270,7 +289,7 @@ describe("state machine", () => {
     expect(out.find((m) => m.title)?.title).toBe("first");
   });
   test("with title memory, a session first seen after a restart is named by its next prompt, once", () => {
-    const titles = new MemoryTitles();
+    const titles = new MemoryKeys();
     const { a, out } = setup({ titles });
     const later = { prompt: "Check the iOS build\nmore", messages: [{ role: "user" }, { role: "assistant" }] };
     a.promptBuild(later, ctx);
@@ -284,7 +303,7 @@ describe("state machine", () => {
     expect(b.out.some((m) => m.title)).toBe(false);
   });
   test("title memory: describe --title and subagent labels count as titles; /new forgets", () => {
-    const titles = new MemoryTitles();
+    const titles = new MemoryKeys();
     const { a, out } = setup({ titles });
     const D = "agent:main:dashboard:d1";
     const dctx = { ...ctx, sessionKey: D, runId: "d" };

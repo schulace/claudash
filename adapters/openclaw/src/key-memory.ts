@@ -1,5 +1,9 @@
-// Which sessions already have a title on the dashboard, kept across gateway
-// restarts. Without it a session the adapter first sees mid-life (after a
+// Which sessions already have a title on the dashboard, and which a goal (one
+// list each), kept across gateway restarts and plugin reloads.
+//
+// Goals: without it the goal gate would hold a session that has one again.
+//
+// Titles: without it a session the adapter first sees mid-life (after a
 // restart, or once the idle sweep dropped it) could only be named by its
 // first prompt, which is long gone, and would stay untitled; with it, the
 // next prompt names it, and a title set earlier (first prompt, subagent
@@ -8,18 +12,18 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-export type TitleMemory = {
+export type KeyMemory = {
   has(key: string): boolean;
   add(key: string): void;
   delete(key: string): void;
 };
 
-export const MAX_TITLED = 1000;
+export const MAX_KEYS = 1000;
 
 /** In memory only (tests, or no state dir). */
-export class MemoryTitles implements TitleMemory {
+export class MemoryKeys implements KeyMemory {
   protected keys = new Set<string>();
-  constructor(protected max = MAX_TITLED) {}
+  constructor(protected max = MAX_KEYS) {}
   has(key: string): boolean {
     return this.keys.has(key);
   }
@@ -36,10 +40,10 @@ export class MemoryTitles implements TitleMemory {
 }
 
 /** A JSON array of keys in `path`, oldest first, rewritten (atomically) on each change. Never throws. */
-export class FileTitles extends MemoryTitles {
+export class FileKeys extends MemoryKeys {
   constructor(
     private path: string,
-    max = MAX_TITLED,
+    max = MAX_KEYS,
   ) {
     super(max);
     try {
@@ -56,7 +60,7 @@ export class FileTitles extends MemoryTitles {
       writeFileSync(tmp, JSON.stringify([...this.keys]));
       renameSync(tmp, this.path);
     } catch {
-      // a lost write only means one session may be renamed by a later prompt
+      // a lost write only means one session may be renamed by a later prompt, or asked for its goal again
     }
   }
 }

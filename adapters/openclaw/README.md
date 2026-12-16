@@ -100,7 +100,7 @@ an OpenClaw upgrade.
 | model / effort changes | `model_call_started`, `llm_output.reasoningEffort` |
 | subagents | `subagent_spawned`: the child is a run owned by the parent session |
 | `CLAUDASH_OWNER` per exec | `resolve_exec_env`: `CLAUDASH_OWNER=<run>` and `""` for `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `CLAUDECODE` (claudash treats `""` as unset) |
-| goal | the agent runs `claudash relay describe`; the plugin sees it in `before_tool_call` |
+| goal | the agent runs `claudash relay describe`; the plugin sees it in `before_tool_call`, and keeps the keys of sessions with a goal in `<state dir>/claudash/goals.json`, so a reload or restart doesn't make the gate ask them again |
 
 The goal gate in `before_tool_call` only ever blocks (`{block, blockReason}`);
 it never returns `params`, since rewriting exec belongs to enclave-exec. It

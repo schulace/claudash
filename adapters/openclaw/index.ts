@@ -28,7 +28,7 @@ import { OPEN_PATH, Opener } from "./src/open.ts";
 import { projectAttrsVia } from "./src/project.ts";
 import { IngestQueue } from "./src/queue.ts";
 import { Serial } from "./src/serial.ts";
-import { FileTitles } from "./src/titles.ts";
+import { FileKeys } from "./src/key-memory.ts";
 import { loadToken } from "./src/token.ts";
 
 type Cfg = {
@@ -161,9 +161,11 @@ export function register(api: Api): void {
       ? { app_name: "OpenClaw", app_platform: "mac", app_url: "openclaw://dashboard", app_open_url: opener.urlFor(key, cfg.sessionUrlBase) }
       : {};
 
-  // Which sessions have a title already, so one seen after a restart is named by its next prompt (titles.ts).
+  // Which sessions have a title already, so one seen after a restart is named by its next prompt (key-memory.ts).
   // No state dir: no memory across restarts, so only first prompts name sessions.
-  const titles = full && stateDir ? new FileTitles(join(stateDir, "claudash", "titled.json")) : undefined;
+  const titles = full && stateDir ? new FileKeys(join(stateDir, "claudash", "titled.json")) : undefined;
+  // Which have a goal, so the goal gate doesn't ask those again.
+  const goals = full && stateDir ? new FileKeys(join(stateDir, "claudash", "goals.json")) : undefined;
   const port = Number.isInteger(cfg.inboxPort) && (cfg.inboxPort as number) >= 0 && (cfg.inboxPort as number) < 65536 ? (cfg.inboxPort as number) : DEFAULT_PORT;
   let inbox: Inbox | undefined;
   // Until gateway_start the plugin runtime isn't active: no listener, no registrations.
@@ -262,6 +264,7 @@ export function register(api: Api): void {
     goalGate: cfg.goalGate,
     inheritedOwner: inherited && !inherited.startsWith(`${SOURCE}/`) ? inherited : undefined,
     titles,
+    goals,
   });
 
   const on = (name: string, handler: (e: Ctx & Record<string, unknown>, ctx: Ctx & Record<string, unknown>) => unknown, opts?: object) => {

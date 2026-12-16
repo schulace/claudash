@@ -9,7 +9,7 @@
 
 import { isCronKey, isUnreportedKey, oneLine, parseSessionKey, runRefFor, SOURCE, titleFromPrompt, type ParsedKey } from "./naming.ts";
 import type { Json } from "./queue.ts";
-import type { TitleMemory } from "./titles.ts";
+import type { KeyMemory } from "./key-memory.ts";
 
 // Agent sessions send no heartbeats; a long turn can go quiet for minutes.
 export const EXPECT = "30m";
@@ -48,7 +48,9 @@ export type Deps = {
    * session first seen mid-life is named by its next prompt; without it,
    * only a session's first prompt names it.
    */
-  titles?: TitleMemory;
+  titles?: KeyMemory;
+  /** which sessions have a goal */
+  goals?: KeyMemory;
 };
 
 export const IDLE_TTL_MS = 6 * 3600_000;
@@ -210,7 +212,7 @@ export class Adapter {
       // subagent_spawned names its parent.
       owner: parent?.owner ?? (parsed.kind === "subagent" ? undefined : this.deps.inheritedOwner),
       titled: this.deps.titles?.has(key) ?? false,
-      goalSet: false,
+      goalSet: this.deps.goals?.has(key) ?? false,
       goalGateUsed: false,
       active: false,
       stopped: false,
@@ -302,6 +304,7 @@ export class Adapter {
         known.titled = false;
         this.deps.titles?.delete(key);
         known.goalSet = false;
+        this.deps.goals?.delete(key);
         known.goalGateUsed = false;
         known.pending.clear();
         this.deps.post([this.meta(known, { turn_ended: false }), this.state(known, "idle")]);
@@ -375,7 +378,10 @@ export class Adapter {
     const p = event.params ?? {};
     const detail = str(p.command) ?? str(p.path) ?? str(p.file_path) ?? str(p.pattern) ?? str(p.query) ?? str(p.url) ?? "";
     const command = name === "exec" ? (str(p.command) ?? "") : "";
-    if (command && DESCRIBE_GOAL_RE.test(command)) s.goalSet = true;
+    if (command && DESCRIBE_GOAL_RE.test(command)) {
+      s.goalSet = true;
+      this.deps.goals?.add(key);
+    }
     if (command && DESCRIBE_TITLE_RE.test(command)) this.markTitled(s); // the agent named it: no prompt overrides that
     const gate =
       this.deps.goalGate !== false &&
