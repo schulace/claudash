@@ -320,7 +320,7 @@ Drops are reported later. The relay reports its own stats as the run
 
 | Hook event | Messages |
 |---|---|
-| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: `agent` = the model (else `true`), cwd, transcript path), `state: running`; writes `CLAUDASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `CLAUDASH_OWNER` if Claude Code was started under another run. |
+| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: `agent` = the model (else `true`), cwd, transcript path), `state: idle`; for a new session both are kept in the hook's state file and sent with its first prompt, so one nobody used never shows. Writes `CLAUDASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `CLAUDASH_OWNER` if Claude Code was started under another run. |
 | `UserPromptSubmit` | `state: running` |
 | `PreToolUse` / `PostToolUse` | `event` `tool_use` (tool name, a short input summary, duration); a record with `tools.calls`; `state: running` |
 | **Task list updates** (`PostToolUse` for the todo or task tool) | record with `todo.total`, `todo.done`, `todo.in_progress`, and `todo.current` (the active item's text → attr). The default `claude-code` view turns this into a progress bar: "step 3 of 7: Write the migration" (§7) |
@@ -427,7 +427,7 @@ what a field means are ingest rules on the server (§5). Settings per input:
 
 ```toml
 [[relay.watch]]
-path     = "~/prog/adfucker/runs/*/metrics.log"   # glob; new files are picked up
+path     = "~/prog/personal/adfucker/runs/*/metrics.log"   # glob; new files are picked up
 source   = "train-seg"
 run      = "{parent_dir}"     # template: {stem} {file} {parent_dir} {date} {host}
 format   = "auto"             # logfmt | json | pydict | colon | text | tqdm | auto
@@ -710,7 +710,7 @@ the server:
   nature. Agent sessions and subagents set `expect` to 30 min, since a long
   turn can go minutes without a hook, so they're lost only after 90 min of
   silence mid-turn. At SessionStart the relay reports `idle`, not `running`
-  (`waiting for your first prompt`, or `resumed`; nothing at `compact`). The process or the relay is gone. Only for runs that have sent a
+  (`waiting for your first prompt`, sent only once that prompt comes, or `resumed`; nothing at `compact`). The process or the relay is gone. Only for runs that have sent a
   heartbeat, set `expect`, or reported `running`; a Claude session sitting
   `idle` or `needs_input` has no heartbeats and must not go `lost`. Runs
   known only as an owner or lease holder get no derived states.
@@ -1004,7 +1004,7 @@ structured content, not raw data.
 | Tool | Answers |
 |---|---|
 | `dashboard_url {cwd?, project?, run?, page?}` | a link to the project overview, a run, logs, or resources |
-| `needs_attention {cwd?, project?}` | what's waiting on the user, in priority order: why, for how long, a link |
+| `needs_attention {cwd?, project?}` | everything waiting on the user, grouped by status (needs input, idle, error, lost, silent), each group oldest first: why, for how long, the oldest failure called out; links and chats for agents waiting on the user |
 | `project_status {cwd?, project?}` | counts, then one line per active run: status, progress, ETA |
 | `progress {cwd?, project?, run?}` | progress bars with ETA across active runs ("how far along is training") |
 | `run_status {run? or search?, cwd?, project?}` | a run (fuzzy match on title or ref): status, owners, progress, key metrics with trend, resources, leases, recent warnings, a link |
@@ -1012,6 +1012,7 @@ structured content, not raw data.
 | `metric_history {run, names, window?}` | first/last/min/max/trend, optionally ≤ 50 downsampled points |
 | `locks {}` | resources, holders, queues |
 | `archive_run {run, archived}`, `dismiss_run {run, note?, dismissed?}` | the safe actions (dismiss: an agent clears a job it dealt with from "needs you") |
+| `clear_runs {status, older_than?, only_needs_you?, dry_run?, archived?, cwd?, project?}` | archive every run with those statuses in one go ("clear the error and lost jobs"), by default only what's in "needs you"; `dry_run` lists them, `archived: false` undoes. One `archive_run` command per run, so it needs nothing new from the agent token |
 
 ---
 

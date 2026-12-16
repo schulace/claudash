@@ -395,3 +395,14 @@ After the first build (2026-11-23):
   it post to other hosts. Rejected: one crate per harness (~60 lines each
   of the same code); letting the inbox pick any url (the token and text
   could leave the machine).
+- **2026-12-16: Only what has something in it gets a row (the user's rule).**
+  - Cron sessions (OpenClaw automations) are never reported. A trigger script
+    makes tool calls without a turn, so its run could never end and went
+    `lost`; the runs themselves are short, and OpenClaw reports their
+    failures. Jobs and subagents they start are top-level runs.
+  - A session without a prompt isn't shown. Remote Control and the desktop
+    app start such sessions by themselves. Claude Code's hooks keep the
+    start's messages in the session's state file until the first prompt;
+    OpenClaw's adapter creates the run at the first prompt.
+  - Rejected: hiding empty rows in the UI or on the server. Every client and
+    `needs_attention` would need the same filter, and the adapter knows.

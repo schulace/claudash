@@ -20,7 +20,7 @@ throwaway gateway (port 18703, state `~/.openclaw-w3`, mock model, fake daemon).
 | 9 | `projectAttrsVia` caches failures | **Done** (`src/project.ts`: failures and empty answers are asked again), unit-tested. |
 | 10 | Skill: cron runs unregister their inbox | **Done** (`skills/claudash/SKILL.md`, "Cron runs"). Live: the cron run registers, then `address: null` at its end. |
 
-## Re-review round 2 (`~/prog/openclaw_config/local/agents/w3-review-report.md`)
+## Re-review round 2 (`~/prog/agents/openclaw_config/local/agents/w3-review-report.md`)
 
 All fixed, each with a regression test (`describe("re-review round 2")` in `test/unit.test.ts`; all fail on the previous code). Scenarios 1–14 rerun live: same results as before.
 

@@ -19,7 +19,7 @@ const INSTRUCTIONS: &str = "claudash is the user's dashboard for coding agents a
 (training runs, builds, benchmarks, Claude Code sessions). Each tool answers one question in one call \
 with a short readable answer and a link. Always pass your current working directory as `cwd` so answers \
 are about this project. Read-only tools: dashboard_url, needs_attention, project_status, progress, \
-run_status, recent_logs, metric_history, locks. Tools that change state: archive_run, dismiss_run.";
+run_status, recent_logs, metric_history, locks. Tools that change state: archive_run, dismiss_run, clear_runs.";
 
 /// Scope only.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -153,6 +153,30 @@ pub struct DismissRunArgs {
   pub project: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ClearRunsArgs {
+  /// Which statuses to clear, e.g. ["error", "lost"]. Any of: error, lost, silent, idle, needs_input, done. Required.
+  pub status: Vec<String>,
+  /// Optional: only runs that have been in that status for longer than this, e.g. "2h", "1d".
+  #[serde(default)]
+  pub older_than: Option<String>,
+  /// true (default): only runs in the user's "needs you" (what needs_attention lists). false: every run with those statuses, including old ones already dismissed.
+  #[serde(default)]
+  pub only_needs_you: Option<bool>,
+  /// true: change nothing, list what would be cleared. Default false.
+  #[serde(default)]
+  pub dry_run: Option<bool>,
+  /// true (default) archives; false brings back archived runs with those statuses (undo).
+  #[serde(default)]
+  pub archived: Option<bool>,
+  /// Optional: your current working directory, to clear only this project's runs. Omit both `cwd` and `project` for every project (what "clear all the errors" means).
+  #[serde(default)]
+  pub cwd: Option<String>,
+  /// Optional: a project id, name or label, instead of `cwd`.
+  #[serde(default)]
+  pub project: Option<String>,
+}
+
 /// Base URL for links: `public_url`, else the request's `Host` (with
 /// `X-Forwarded-Proto` / `X-Forwarded-Host` if a proxy set them).
 pub fn base_url(public: Option<String>, parts: Option<&Parts>) -> String {
@@ -220,7 +244,7 @@ impl ClaudashMcp {
   }
 
   #[tool(
-    description = "What is waiting on the user (agents needing input or done with their turn, errors, stuck or lost runs), in the user's priority order, with how long each has waited and a link. Use for \"what needs me / needs input?\". Pass your current working directory as `cwd` for this project only; omit both `cwd` and `project` for everything.",
+    description = "Everything waiting on the user, grouped by status: needs input, idle (agent turn done), error, lost, silent; each group oldest first with how long it has been like that, the oldest failures called out, links for agents waiting on the user. Use for \"what needs me?\", \"what's idle?\", \"what needs input?\", \"what errored a while ago?\". Pass your current working directory as `cwd` for this project only; omit both `cwd` and `project` for everything.",
     annotations(read_only_hint = true, open_world_hint = false)
   )]
   async fn needs_attention(
@@ -313,6 +337,31 @@ impl ClaudashMcp {
   ) -> Result<CallToolResult, ErrorData> {
     let ctx = self.ctx(&parts);
     Ok(result(answers::archive_run(&ctx, opt(&a.cwd), opt(&a.project), &a.run, a.archived.unwrap_or(true)).await))
+  }
+
+  #[tool(
+    description = "CHANGES STATE: archive every run with the given statuses in one go, e.g. status [\"error\", \"lost\"] for \"clear all the error and lost jobs\" (gone from the overview and \"needs you\"; data kept; archived: false undoes it). By default only runs in \"needs you\"; optional older_than and project. dry_run: true lists what would go without changing anything. Only when the user asked. Omit `cwd` and `project` for every project.",
+    annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+  )]
+  async fn clear_runs(
+    &self,
+    Extension(parts): Extension<Parts>,
+    Parameters(a): Parameters<ClearRunsArgs>,
+  ) -> Result<CallToolResult, ErrorData> {
+    let ctx = self.ctx(&parts);
+    Ok(result(
+      answers::clear_runs(
+        &ctx,
+        opt(&a.cwd),
+        opt(&a.project),
+        &a.status,
+        opt(&a.older_than),
+        a.only_needs_you.unwrap_or(true),
+        a.dry_run.unwrap_or(false),
+        a.archived.unwrap_or(true),
+      )
+      .await,
+    ))
   }
 
   #[tool(

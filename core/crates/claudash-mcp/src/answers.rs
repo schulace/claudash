@@ -770,77 +770,296 @@ fn default_reason(r: &RunSummary) -> String {
   }
 }
 
-/// `needs_attention`: what's waiting on the user, in priority order.
+/// The groups of a status overview, in the order they're shown: what wants
+/// an answer first, then finished agent turns, then failures.
+const GROUPS: [(RunStatus, &str); 5] = [
+  (RunStatus::NeedsInput, "Needs input"),
+  (RunStatus::Idle, "Idle (turn done, waiting for you)"),
+  (RunStatus::Error, "Error"),
+  (RunStatus::Lost, "Lost (stopped reporting)"),
+  (RunStatus::Silent, "Silent (alive, no output)"),
+];
+
+fn group_rank(s: RunStatus) -> usize {
+  GROUPS.iter().position(|(g, _)| *g == s).unwrap_or(GROUPS.len())
+}
+
+fn group_name(s: RunStatus) -> &'static str {
+  GROUPS.iter().find(|(g, _)| *g == s).map_or("Other", |(_, n)| n)
+}
+
+/// "2 need input · 3 idle · 30 error · 19 lost"
+fn group_counts(runs: &[RunSummary]) -> (String, Json) {
+  let mut counts: Vec<(usize, &str, usize)> = Vec::new();
+  for r in runs {
+    let (rank, label) = (group_rank(r.status), fmt::status_label(r.status));
+    match counts.iter_mut().find(|c| c.1 == label) {
+      Some(c) => c.2 += 1,
+      None => counts.push((rank, label, 1)),
+    }
+  }
+  counts.sort_by_key(|c| c.0);
+  let text = counts.iter().map(|(_, l, n)| format!("{n} {l}")).collect::<Vec<_>>().join(" · ");
+  let data = counts.iter().map(|(_, l, n)| (l.replace(' ', "_"), json!(n))).collect::<serde_json::Map<_, _>>();
+  (text, Json::Object(data))
+}
+
+/// Lines per status group before "+N more".
+pub const GROUP_MAX: usize = 60;
+/// An error or lost run older than this is called out as old.
+const OLD_MS: f64 = 24.0 * 3600.0 * 1000.0;
+
+/// One status group: a header, then one compact line per run, oldest first.
+/// Agents waiting on the user get their link and chat; failures stay short.
+fn group_text(ctx: &Ctx, projects: &[ProjectInfo], scoped: bool, status: RunStatus, runs: &[&RunSummary], text: &mut String) {
+  let _ = writeln!(text, "\n**{}** ({}):", group_name(status), runs.len());
+  let agent = matches!(status, RunStatus::NeedsInput | RunStatus::Idle);
+  for r in runs.iter().take(GROUP_MAX) {
+    let proj =
+      if scoped { String::new() } else { project_name(projects, r.project.as_deref()).map(|n| format!(" ({n})")).unwrap_or_default() };
+    let what = if group_rank(status) == GROUPS.len() { format!("{} ", fmt::status_label(r.status)) } else { String::new() };
+    let _ = write!(text, "- {what}{} · {}{proj}: {}", ctx.ago(r.status_since), run_label(r), default_reason(r));
+    if agent {
+      let _ = write!(text, " → {}", ctx.links.run(&r.run.to_string()));
+    }
+    let _ = writeln!(text);
+    if agent && let Some((t, _)) = chat_of(ctx, r) {
+      let _ = writeln!(text, "  {t}");
+    }
+  }
+  if runs.len() > GROUP_MAX {
+    let _ = writeln!(text, "{}", fmt::more(runs.len() - GROUP_MAX));
+  }
+}
+
+/// Runs grouped by status (in [`GROUPS`] order), each group oldest first
+/// within the user's project priority.
+fn grouped<'r>(projects: &[ProjectInfo], runs: &'r [RunSummary]) -> Vec<(RunStatus, Vec<&'r RunSummary>)> {
+  let mut sorted: Vec<&RunSummary> = runs.iter().collect();
+  sorted.sort_by(|a, b| {
+    group_rank(a.status)
+      .cmp(&group_rank(b.status))
+      .then_with(|| fmt::status_label(a.status).cmp(fmt::status_label(b.status)))
+      .then_with(|| priority_of(projects, a.project.as_deref()).cmp(&priority_of(projects, b.project.as_deref())))
+      .then(a.status_since.cmp(&b.status_since))
+  });
+  let mut out: Vec<(RunStatus, Vec<&RunSummary>)> = Vec::new();
+  for r in sorted {
+    // statuses outside GROUPS share one "Other" group
+    let key = if group_rank(r.status) == GROUPS.len() { RunStatus::Waiting } else { r.status };
+    match out.last_mut() {
+      Some((s, v)) if *s == key => v.push(r),
+      _ => out.push((key, vec![r])),
+    }
+  }
+  out
+}
+
+/// `needs_attention`: everything in the user's "needs you", grouped by
+/// status (needs input, idle, error, lost, silent), each group oldest first,
+/// with how long each has been like that and old failures called out.
 pub async fn needs_attention(ctx: &Ctx<'_>, cwd: Option<&str>, project: Option<&str>) -> Result<Answer, Fail> {
   let projects = ctx.projects().await?;
   let scope = match resolve_scope(ctx, &projects, cwd, project) {
     Ok(s) => s,
     Err(a) => return Ok(a),
   };
-  let filter = RunFilter { project: scope.id().map(str::to_owned), needs_you: true, limit: Some(500), ..Default::default() };
+  let filter = RunFilter { project: scope.id().map(str::to_owned), needs_you: true, limit: Some(5000), ..Default::default() };
   let scoped = scope.id().is_some();
-  let mut runs: Vec<RunSummary> = ctx
+  let runs: Vec<RunSummary> = ctx
     .runs(filter)
     .await?
     .into_iter()
     .filter(|r| scoped || priority_of(&projects, r.project.as_deref()) != ProjectPriority::Hidden)
     .collect();
-  runs.sort_by(|a, b| {
-    priority_of(&projects, a.project.as_deref())
-      .cmp(&priority_of(&projects, b.project.as_deref()))
-      .then(a.status_since.cmp(&b.status_since))
-  });
   let overview = ctx.links.overview(scope.id());
   let where_ = scope.name().map(|n| format!(" in {n}")).unwrap_or_default();
-  let mut items = Vec::new();
-  let mut text = String::new();
   if runs.is_empty() {
     let active = match &scope {
       Scope::Project(p) => format!(" ({} active runs)", p.active),
       Scope::All { .. } => format!(" ({} active runs)", projects.iter().map(|p| p.active).sum::<u32>()),
     };
-    text = format!("Nothing needs you{where_} right now{active}. {overview}");
-  } else {
-    let n = runs.len();
-    let distinct: BTreeSet<Option<&str>> = runs.iter().map(|r| r.project.as_deref()).collect();
-    let first = if distinct.len() > 1 {
-      runs[0]
-        .project
-        .as_deref()
-        .and_then(|id| projects.iter().find(|p| p.id == id))
-        .map(|p| format!(" ({} first)", name_with_mark(p)))
-        .unwrap_or_default()
-    } else {
-      String::new()
-    };
-    let things = if n == 1 { "1 thing needs you".to_owned() } else { format!("{n} things need you") };
-    let _ = writeln!(text, "**{things}**{where_}{first}:");
-    for (i, r) in runs.iter().take(RUNS_MAX).enumerate() {
-      let proj =
-        if scoped { String::new() } else { project_name(&projects, r.project.as_deref()).map(|n| format!(" ({n})")).unwrap_or_default() };
-      let url = ctx.links.run(&r.run.to_string());
-      let _ = writeln!(
-        text,
-        "{}. {} {}: {}{proj}: {} → {url}",
-        i + 1,
-        fmt::status_label(r.status),
-        ctx.ago(r.status_since),
-        run_label(r),
-        default_reason(r)
-      );
-      if let Some((t, _)) = chat_of(ctx, r) {
-        let _ = writeln!(text, "   {t}");
-      }
+    let text = format!("Nothing needs you{where_} right now{active}. {overview}");
+    return Ok(Answer {
+      text: with_note(&scope, text),
+      data: json!({ "scope": scope.json(), "count": 0, "groups": {}, "items": [], "url": overview }),
+    });
+  }
+  let n = runs.len();
+  let (counts, counts_j) = group_counts(&runs);
+  let things = if n == 1 { "1 thing needs you".to_owned() } else { format!("{n} things need you") };
+  let mut text = format!("**{things}**{where_}: {counts}\n");
+  // old failures, the ones that are probably just clutter
+  let failed: Vec<&RunSummary> = runs.iter().filter(|r| matches!(r.status, RunStatus::Error | RunStatus::Lost)).collect();
+  if let Some(oldest) = failed.iter().min_by_key(|r| r.status_since) {
+    let old = failed.iter().filter(|r| fmt::ms_between(r.status_since, ctx.now) >= OLD_MS).count();
+    let _ = writeln!(
+      text,
+      "Oldest failure: {} ago ({}); {old} of {} errors/lost are over a day old.",
+      ctx.ago(oldest.status_since),
+      oldest.run,
+      failed.len()
+    );
+  }
+  let groups = grouped(&projects, &runs);
+  let mut items = Vec::new();
+  for (status, rs) in &groups {
+    group_text(ctx, &projects, scoped, *status, rs, &mut text);
+    for r in rs {
       let mut j = run_json(ctx, r, &projects);
       j["why"] = json!(default_reason(r));
       items.push(j);
     }
-    if n > RUNS_MAX {
-      let _ = writeln!(text, "{} → {overview}", fmt::more(n - RUNS_MAX));
-    }
-    text = text.trim_end().to_owned();
   }
-  Ok(Answer { text: with_note(&scope, text), data: json!({ "scope": scope.json(), "count": runs.len(), "items": items, "url": overview }) })
+  if !failed.is_empty() {
+    let _ = writeln!(text, "\nTo clear failures in one go: clear_runs with status [\"error\", \"lost\"] (dry_run: true previews).");
+  }
+  let _ = write!(text, "Dashboard: {overview}");
+  Ok(Answer {
+    text: with_note(&scope, text),
+    data: json!({ "scope": scope.json(), "count": n, "groups": counts_j, "items": items, "url": overview }),
+  })
+}
+
+/// Statuses `clear_runs` takes. Not running, waiting or queued: those are
+/// live work, never clutter.
+fn parse_clear_status(s: &str) -> Result<RunStatus, Fail> {
+  let k = s.trim().to_lowercase().replace([' ', '-'], "_");
+  match k.as_str() {
+    "error" | "errors" | "failed" => Ok(RunStatus::Error),
+    "lost" => Ok(RunStatus::Lost),
+    "silent" => Ok(RunStatus::Silent),
+    "idle" => Ok(RunStatus::Idle),
+    "needs_input" => Ok(RunStatus::NeedsInput),
+    "done" => Ok(RunStatus::Done),
+    _ => Err(format!("`{s}` isn't a status clear_runs takes: use error, lost, silent, idle, needs_input or done")),
+  }
+}
+
+/// `clear_runs`: archive every run matching the filters in one go (or,
+/// with `archived = false`, bring archived ones back), or with `dry_run`
+/// only list what would change.
+#[allow(clippy::too_many_arguments)]
+pub async fn clear_runs(
+  ctx: &Ctx<'_>,
+  cwd: Option<&str>,
+  project: Option<&str>,
+  status: &[String],
+  older_than: Option<&str>,
+  only_needs_you: bool,
+  dry_run: bool,
+  archived: bool,
+) -> Result<Answer, Fail> {
+  if status.is_empty() {
+    return Err("pass `status`, e.g. [\"error\", \"lost\"]: clear_runs never clears everything by default".into());
+  }
+  let mut statuses: Vec<RunStatus> = Vec::new();
+  for s in status {
+    let st = parse_clear_status(s)?;
+    if !statuses.contains(&st) {
+      statuses.push(st);
+    }
+  }
+  let cutoff = match older_than.map(str::trim).filter(|s| !s.is_empty()) {
+    Some(w) => {
+      let d: Duration = w.parse().map_err(|e| format!("bad older_than `{w}` ({e}); use e.g. \"30m\", \"2h\", \"1d\""))?;
+      Some(ctx.now.checked_sub(jiff::SignedDuration::try_from(d.as_std()).unwrap_or_default()).unwrap_or(ctx.now))
+    }
+    None => None,
+  };
+  let projects = ctx.projects().await?;
+  let scope = match resolve_scope(ctx, &projects, cwd, project) {
+    Ok(s) => s,
+    Err(a) => return Ok(a),
+  };
+  let scoped = scope.id().is_some();
+  // Bringing back looks at archived runs only (they're never in "needs you").
+  let needs_you = only_needs_you && archived;
+  let filter = RunFilter {
+    project: scope.id().map(str::to_owned),
+    status: statuses.clone(),
+    needs_you,
+    archived: if archived { ArchivedFilter::Exclude } else { ArchivedFilter::Only },
+    limit: Some(5000),
+    ..Default::default()
+  };
+  let runs: Vec<RunSummary> = ctx
+    .runs(filter)
+    .await?
+    .into_iter()
+    // like needs_attention: a hidden project's runs only when asked for by name
+    .filter(|r| scoped || !archived || priority_of(&projects, r.project.as_deref()) != ProjectPriority::Hidden)
+    .filter(|r| cutoff.is_none_or(|c| r.status_since <= c))
+    .collect();
+  let mut what = vec![statuses.iter().map(|s| fmt::status_label(*s)).collect::<Vec<_>>().join(" or ")];
+  if needs_you {
+    what.push("in “needs you”".into());
+  }
+  if let Some(w) = older_than.map(str::trim).filter(|s| !s.is_empty()) {
+    what.push(format!("for over {w}"));
+  }
+  what.push(scope.name().map_or_else(|| "in every project".to_owned(), |n| format!("in {n}")));
+  let what = what.join(", ");
+  let refs: Vec<String> = runs.iter().map(|r| r.run.to_string()).collect();
+  let base = json!({ "scope": scope.json(), "status": statuses, "older_than": older_than, "only_needs_you": needs_you, "archived": archived, "dry_run": dry_run });
+  if runs.is_empty() {
+    let verb = if archived { "archive" } else { "bring back" };
+    let mut data = base;
+    data["count"] = json!(0);
+    data["runs"] = json!([]);
+    return Ok(Answer { text: with_note(&scope, format!("Nothing to {verb}: no runs {what}.")), data });
+  }
+  let (counts, counts_j) = group_counts(&runs);
+  let mut list = String::new();
+  for (status, rs) in grouped(&projects, &runs) {
+    group_text(ctx, &projects, scoped, status, &rs, &mut list);
+  }
+  let n = runs.len();
+  let mut data = base;
+  data["count"] = json!(n);
+  data["groups"] = counts_j;
+  if dry_run {
+    let verb = if archived { "archive" } else { "bring back" };
+    let undo = if archived { " Archived runs keep their data and can be brought back (archived: false)." } else { "" };
+    let text = format!(
+      "**Would {verb} {n} runs** ({what}): {counts}\n{}\nNothing changed yet. Call clear_runs again with the same filters and dry_run: false to do it.{undo}",
+      list.trim_end()
+    );
+    data["runs"] = json!(refs);
+    return Ok(Answer { text: with_note(&scope, text), data });
+  }
+  let mut done = Vec::new();
+  let mut failed = Vec::new();
+  for r in &runs {
+    match ctx.command(Command::ArchiveRun { run: r.run.clone(), archived }).await {
+      Ok(()) => done.push(r.run.to_string()),
+      Err(e) => failed.push(json!({ "run": r.run.to_string(), "error": e })),
+    }
+  }
+  let mut text = if archived {
+    format!(
+      "**Archived {} runs** ({what}): {counts}. They're gone from the overview and “needs you”; data kept. Undo: clear_runs with the same status and archived: false.",
+      done.len()
+    )
+  } else {
+    format!("**Brought back {} archived runs** ({what}): {counts}.", done.len())
+  };
+  if !failed.is_empty() {
+    let _ = write!(
+      text,
+      "\n{} failed: {}",
+      failed.len(),
+      failed.iter().take(5).map(|f| f["run"].as_str().unwrap_or("")).collect::<Vec<_>>().join(", ")
+    );
+    if let Some(e) = failed[0]["error"].as_str() {
+      let _ = write!(text, " ({e})");
+    }
+  }
+  let _ = write!(text, "\n{}", list.trim_end());
+  data["runs"] = json!(done);
+  data["failed"] = json!(failed);
+  data["ok"] = json!(failed.is_empty());
+  Ok(Answer { text: with_note(&scope, text), data })
 }
 
 /// `project_status`: counts, then one line per active run.

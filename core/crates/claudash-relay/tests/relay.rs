@@ -347,6 +347,39 @@ async fn retries_and_duplicates() {
   assert!(s.requests.len() >= 4);
 }
 
+/// A spool whose `seq` fell behind what the server saw under its origin
+/// (its `acked` file lost after a crash) must not be dropped as duplicates
+/// forever: the first all-duplicate batch moves it to a new origin.
+#[tokio::test]
+async fn a_spool_behind_the_server_starts_a_new_origin() {
+  let fake = Fake::start().await;
+  fake.state.lock().unwrap().high_water.insert("r1".into(), 1_000);
+  let d = tempfile::tempdir().unwrap();
+  let spool = claudash_relay::spool::Spool::open(d.path(), "r1", 1 << 30).unwrap();
+  let p = claudash_relay::ship::Pipeline::new(spool);
+  let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+  let task = p.start(claudash_relay::client::Client::new(&fake.url, None).unwrap(), stop_rx);
+  let msg = |n: u32| {
+    let body = Body::State(claudash_proto::ingest::StateChange { state: ReportedState::Running, reason: Some(format!("m{n}")) });
+    claudash_relay::ident::message("demo/behind".parse().unwrap(), None, Level::Info, body)
+  };
+  p.push(msg(1));
+  assert!(p.drain(Duration::from_secs(10)).await);
+  assert!(fake.accepted().is_empty(), "seq 1 ≤ 1000: dropped as a duplicate");
+  assert!(p.relay_id().starts_with("r1."), "moved to a new origin: {}", p.relay_id());
+  p.push(msg(2));
+  let got = fake.wait_for("the next message", Duration::from_secs(10), |m| !m.is_empty()).await;
+  assert_eq!(got.len(), 1);
+  assert_eq!(got[0].seq, Some(2), "seq goes on; only the origin changed");
+  let _ = stop_tx.send(true);
+  task.await.unwrap();
+  // and the next start keeps the new origin
+  let origin = p.relay_id();
+  drop(p);
+  let again = claudash_relay::spool::Spool::open(d.path(), "r1", 1 << 30).unwrap();
+  assert_eq!(again.relay_id(), origin);
+}
+
 #[tokio::test]
 async fn run_without_a_server_leaves_a_spool() {
   let d = tempfile::tempdir().unwrap();

@@ -36,7 +36,8 @@ pub struct Stats {
 struct Inner {
   buf: Mutex<Vec<Message>>,
   spool: Mutex<Spool>,
-  origin: Origin,
+  /// Changes only when [`Spool::rotate_origin`] runs.
+  origin: Mutex<Origin>,
   wake_writer: Notify,
   wake_shipper: Notify,
   /// Fires whenever the spool becomes empty.
@@ -84,7 +85,7 @@ impl Pipeline {
       inner: Arc::new(Inner {
         buf: Mutex::new(Vec::new()),
         spool: Mutex::new(spool),
-        origin,
+        origin: Mutex::new(origin),
         wake_writer: Notify::new(),
         wake_shipper: Notify::new(),
         drained: Notify::new(),
@@ -93,8 +94,8 @@ impl Pipeline {
     }
   }
 
-  pub fn relay_id(&self) -> &str {
-    &self.inner.origin.relay
+  pub fn relay_id(&self) -> String {
+    lock(&self.inner.origin).relay.clone()
   }
 
   pub fn stats(&self) -> &Stats {
@@ -230,7 +231,8 @@ impl Pipeline {
       }
       let last = batch.last().and_then(|m| m.seq).unwrap_or(0);
       let n = batch.len() as u64;
-      let req = Request::Command(Command::Ingest(Batch { v: PROTOCOL_VERSION, origin: Some(self.inner.origin.clone()), messages: batch }));
+      let req =
+        Request::Command(Command::Ingest(Batch { v: PROTOCOL_VERSION, origin: Some(lock(&self.inner.origin).clone()), messages: batch }));
       // Stopping abandons an in-flight request: safe, the batch is resent
       // next time and the server drops what it already has by seq.
       let result = tokio::select! {
@@ -247,6 +249,9 @@ impl Pipeline {
             st.rejected.fetch_add(rejected.len() as u64, Ordering::Relaxed);
             for r in rejected.iter().take(5) {
               tracing::warn!(index = r.index, "server rejected a message: {}", r.message);
+            }
+            if *accepted == 0 && u64::from(*duplicates) == n {
+              self.rotate_origin();
             }
           } else {
             self.inner.stats.sent.fetch_add(n, Ordering::Relaxed);
@@ -275,6 +280,22 @@ impl Pipeline {
         }
       }
     }
+  }
+
+  /// The server already had every message of a batch. Usually a resend
+  /// after a restart, but also what happens forever if this spool's `seq`
+  /// fell behind what the server saw under its origin (a lost `acked`):
+  /// a new origin starts fresh either way, and costs nothing.
+  fn rotate_origin(&self) {
+    let id = match lock(&self.inner.spool).rotate_origin() {
+      Ok(id) => id,
+      Err(e) => {
+        tracing::error!("relay queue: can't start a new origin: {e:#}");
+        return;
+      }
+    };
+    tracing::info!(origin = %id, "server had a whole batch already; sending under a new origin");
+    lock(&self.inner.origin).relay = id;
   }
 
   fn ack(&self, last: u64) {

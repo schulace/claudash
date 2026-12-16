@@ -101,9 +101,34 @@ pub struct SessionState {
   /// read, each of its events tries again.
   #[serde(default)]
   pub described_agents: BTreeMap<String, bool>,
+  /// The messages of a session nobody has used yet, kept until its first
+  /// prompt; `None` once they were sent ([`SessionState::hold_back`]).
+  #[serde(default)]
+  pub unsent: Option<Vec<Message>>,
 }
 
 impl SessionState {
+  /// What to send of `msgs`. A session without a prompt has nothing to show
+  /// (Remote Control and the desktop app start them by themselves), so its
+  /// messages wait here, and go out ahead of its first activity's. One that
+  /// ends unused never reaches the dashboard. `unseen`: there was no state
+  /// for this session before this hook.
+  pub fn hold_back(&mut self, ev: Option<HookEvent>, p: &Value, unseen: bool, msgs: Vec<Message>) -> Vec<Message> {
+    if unseen && ev == Some(HookEvent::SessionEnd) {
+      return Vec::new();
+    }
+    if unseen && ev == Some(HookEvent::SessionStart) && matches!(s(p, "source").unwrap_or("startup"), "startup" | "clear") {
+      self.unsent = Some(Vec::new());
+    }
+    let Some(mut held) = self.unsent.take() else { return msgs };
+    held.extend(msgs);
+    if matches!(ev, None | Some(HookEvent::SessionStart | HookEvent::SessionEnd | HookEvent::Notification)) {
+      self.unsent = Some(held);
+      return Vec::new();
+    }
+    held
+  }
+
   /// Remember a background launch; old ones (outside the window) go.
   pub fn note_background(&mut self, command: String, now: u64) {
     self.background.retain(|b| now.saturating_sub(b.at_ms) < BACKGROUND_WINDOW_MS);

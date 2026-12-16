@@ -2,7 +2,7 @@
 //
 // An OpenClaw session is identified by its sessionKey (`agent:<agentId>:<rest>`,
 // e.g. `agent:main:main`, `agent:main:dashboard:<uuid>`,
-// `agent:main:subagent:<id>`, `agent:main:cron:<job>:run:<id>`). The sessionId
+// `agent:main:subagent:<id>`). The sessionId
 // under it changes on /new and compaction, so the key is what stays put.
 //
 // The claudash run is `openclaw/<agentId>/<rest>`. claudash caps the part
@@ -16,15 +16,13 @@ export const SOURCE = "openclaw";
 export const MAX_RUN_NAME_BYTES = 128;
 const HASH_HEX = 16;
 
-export type SessionKind = "main" | "cron" | "subagent" | "dashboard" | "other";
+export type SessionKind = "main" | "subagent" | "dashboard" | "other";
 
 export type ParsedKey = {
   key: string;
   agentId: string;
   rest: string;
   kind: SessionKind;
-  /** `<job>` of a cron key. */
-  cronJob?: string;
 };
 
 /** Splits `agent:<agentId>:<rest>`; anything else is agent "main" with the whole key as rest. */
@@ -35,19 +33,25 @@ export function parseSessionKey(key: string, fallbackAgentId = "main"): ParsedKe
   const rest = m ? m[2] : k;
   const lower = rest.toLowerCase();
   let kind: SessionKind = "other";
-  let cronJob: string | undefined;
-  const cron = /^cron:([^:]+)(?::run:[^:]+)?(?::|$)/i.exec(rest);
-  if (cron) {
-    kind = "cron";
-    cronJob = cron[1];
-  } else if (lower.startsWith("subagent:") || lower.includes(":subagent:")) kind = "subagent";
+  if (lower.startsWith("subagent:") || lower.includes(":subagent:")) kind = "subagent";
   else if (lower.startsWith("dashboard:")) kind = "dashboard";
   else if (lower === "main" || lower === "global") kind = "main";
-  return { key: k, agentId, rest, kind, ...(cronJob ? { cronJob } : {}) };
+  return { key: k, agentId, rest, kind };
 }
 
 /**
- * OpenClaw's own housekeeping sessions, never reported: memory flushes and
+ * A cron (automation) session: a run (`cron:<job>:run:<id>`) or a trigger
+ * script's check (`cron:<job>:trigger`), which makes tool calls but has no
+ * turn, so nothing ever says it ended.
+ */
+export function isCronKey(key: string): boolean {
+  return parseSessionKey(key).rest.toLowerCase().startsWith("cron:");
+}
+
+/**
+ * Sessions that never get a run on the dashboard: cron sessions (the user
+ * doesn't want them there; OpenClaw reports their failures itself), and
+ * OpenClaw's own housekeeping: memory flushes and
  * other side effects run under `agent:<id>:internal-session-effects:<runId>-<hash>`
  * (a new key every time; src/config/sessions/internal-session-key.ts),
  * dreaming narratives under `dreaming-narrative-…` keys, the active-memory
@@ -57,20 +61,16 @@ export function parseSessionKey(key: string, fallbackAgentId = "main"): ParsedKe
  * last two are what OpenClaw's own session list hides as system-created
  * (src/shared/session-list-visibility.ts, isSystemCreatedSessionRow).
  */
-export function isInternalSessionKey(key: string): boolean {
+export function isUnreportedKey(key: string): boolean {
   const rest = parseSessionKey(key).rest.toLowerCase();
   return (
+    isCronKey(key) ||
     rest.startsWith("internal-session-effects:") ||
     rest.startsWith("dreaming-narrative-") ||
     key.trim().toLowerCase().startsWith("dreaming-narrative-") ||
     /(?:^|:)active-memory:[0-9a-f]+$/.test(rest) ||
     /^dashboard:(?:github-publication-[0-9a-f]{32}|github-[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.test(rest)
   );
-}
-
-/** A cron key with a run id (`cron:<job>:run:<id>`): one run, done when its turn ends. */
-export function isCronRunKey(key: string): boolean {
-  return /^cron:[^:]+:run:[^:]+(?::|$)/i.test(parseSessionKey(key).rest);
 }
 
 function utf8Bytes(s: string): number {

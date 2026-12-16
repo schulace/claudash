@@ -145,6 +145,7 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     |cwd: &str| project::for_session(Path::new(cwd), project_dir.as_deref(), &mut |d| project::detect_persisted(&cache, d));
   let link = LinkEnv::from_env(env).with_registry(&session);
   let out = with_state(&ctx.state_dir, STATE_DIR, &session, |st: &mut SessionState| {
+    let unseen = *st == SessionState::default();
     let transcript = s(&payload, "transcript_path").map(PathBuf::from);
     let mut read_meta = |a: &str| transcript.as_deref().and_then(|t| read_agent_meta(t, a));
     let agents = agent_updates(&event, &payload, st, &mut read_meta);
@@ -159,6 +160,7 @@ fn run_hook(ctx: &Ctx, event: &str, env: &dyn Env, stdin: &mut dyn Read) -> anyh
     out.messages.extend(agents);
     out.messages.extend(app_title);
     out.messages.extend(link_update(&payload, st, &link, env_owner));
+    out.messages = st.hold_back(HookEvent::parse(&event), &payload, unseen, out.messages);
     // The session itself (not a subagent): ask for a goal, or show it
     // its goal so it notices when the task moved on.
     let reply = match HookEvent::parse(&event) {

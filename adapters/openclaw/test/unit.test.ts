@@ -1,13 +1,13 @@
 // bun test adapters/openclaw/test/unit.test.ts
 import { describe, expect, test } from "bun:test";
-import { Adapter, GATE_REASON, GOAL_LINE } from "../src/adapter.ts";
+import { Adapter, GATE_REASON, CRON_LINE, GOAL_LINE } from "../src/adapter.ts";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { register } from "../index.ts";
 import { DEFAULT_PORT, startInbox } from "../src/inbox.ts";
-import { isCronRunKey, isInternalSessionKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, titleFromPrompt, truncateBytes } from "../src/naming.ts";
+import { isCronKey, isUnreportedKey, MAX_RUN_NAME_BYTES, parseSessionKey, runNameFor, runRefFor, titleFromPrompt, truncateBytes } from "../src/naming.ts";
 import { FileTitles, MemoryTitles } from "../src/titles.ts";
 import { OPEN_PATH, OPEN_TTL_MS, Opener } from "../src/open.ts";
 import { projectAttrsVia, type Exec } from "../src/project.ts";
@@ -27,11 +27,10 @@ describe("naming", () => {
   });
   test("kinds", () => {
     expect(parseSessionKey("agent:main:main").kind).toBe("main");
-    expect(parseSessionKey("agent:main:cron:j1:run:r9")).toMatchObject({ kind: "cron", cronJob: "j1" });
     expect(parseSessionKey("agent:main:subagent:x").kind).toBe("subagent");
     expect(parseSessionKey("agent:main:dashboard:u").kind).toBe("dashboard");
-    expect(isCronRunKey("agent:main:cron:j1:run:r9")).toBe(true);
-    expect(isCronRunKey("agent:main:cron:j1")).toBe(false);
+    for (const k of ["agent:main:cron:j1:run:r9", "agent:main:cron:j1:trigger", "agent:main:cron:j1"]) expect([isCronKey(k), isUnreportedKey(k)]).toEqual([true, true]);
+    expect(isCronKey("agent:main:dashboard:cron:x")).toBe(false);
   });
   test("long names are cut and hashed, under 128 bytes, stable and distinct", () => {
     const long = `agent:main:dashboard:${"x".repeat(200)}`;
@@ -51,16 +50,16 @@ describe("naming", () => {
     expect(truncateBytes("aé", 2)).toBe("a");
   });
   test("housekeeping keys are internal: active-memory recalls, GitHub publication", () => {
-    expect(isInternalSessionKey("agent:main:main:active-memory:a3ef1656216f")).toBe(true);
-    expect(isInternalSessionKey("agent:main:dashboard:6c2ee222-0e50-4db3-8602-41dbcec2b7cb:active-memory:7cc3d0e1e097")).toBe(true);
-    expect(isInternalSessionKey("agent:main:ios-c481df6d-3925-49ab-88f0-9453cc7bb57b:active-memory:2277deaf6d57")).toBe(true);
-    expect(isInternalSessionKey("agent:main:gate-mcp:active-memory:5d3faa66429c")).toBe(true);
-    expect(isInternalSessionKey(`agent:main:dashboard:github-publication-${"a".repeat(32)}`)).toBe(true);
-    expect(isInternalSessionKey("agent:main:dashboard:github-1b2c3d4e-0000-8abc-9def-0123456789ab")).toBe(true);
-    expect(isInternalSessionKey("agent:main:internal-session-effects:r1-ab")).toBe(true);
+    expect(isUnreportedKey("agent:main:main:active-memory:a3ef1656216f")).toBe(true);
+    expect(isUnreportedKey("agent:main:dashboard:6c2ee222-0e50-4db3-8602-41dbcec2b7cb:active-memory:7cc3d0e1e097")).toBe(true);
+    expect(isUnreportedKey("agent:main:ios-c481df6d-3925-49ab-88f0-9453cc7bb57b:active-memory:2277deaf6d57")).toBe(true);
+    expect(isUnreportedKey("agent:main:gate-mcp:active-memory:5d3faa66429c")).toBe(true);
+    expect(isUnreportedKey(`agent:main:dashboard:github-publication-${"a".repeat(32)}`)).toBe(true);
+    expect(isUnreportedKey("agent:main:dashboard:github-1b2c3d4e-0000-8abc-9def-0123456789ab")).toBe(true);
+    expect(isUnreportedKey("agent:main:internal-session-effects:r1-ab")).toBe(true);
     // real sessions
-    for (const k of ["agent:main:main", "agent:main:ios-c481df6d-3925-49ab-88f0-9453cc7bb57b", "agent:main:dashboard:6c2ee222-0e50-4db3-8602-41dbcec2b7cb", "agent:main:subagent:x", "agent:main:cron:j:run:r"])
-      expect(isInternalSessionKey(k)).toBe(false);
+    for (const k of ["agent:main:main", "agent:main:ios-c481df6d-3925-49ab-88f0-9453cc7bb57b", "agent:main:dashboard:6c2ee222-0e50-4db3-8602-41dbcec2b7cb", "agent:main:subagent:x"])
+      expect(isUnreportedKey(k)).toBe(false);
   });
   test("title memory file survives a restart and keeps the newest keys", () => {
     const dir = mkdtempSync(join(tmpdir(), "claudash-titles-"));
@@ -221,7 +220,7 @@ describe("state machine", () => {
     const { a } = setup();
     expect(a.toolCall({ toolName: "read", params: { path: "x" } }, ctx)).toBeUndefined();
     expect(a.toolCall({ toolName: "exec", params: { command: "claudash relay describe --title t" } }, ctx)).toBeUndefined();
-    const c = { ...ctx, sessionKey: "agent:main:cron:j:run:1", trigger: "cron" };
+    const c = { ...ctx, trigger: "cron" }; // a job that runs inside a chat
     expect(a.toolCall({ toolName: "exec", params: { command: "ls" } }, c)).toBeUndefined();
     const off = setup({ goalGate: false });
     expect(off.a.toolCall({ toolName: "exec", params: { command: "ls" } }, ctx)).toBeUndefined();
@@ -298,7 +297,10 @@ describe("state machine", () => {
     b.a.promptBuild({ prompt: "later", messages: [{ role: "assistant" }] }, dctx);
     expect(b.out.some((m) => m.title)).toBe(false);
     // /new under the key: a new session, named again
-    a.sessionStart({ sessionId: "s1", sessionKey: K }, ctx);
+    a.promptBuild({ prompt: "old topic" }, { ...ctx, sessionId: "s1" });
+    expect(titles.has(K)).toBe(true);
+    a.agentEnd({ success: true }, ctx);
+    out.length = 0;
     a.sessionStart({ sessionId: "s2", sessionKey: K }, ctx);
     expect(titles.has(K)).toBe(false);
     a.promptBuild({ prompt: "new topic" }, { ...ctx, runId: "n1" });
@@ -326,10 +328,18 @@ describe("state machine", () => {
     expect(states()).toEqual(["idle", "idle"]);
     expect(a.sessions.has("agent:main:dashboard:u1")).toBe(true);
   });
-  test("session_start: new run; a new sessionId under the key resets title and goal", () => {
+  test("a chat nobody has typed into has no run: session_start alone reports nothing", () => {
+    const { a, out, inbox, states } = setup();
+    a.sessionStart({ sessionId: "s1", sessionKey: K }, ctx);
+    a.sessionEnd({ sessionKey: K, reason: "reset" }, ctx);
+    a.sessionStart({ sessionId: "s2", sessionKey: K }, ctx);
+    expect([out, inbox]).toEqual([[], []]);
+    a.promptBuild({ prompt: "first" }, { ...ctx, sessionId: "s2" });
+    expect(states()).toEqual(["idle", "running"]);
+  });
+  test("a new sessionId under the key resets title and goal", () => {
     const { a, out } = setup();
-    a.sessionStart({ sessionId: "s1", sessionKey: K }, {});
-    a.promptBuild({ prompt: "first" }, ctx);
+    a.promptBuild({ prompt: "first" }, { ...ctx, sessionId: "s1" });
     a.sessions.get(K)!.goalSet = true;
     a.agentEnd({ success: true }, ctx);
     a.sessionStart({ sessionId: "s1", sessionKey: K }, {}); // same: nothing
@@ -349,14 +359,25 @@ describe("state machine", () => {
     expect(inbox.at(-1)).toBe("-openclaw/main/main");
     expect(a.sessions.has(K)).toBe(false);
   });
-  test("cron runs: surface cron, titled, done at turn end", () => {
-    const { a, out, states } = setup();
-    const c = { sessionKey: "agent:main:cron:nightly:run:r7", runId: "c1", trigger: "cron", jobId: "nightly" };
-    const res = a.promptBuild({ prompt: "Summarise the night" }, c);
-    expect(res?.appendSystemContext).not.toContain(GOAL_LINE);
-    expect(out[0]).toMatchObject({ run: "openclaw/main/cron:nightly:run:r7", attrs: { surface: "cron", cron_job: "nightly" } });
-    a.agentEnd({ success: true }, c);
-    expect(states()).toEqual(["idle", "running", "done"]);
+  test("cron sessions are never reported: runs, trigger checks, and no owner for what they start", () => {
+    const { a, out, inbox } = setup();
+    // a trigger script: tool calls with no turn around them
+    const t = { sessionKey: "agent:main:cron:mail:trigger", agentId: "main" };
+    expect(a.toolCall({ toolName: "exec", params: { command: "ls" } }, t)).toBeUndefined();
+    // a run
+    const c = { sessionKey: "agent:main:cron:nightly:run:r7", agentId: "main", runId: "c1", trigger: "cron", jobId: "nightly" };
+    expect(a.promptBuild({ prompt: "Summarise the night" }, c)).toEqual({ appendSystemContext: CRON_LINE });
+    expect(a.toolCall({ toolName: "write", params: { path: "x" } }, c)).toBeUndefined(); // no goal gate either
+    expect(a.execEnv({}, c).CLAUDASH_OWNER).toBe(""); // a job it starts is its own top-level run
+    a.agentEnd({ success: false, error: "boom" }, c);
+    a.sessionEnd({ reason: "deleted" }, c);
+    expect([out, inbox, a.sessions.size]).toEqual([[], [], 0]);
+    // its subagents are real work: reported, without an owner
+    a.subagentSpawned({ childSessionKey: "agent:main:subagent:n1", agentId: "main", label: "dig", mode: "run" }, { requesterSessionKey: c.sessionKey });
+    expect(out[0]).toMatchObject({ run: "openclaw/main/subagent:n1", title: "dig" });
+    expect(out.every((m) => m.owner === undefined)).toBe(true);
+    a.agentEnd({ success: true }, { sessionKey: "agent:main:subagent:n1" });
+    expect(out.at(-1)).toMatchObject({ state: "done" });
   });
   test("model and effort: reported only on change", () => {
     const { a, out } = setup();
@@ -407,8 +428,7 @@ describe("state machine", () => {
   });
   test("compaction keeps title, goal and turn; /new still resets", () => {
     const { a, out, states } = setup();
-    a.sessionStart({ sessionId: "s1", sessionKey: K }, {});
-    a.promptBuild({ prompt: "first" }, ctx);
+    a.promptBuild({ prompt: "first" }, { ...ctx, sessionId: "s1" });
     a.toolCall({ toolName: "exec", params: { command: "claudash relay describe --title t --goal g" } }, ctx);
     a.sessionEnd({ sessionKey: K, reason: "compaction", nextSessionId: "s2" }, {});
     const n = out.length;
@@ -662,9 +682,9 @@ describe("review item 3: nudges survive a gateway restart", () => {
     const dir = mkdtempSync(join(tmpdir(), "claudash-restart-"));
     try {
       const p = boot(dir, 0);
-      const c = { sessionKey: "agent:main:cron:j:run:1", agentId: "main", runId: "r1", trigger: "cron" };
+      const c = { sessionKey: "agent:main:dashboard:d1", agentId: "main", runId: "r1" };
       p.hooks.before_prompt_build({ prompt: "x", messages: [] }, c);
-      p.hooks.agent_end({ success: true, messages: [] }, c);
+      p.hooks.session_end({ reason: "deleted" }, c);
       await settle();
       const r = p.registrations();
       // the register was still waiting when the run ended: only the final word goes out
@@ -784,10 +804,10 @@ describe("review item 7: one run's inbox calls keep their order", () => {
         on: (n: string, h: (e: Record<string, unknown>, c: Record<string, unknown>) => unknown) => void (hooks[n] = h),
       });
       hooks.gateway_start?.({}, {});
-      const c = { sessionKey: "agent:main:cron:j:run:2", agentId: "main", runId: "r", trigger: "cron" };
+      const c = { sessionKey: "agent:main:dashboard:d2", agentId: "main", runId: "r" };
       hooks.before_prompt_build({ prompt: "x", messages: [] }, c); // registers (slow)
       await new Promise((r) => setTimeout(r, 40)); // the daemon is busy with it
-      hooks.agent_end({ success: true, messages: [] }, c); // cron run ends: unregisters
+      hooks.session_end({ reason: "deleted" }, c); // the chat is deleted: unregisters
       await new Promise((r) => setTimeout(r, 500));
       expect(seen).toEqual([true, false]); // the unregister waited for the register, and is the last word
       await hooks.gateway_stop({}, {});
@@ -890,11 +910,10 @@ describe("re-review round 2", () => {
       expect(states()).toEqual(["idle", "running", "done"]);
       expect(a.sessions.size).toBe(0);
     });
-    test("only promptBuild, toolCall and sessionStart start it again", () => {
+    test("only promptBuild and toolCall start it again", () => {
       for (const start of [
         (a: Adapter) => a.promptBuild({ prompt: "again", messages: [] }, { ...ctx, runId: "r2" }),
         (a: Adapter) => a.toolCall({ toolName: "read", params: {} }, ctx),
-        (a: Adapter) => a.sessionStart({ sessionId: "s2" }, ctx),
       ]) {
         const { a, states, inbox } = setup();
         a.promptBuild({ prompt: "x", messages: [] }, ctx);
@@ -910,24 +929,6 @@ describe("re-review round 2", () => {
 
   describe("M3: an abort that isn't a user stop", () => {
     const aborted = [{ role: "assistant", stopReason: "aborted" }];
-    test("a cron run that timed out or was aborted without run_stopped ends as error", () => {
-      for (const error of ["cron job timed out after 60s", "aborted", undefined]) {
-        const { a, states } = setup();
-        const c = { sessionKey: "agent:main:cron:j:run:r1", agentId: "main", runId: "c", trigger: "cron" };
-        a.promptBuild({ prompt: "x", messages: [] }, c);
-        a.agentEnd({ success: false, error, messages: aborted }, c);
-        expect(states().at(-1)).toBe(`error:${error ?? "aborted"}`);
-        expect(states().join()).not.toContain("stopped by you");
-      }
-    });
-    test("a cron run stopped by the user (run_stopped) is done, stopped by you", () => {
-      const { a, states } = setup();
-      const c = { sessionKey: "agent:main:cron:j:run:r1", agentId: "main", runId: "c", trigger: "cron" };
-      a.promptBuild({ prompt: "x", messages: [] }, c);
-      a.runStopped({ sessions: [{ sessionKey: c.sessionKey }] });
-      a.agentEnd({ success: false, error: "aborted", messages: aborted }, c);
-      expect(states().at(-1)).toBe("done:stopped by you");
-    });
     test("a main session abort without run_stopped is 'aborted', a timeout an error; a user stop in either order is 'stopped by you'", () => {
       const m = setup();
       m.a.promptBuild({ prompt: "x", messages: [] }, ctx);
@@ -944,15 +945,15 @@ describe("re-review round 2", () => {
   });
 
   test("M5: session_end(deleted) for a key we hold no state for posts no state, only unregisters", () => {
-    const k = "agent:main:cron:j:run:r9";
+    const k = "agent:main:dashboard:d9";
     const first = setup();
-    first.a.promptBuild({ prompt: "x", messages: [] }, { sessionKey: k, agentId: "main", runId: "c", trigger: "cron" });
+    first.a.promptBuild({ prompt: "x", messages: [] }, { sessionKey: k, agentId: "main", runId: "c" });
     first.a.agentEnd({ success: false, error: "boom" }, { sessionKey: k, agentId: "main" });
     expect(first.states().at(-1)).toBe("error:boom");
     const second = setup(); // gateway restarted: `finished` is gone
     second.a.sessionEnd({ sessionKey: k, reason: "deleted" }, { agentId: "main" });
     expect(second.out).toEqual([]);
-    expect(second.inbox).toEqual(["-openclaw/main/cron:j:run:r9"]);
+    expect(second.inbox).toEqual(["-openclaw/main/dashboard:d9"]);
     // and a late end-of-turn hook for it afterwards doesn't bring it back
     second.a.agentEnd({ success: true }, { sessionKey: k, agentId: "main" });
     expect(second.out).toEqual([]);
@@ -960,7 +961,6 @@ describe("re-review round 2", () => {
 
   test("L1: compacting without a successor is cleared by the next promptBuild, so a later /new resets", () => {
     const { a } = setup();
-    a.sessionStart({ sessionId: "s1" }, { ...ctx, sessionId: "s1" });
     a.promptBuild({ prompt: "x", messages: [] }, { ...ctx, sessionId: "s1" });
     a.toolCall({ toolName: "exec", params: { command: "claudash relay describe --title t --goal g" } }, ctx);
     a.agentEnd({ success: true }, ctx);

@@ -35,20 +35,25 @@ async fn dump_all_answers() {
 }
 
 #[tokio::test]
-async fn needs_attention_everywhere_in_priority_order() {
+async fn needs_attention_everywhere_grouped_by_status() {
   let f = Fake::default();
   let a = answers::needs_attention(&ctx(&f), None, None).await.unwrap();
   let t = &a.text;
-  // pinned adfucker first; hidden project and the 2-day-old lost run left out
-  assert!(t.starts_with("**4 things need you** (adfucker 📌 first):\n"), "{t}");
+  // hidden project and the 2-day-old lost run (not in "needs you") left out
+  assert!(t.starts_with("**4 things need you**: 1 needs input · 1 idle · 1 error · 1 silent\n"), "{t}");
+  assert!(t.contains("Oldest failure: 10m ago (build/ci); 0 of 1 errors/lost are over a day old."), "{t}");
   assert!(
-        t.contains("1. needs input 4m: claude-code/8c1e “fix the tests” (adfucker): Permission: Bash(git push) → http://pc:7700/run?r=claude-code/8c1e\n   open the chat: https://claude.ai/code/session_abc"),
-        "{t}"
-    );
-  // then claudash, oldest wait first: build/ci (10m), script/silent (6m), claude-code/77aa (2m)
-  let order: Vec<usize> = ["build/ci", "script/silent", "claude-code/77aa"].iter().map(|r| t.find(r).unwrap()).collect();
+    t.contains("**Needs input** (1):\n- 4m · claude-code/8c1e “fix the tests” (adfucker): Permission: Bash(git push) → http://pc:7700/run?r=claude-code/8c1e\n  open the chat: https://claude.ai/code/session_abc"),
+    "{t}"
+  );
+  // groups in order: needs input, idle, error, silent
+  let order: Vec<usize> = ["**Needs input**", "**Idle", "**Error**", "**Silent"].iter().map(|r| t.find(r).unwrap()).collect();
   assert!(order.windows(2).all(|w| w[0] < w[1]), "{t}");
+  // failures stay short: no link
+  assert!(t.contains("**Error** (1):\n- 10m · build/ci (claudash): exit 101\n"), "{t}");
+  assert!(t.contains("clear_runs"), "points at the bulk clear: {t}");
   assert!(!t.contains("claude-code/hid") && !t.contains("old-lost"), "{t}");
+  assert_eq!(a.data["groups"], serde_json::json!({ "needs_input": 1, "idle": 1, "error": 1, "silent": 1 }));
   // non-claude.ai URL ignored, resume command with the desktop title instead
   assert!(t.contains("resume: `claude --resume 77aa` (desktop session “refactor relay”)"), "{t}");
   assert!(!t.contains("evil"), "{t}");
@@ -62,7 +67,11 @@ async fn needs_attention_for_this_project() {
   let f = Fake::default();
   for cwd in [WIN_CWD, WSL_CWD] {
     let a = answers::needs_attention(&ctx(&f), Some(cwd), None).await.unwrap();
-    assert!(a.text.starts_with("**1 thing needs you** in adfucker:\n1. needs input 4m: claude-code/8c1e"), "{}", a.text);
+    assert!(
+      a.text.starts_with("**1 thing needs you** in adfucker: 1 needs input\n\n**Needs input** (1):\n- 4m · claude-code/8c1e"),
+      "{}",
+      a.text
+    );
     assert_eq!(a.data["scope"]["id"], ADF);
   }
   // an explicitly scoped hidden project still shows its runs
@@ -200,6 +209,84 @@ async fn actions_send_the_right_commands() {
     Command::DismissRun { run: "train-seg/seg-23a".parse().unwrap(), dismissed: true, note: Some("re-ran as seg-24".into()) }
   );
   assert!(cmds.iter().all(claudash_mcp::allowed));
+}
+
+#[tokio::test]
+async fn needs_attention_lists_everything() {
+  // more than the old 10-line cap: every run is listed
+  let f = Fake {
+    extra_runs: (0..25).map(|i| common::failed_run(&format!("job/e{i:02}"), 60.0 * 24.0 * 3.0 - i as f64)).collect(),
+    ..Default::default()
+  };
+  let a = answers::needs_attention(&ctx(&f), None, None).await.unwrap();
+  let t = &a.text;
+  assert!(t.starts_with("**29 things need you**: 1 needs input · 1 idle · 26 error · 1 silent\n"), "{t}");
+  assert!(t.contains("Oldest failure: 3d ago (job/e00); 25 of 26 errors/lost are over a day old."), "{t}");
+  assert!((0..25).all(|i| t.contains(&format!("job/e{i:02}"))), "{t}");
+  assert!(
+    t.find("job/e00").unwrap() < t.find("job/e24").unwrap() && t.find("job/e24").unwrap() < t.find("build/ci").unwrap(),
+    "oldest first: {t}"
+  );
+  assert_eq!(a.data["items"].as_array().unwrap().len(), 29);
+}
+
+#[tokio::test]
+async fn clear_runs_previews_then_archives() {
+  let f = Fake::default();
+  let st = ["error".to_owned(), "lost".to_owned()];
+  // dry run: lists, changes nothing
+  let a = answers::clear_runs(&ctx(&f), None, None, &st, None, true, true, true).await.unwrap();
+  assert!(a.text.starts_with("**Would archive 1 runs** (error or lost, in “needs you”, in every project): 1 error"), "{}", a.text);
+  assert!(a.text.contains("build/ci") && a.text.contains("Nothing changed yet"), "{}", a.text);
+  assert!(f.commands().is_empty());
+  assert_eq!(a.data["runs"], serde_json::json!(["build/ci"]));
+  // not only "needs you": the old lost run too
+  let a = answers::clear_runs(&ctx(&f), None, None, &st, None, false, true, true).await.unwrap();
+  assert_eq!(a.data["count"], 2, "{}", a.text);
+  assert!(a.text.contains("train-seg/old-lost"), "{}", a.text);
+  // the real thing
+  let a = answers::clear_runs(&ctx(&f), None, None, &st, None, false, false, true).await.unwrap();
+  assert!(a.text.starts_with("**Archived 2 runs**"), "{}", a.text);
+  let cmds = f.commands();
+  assert_eq!(cmds.len(), 2);
+  for r in ["train-seg/old-lost", "build/ci"] {
+    assert!(cmds.contains(&Command::ArchiveRun { run: r.parse().unwrap(), archived: true }), "{cmds:?}");
+  }
+  assert!(cmds.iter().all(claudash_mcp::allowed));
+  assert_eq!(a.data["ok"], true);
+}
+
+#[tokio::test]
+async fn clear_runs_filters() {
+  let f = Fake::default();
+  let st = ["error".to_owned(), "lost".to_owned()];
+  // older than a day: only the 2-day-old lost run
+  let a = answers::clear_runs(&ctx(&f), None, None, &st, Some("1d"), false, true, true).await.unwrap();
+  assert_eq!(a.data["runs"], serde_json::json!(["train-seg/old-lost"]), "{}", a.text);
+  assert!(a.text.contains("for over 1d"), "{}", a.text);
+  // this project only: adfucker has no failures
+  let a = answers::clear_runs(&ctx(&f), Some(WIN_CWD), None, &st, None, true, true, true).await.unwrap();
+  assert!(a.text.starts_with("Nothing to archive: no runs error or lost, in “needs you”, in adfucker."), "{}", a.text);
+  // the request asked the server for exactly those statuses, outside the archive
+  let asked = f.requests.lock().unwrap().iter().any(|r| {
+    let j = serde_json::to_value(r).unwrap();
+    j["query"]["q"] == "runs" && j["query"]["status"] == serde_json::json!(["error", "lost"]) && j["query"]["needs_you"] == true
+  });
+  assert!(asked);
+  // no status: refused; live statuses: refused
+  assert!(answers::clear_runs(&ctx(&f), None, None, &[], None, true, true, true).await.is_err());
+  assert!(answers::clear_runs(&ctx(&f), None, None, &["running".into()], None, true, true, true).await.is_err());
+  assert!(answers::clear_runs(&ctx(&f), None, None, &st, Some("soon"), true, true, true).await.is_err());
+  assert!(f.commands().is_empty());
+  // undo looks in the archive
+  answers::clear_runs(&ctx(&f), None, None, &st, None, true, true, false).await.unwrap();
+  let undo = f.requests.lock().unwrap().iter().rev().find_map(|r| {
+    let j = serde_json::to_value(r).unwrap();
+    (j["query"]["q"] == "runs").then(|| j["query"].clone())
+  });
+  let undo = undo.unwrap();
+  assert_eq!(undo["archived"], "only", "{undo}");
+  assert!(undo.get("needs_you").is_none(), "{undo}");
 }
 
 #[tokio::test]

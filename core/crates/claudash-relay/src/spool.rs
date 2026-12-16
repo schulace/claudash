@@ -289,6 +289,10 @@ impl Spool {
       return Ok(());
     }
     self.acked = seq;
+    // Durable before any segment goes: a lost `acked` with its segments
+    // deleted would restart `seq` under the same origin, and the server
+    // would drop everything after as duplicates.
+    write_atomic(&self.dir.join("acked"), self.acked.to_string().as_bytes())?;
     if let Some((p, off, last)) = self.pending_hint.take()
       && last == seq
     {
@@ -308,11 +312,18 @@ impl Spool {
         self.hint = None;
       }
     }
-    // Not fsynced: losing it only means resending one batch.
-    let tmp = self.dir.join("acked.tmp");
-    fs::write(&tmp, self.acked.to_string())?;
-    fs::rename(&tmp, self.dir.join("acked"))?;
     Ok(())
+  }
+
+  /// Starts a new origin (`<relay id>.<random>`) for everything sent from
+  /// now on, kept across restarts. For when the server already has higher
+  /// `seq`s under the current one (it would drop every message).
+  pub fn rotate_origin(&mut self) -> anyhow::Result<String> {
+    let base = self.relay_id.split('.').next().unwrap_or(&self.relay_id);
+    let id = format!("{base}.{}", crate::ident::random_hex(8));
+    write_atomic(&self.dir.join("origin"), id.as_bytes())?;
+    self.relay_id = id.clone();
+    Ok(id)
   }
 
   fn note_drop(&mut self, m: &Message) {
@@ -483,6 +494,23 @@ mod tests {
     let s = Spool::open(d.path(), "r3", 1 << 30).unwrap();
     assert!(s.is_empty());
     assert_eq!(s.last_seq(), 7, "seq survives an empty spool");
+  }
+
+  #[test]
+  fn rotated_origin_is_kept() {
+    let d = tempfile::tempdir().unwrap();
+    let id = {
+      let mut s = Spool::open(d.path(), "r1", 1 << 30).unwrap();
+      let id = s.rotate_origin().unwrap();
+      assert!(id.starts_with("r1.") && id.len() == "r1.".len() + 8, "{id}");
+      assert_eq!(s.relay_id(), id);
+      // a second rotation replaces the suffix instead of stacking them
+      let id2 = s.rotate_origin().unwrap();
+      assert!(id2.starts_with("r1.") && id2.len() == id.len() && id2 != id, "{id2}");
+      id2
+    };
+    let s = Spool::open(d.path(), "r9", 1 << 30).unwrap();
+    assert_eq!(s.relay_id(), id);
   }
 
   #[test]

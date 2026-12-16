@@ -118,10 +118,11 @@ itself. Don't dismiss what the user still has to decide.
 
 ## Cron runs
 
-A cron (automation) run is its own run, `openclaw/<agentId>/cron:<job>:run:<id>`,
-done when its turn ends. Jobs it starts nest under it; detach long ones as
-above, since nobody is waiting in that session. A cron run unregisters its
-nudge inbox when it ends, so the daemon's nudges about its jobs reach no one.
+Cron (automation) sessions aren't on the dashboard, neither their runs nor
+their trigger checks, so in one skip `claudash relay describe` (it fails: no
+run). Jobs it starts with `claudash relay run` are top-level runs of their own;
+detach long ones as above, since nobody is waiting in that session. The daemon's
+nudges about them reach no one.
 
 ## Asking the dashboard
 

@@ -130,7 +130,7 @@ async fn hook_posts_directly_and_fast() {
   std::fs::create_dir_all(repo.join("src")).unwrap();
   std::fs::write(repo.join(".git").join("config"), "[remote \"origin\"]\n\turl = git@github.com:Me/Proj.git\n").unwrap();
   let cwd = repo.join("src").display().to_string();
-  let start = serde_json::json!({"session_id":"abc","transcript_path":"/t.jsonl","cwd":cwd,"hook_event_name":"SessionStart","source":"startup","model":"claude-opus-5"}).to_string();
+  let start = serde_json::json!({"session_id":"abc","transcript_path":"/t.jsonl","cwd":cwd,"hook_event_name":"SessionStart","source":"resume","model":"claude-opus-5"}).to_string();
   // warm up (first use creates the relay id, state dirs and project cache)
   hook_with(&g, "SessionStart", &env, &mut start.as_bytes());
   assert!(d.path().join("projects-v3.json").exists());
@@ -168,6 +168,50 @@ async fn hook_posts_directly_and_fast() {
   // garbage in: still fine, logged
   hook_with(&g, "Stop", &env, &mut "not json".as_bytes());
   assert!(std::fs::read_to_string(d.path().join("hook-errors.log")).unwrap().contains("Stop"));
+}
+
+/// Remote Control and the desktop app start sessions nobody types into:
+/// those never reach the dashboard. The first prompt brings the run, with
+/// what was known at the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_without_a_prompt_sends_nothing() {
+  let fake = Fake::start().await;
+  let d = tempfile::tempdir().unwrap();
+  let g = global(d.path(), &fake.url);
+  let env = TestEnv::new(&[("CLAUDE_CODE_ENTRYPOINT", "cli")]);
+  let hook = |session: &str, event: &str, extra: serde_json::Value| {
+    let mut p = serde_json::json!({"session_id": session, "cwd": "/w", "hook_event_name": event});
+    p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    hook_with(&g, event, &env, &mut p.to_string().as_bytes());
+  };
+  for source in ["startup", "clear"] {
+    hook(source, "SessionStart", serde_json::json!({"source": source, "model": "m"}));
+    hook(source, "Notification", serde_json::json!({"notification_type": "idle_prompt", "message": "Claude is waiting for your input"}));
+    hook(source, "SessionEnd", serde_json::json!({"reason": "other"}));
+  }
+  // an end with no start before it (seen live) has nothing to show either
+  hook("ghost", "SessionEnd", serde_json::json!({"reason": "other"}));
+  assert!(fake.accepted().is_empty(), "{:?}", fake.accepted());
+
+  hook("used", "SessionStart", serde_json::json!({"source": "startup", "model": "m"}));
+  assert!(fake.accepted().is_empty());
+  hook("used", "UserPromptSubmit", serde_json::json!({"prompt": "Fix the login"}));
+  let msgs = fake.accepted();
+  let run = for_run(&msgs, "claude-code/used");
+  assert_eq!(states(&run), vec![ReportedState::Idle, ReportedState::Running]);
+  let Body::Run(first) = &run[0].body else { panic!("the start's metadata goes first: {:?}", run[0]) };
+  assert_eq!(first.attrs[claudash_proto::api::attrs::AGENT], "m");
+  assert!(run.iter().any(|m| matches!(&m.body, Body::Run(r) if r.title.as_deref() == Some("Fix the login"))));
+  // sent once, and from here on as usual
+  hook("used", "Stop", serde_json::json!({}));
+  hook("used", "SessionEnd", serde_json::json!({"reason": "other"}));
+  let msgs = fake.accepted();
+  let want = vec![ReportedState::Idle, ReportedState::Running, ReportedState::Idle, ReportedState::Done];
+  assert_eq!(states(&for_run(&msgs, "claude-code/used")), want);
+
+  // resumed: it was used before
+  hook("old", "SessionStart", serde_json::json!({"source": "resume"}));
+  assert_eq!(states(&for_run(&fake.accepted(), "claude-code/old")), vec![ReportedState::Idle]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -258,7 +258,6 @@ export default function claudash(pi: ExtensionAPI) {
       const prev = idOfSessionFile(event.previousSessionFile);
       if (prev) execFile(CLAUDASH, ["relay", "adopt", `${SOURCE}/${prev}`], { timeout: 5000, windowsHide: true, env: process.env }, () => {});
     }
-    if (ctx.hasUI) ctx.ui.setStatus("claudash", `claudash: ${run}`);
   });
 
   pi.on("session_info_changed", async (event) => {

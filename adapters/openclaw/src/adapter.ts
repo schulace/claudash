@@ -7,7 +7,7 @@
 // `session_start` does not fire again for sessions that existed before a
 // gateway restart.
 
-import { isCronRunKey, isInternalSessionKey, oneLine, parseSessionKey, runRefFor, SOURCE, titleFromPrompt, type ParsedKey } from "./naming.ts";
+import { isCronKey, isUnreportedKey, oneLine, parseSessionKey, runRefFor, SOURCE, titleFromPrompt, type ParsedKey } from "./naming.ts";
 import type { Json } from "./queue.ts";
 import type { TitleMemory } from "./titles.ts";
 
@@ -23,6 +23,8 @@ const DESCRIBE_GOAL_RE = /claudash(\.exe)?\s+relay\s+describe\b[^\n]*--goal/;
 const DESCRIBE_TITLE_RE = /claudash(\.exe)?\s+relay\s+describe\b[^\n]*--title/;
 
 export const GOAL_LINE = `Give this session a dashboard goal as soon as you understand the task, before editing files or running commands: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>". Run it again when the task changes.`;
+/** For cron sessions, which have no run: the workspace rules may still ask them for a goal, and `describe` fails without a run. */
+export const CRON_LINE = "This scheduled run is not shown on the claudash dashboard, so it needs no goal: skip `claudash relay describe`. Start jobs over a minute with `claudash relay run` as usual; they get their own entry.";
 export const GATE_REASON = `First set this session's dashboard goal: claudash relay describe --title "<3-6 words>" --goal "<one sentence: what you're working towards>", then repeat this call.`;
 
 export type Deps = {
@@ -82,7 +84,7 @@ export type Session = {
   model?: string;
   effort?: string | null;
   cwd?: string;
-  /** a cron run or a one-shot subagent: done when its turn ends */
+  /** a one-shot subagent: done when its turn ends */
   oneShot: boolean;
   subagentMode?: "run" | "session";
   done: boolean;
@@ -128,7 +130,7 @@ export class Adapter {
   /** OpenClaw run id -> sessionKey, for agent events without a key */
   private runKeys = new Map<string, string>();
   /** child sessionKey -> parent run, from subagent_spawned */
-  private parents = new Map<string, { owner: string; mode?: "run" | "session"; label?: string }>();
+  private parents = new Map<string, { owner?: string; mode?: "run" | "session"; label?: string }>();
   /** finished subagent runs, for subagent_ended (item: a timeout is an error, not "done") */
   private ended = new Map<string, Ended>();
   /** keys we finished: a repeated session_end (seen live on sessions.delete) must not end them twice */
@@ -169,7 +171,6 @@ export class Adapter {
     return this.msg(s, { kind: "run", attrs, expect: EXPECT, ...(title ? { title } : {}) });
   }
   private surfaceOf(p: ParsedKey): string {
-    if (p.kind === "cron") return "cron";
     if (p.kind === "subagent") return "subagent";
     return this.deps.surface ?? SOURCE;
   }
@@ -218,7 +219,7 @@ export class Adapter {
       effort: undefined,
       cwd: ctx.workspaceDir,
       // a subagent whose parent info is lost (gateway restart) is not assumed one-shot; subagent_ended ends it
-      oneShot: isCronRunKey(key) || (parsed.kind === "subagent" && !!parent && parent.mode !== "session"),
+      oneShot: parsed.kind === "subagent" && !!parent && parent.mode !== "session",
       subagentMode: parent?.mode,
       done: false,
       lastSeen: this.now(),
@@ -238,7 +239,6 @@ export class Adapter {
       ...(s.cwd ? { cwd: s.cwd } : {}),
       ...(url ? { session_url: url } : {}),
       ...this.deps.appAttrs?.(key),
-      ...(parsed.cronJob ? { cron_job: parsed.cronJob } : {}),
     };
     // Report before anything async, so this idle comes before the turn's running.
     const label = !s.titled && parent?.label ? oneLine(parent.label, TITLE_LEN) : undefined;
@@ -270,8 +270,8 @@ export class Adapter {
 
   private keyOf(ctx: { sessionKey?: string }, event?: { sessionKey?: string; runId?: string }): string | undefined {
     const key = str(event?.sessionKey) ?? str(ctx.sessionKey) ?? (event?.runId ? this.runKeys.get(event.runId) : undefined);
-    // OpenClaw's housekeeping sessions (memory flush, dreaming) are never runs.
-    return key && !isInternalSessionKey(key) ? key : undefined;
+    // Cron sessions and OpenClaw's housekeeping (memory flush, dreaming) are never runs.
+    return key && !isUnreportedKey(key) ? key : undefined;
   }
 
   private noteRun(runId: string | undefined, key: string): void {
@@ -282,7 +282,11 @@ export class Adapter {
 
   // ---- hooks ----
 
-  /** session_start: a new or resumed session. A new sessionId under a known key is /new or a reset. */
+  /**
+   * session_start: a new sessionId under a known key is /new or a reset. A
+   * session we don't know gets its run with its first prompt, not here: one
+   * nobody has typed into has nothing to show.
+   */
   sessionStart(event: { sessionId?: string; sessionKey?: string }, ctx: Ctx): void {
     const key = this.keyOf(ctx, event);
     if (!key) return;
@@ -303,9 +307,7 @@ export class Adapter {
         this.deps.post([this.meta(known, { turn_ended: false }), this.state(known, "idle")]);
       }
       if (event.sessionId) known.sessionId = event.sessionId;
-      return;
     }
-    this.ensure(key, { ...ctx, sessionId: event.sessionId ?? ctx.sessionId });
   }
 
   /**
@@ -314,7 +316,7 @@ export class Adapter {
    */
   promptBuild(event: { prompt?: string; currentUserMessage?: string; messages?: unknown[] }, ctx: Ctx): { appendSystemContext: string } | undefined {
     const key = this.keyOf(ctx);
-    if (!key) return undefined;
+    if (!key) return ctx.sessionKey && isCronKey(ctx.sessionKey) ? { appendSystemContext: CRON_LINE } : undefined;
     const s = this.ensure(key, ctx);
     s.compacting = false; // a compaction without a successor is over once the next turn starts
     this.noteRun(ctx.runId, key);
@@ -479,7 +481,7 @@ export class Adapter {
     const stopReason = str(last?.stopReason);
     // Only run_stopped says the user stopped it. Any other abort is a timeout
     // or a gateway stop: a subagent stays quiet (subagent_ended says why), a
-    // cron run or a timed-out turn is an error, other aborts read "aborted".
+    // timed-out turn is an error, other aborts read "aborted".
     const err = event.error;
     const abortLike = stopReason === "aborted" || (!!err && /abort|cancel|stopped|timeout|timed out/i.test(err));
     const timedOut = !!err && /timeout|timed out/i.test(err);
@@ -488,7 +490,7 @@ export class Adapter {
     if (s.stopped) note = "stopped by you";
     else if (abortLike) {
       if (s.parsed.kind === "subagent") note = undefined;
-      else if (s.parsed.kind === "cron" || timedOut) error = err ?? "aborted";
+      else if (timedOut) error = err ?? "aborted";
       else note = "aborted";
     } else if (event.success === false || stopReason === "error") error = err ?? str(last?.errorMessage) ?? "the turn failed";
     s.stopped = false;
@@ -601,12 +603,11 @@ export class Adapter {
     const child = str(event.childSessionKey);
     const parentKey = str(ctx.requesterSessionKey);
     if (!child) return;
-    const parent = parentKey ? this.live(parentKey) : undefined;
-    const owner = parent?.run ?? (parentKey ? runRefFor(parentKey) : this.deps.inheritedOwner);
-    if (owner) {
-      this.parents.set(child, { owner, mode: event.mode, label: event.label });
-      if (this.parents.size > MAX_PARENTS) this.parents.delete(this.parents.keys().next().value as string);
-    }
+    // A cron session has no run to own its subagents: they stand on their own.
+    const reported = parentKey !== undefined && !isUnreportedKey(parentKey);
+    const owner = reported ? (this.live(parentKey)?.run ?? runRefFor(parentKey)) : this.deps.inheritedOwner;
+    this.parents.set(child, { owner, mode: event.mode, label: event.label });
+    if (this.parents.size > MAX_PARENTS) this.parents.delete(this.parents.keys().next().value as string);
     const known = this.sessions.get(child);
     if (known && !known.done) {
       // the child's first hook came first: attach it now
@@ -622,7 +623,7 @@ export class Adapter {
   /** subagent_ended: the child run is over. */
   subagentEnded(event: { targetSessionKey?: string; outcome?: string; error?: string; reason?: string }): void {
     const key = str(event.targetSessionKey);
-    if (!key || isInternalSessionKey(key)) return;
+    if (!key || isUnreportedKey(key)) return;
     const o = event.outcome;
     const failed = o === "error" || o === "timeout";
     const why = oneLine(event.error ?? (o === "timeout" ? "timed out" : (event.reason ?? "failed")), MSG_LEN);
@@ -655,7 +656,7 @@ export class Adapter {
   target(key: string): { agentId: string; sessionKey: string } | undefined {
     const s = this.sessions.get(key);
     if (s) return { agentId: s.parsed.agentId, sessionKey: key };
-    if (/^agent:[^:]+:.+/i.test(key) && !isInternalSessionKey(key)) return { agentId: parseSessionKey(key).agentId, sessionKey: key };
+    if (/^agent:[^:]+:.+/i.test(key) && !isUnreportedKey(key)) return { agentId: parseSessionKey(key).agentId, sessionKey: key };
     return undefined;
   }
 

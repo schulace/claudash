@@ -45,7 +45,7 @@ so use an installed copy, not `target/debug` (which changes on every
 rebuild). On Windows, step 0 already did this.
 
 ```bash
-cd ~/prog/claudash
+cd ~/prog/personal/claudash
 cargo install --path core/crates/claudash      # → ~/.cargo/bin/claudash(.exe), on PATH
 claudash --version
 ```
@@ -140,12 +140,12 @@ hooks are kept, and re-running it only replaces its own entries.
 ## 4. Check the project it will use
 
 ```bash
-cd ~/prog/adfucker
+cd ~/prog/personal/adfucker
 claudash relay project
 #  id:       github.com/schulace/adfucker
 #  name:     adfucker
-#  root:     C:\Users\schulace\prog\adfucker
-#  location: desktop-a2321d7:c:/users/schulace/prog/adfucker
+#  root:     C:\Users\schulace\prog\personal\adfucker
+#  location: desktop-a2321d7:c:/users/schulace/prog/personal/adfucker
 ```
 
 The id is the repo's `origin` remote, normalized, so the same repo checked
@@ -210,7 +210,7 @@ machine; a second one refuses to start.
 
 | Claude Code event | On the dashboard |
 |---|---|
-| SessionStart | a run `claude-code/<session id>` (`agent` = its model, cwd, project), status **running**; asks the agent to report a title and goal (`claudash relay describe --title … --goal …`) |
+| SessionStart | nothing yet: a session nobody has prompted isn't shown, and one that ends unused never is. Its first prompt brings the run `claude-code/<session id>` (`agent` = its model, cwd, project). A resumed session shows at once, **idle**. Asks the agent to report a title and goal (`claudash relay describe --title … --goal …`) |
 | UserPromptSubmit, PreToolUse | **running**; the first prompt is the title until the agent describes itself |
 | PostToolUse | a `tool_use` event, `tools.calls` metric |
 | Task list changes (TaskCreate/TaskUpdate/TodoWrite) | `todo.done` / `todo.total` / `todo.current` → a progress bar "step 3 of 7: …" |

@@ -2,7 +2,7 @@
 
 [OpenClaw](https://openclaw.ai) sessions show up on the dashboard as
 `openclaw/<agentId>/<rest of the session key>` (`agent:main:main` →
-`openclaw/main/main`, a cron run → `openclaw/main/cron:<job>:run:<id>`),
+`openclaw/main/main`),
 with the same states as Claude Code and pi sessions: running, needs input
 (an approval waits), idle after each turn, error, done. Jobs the agent
 starts through `claudash relay run` nest under the session, and the relay
@@ -76,7 +76,7 @@ uses is `@experimental`. Re-run the tests before bumping it.
 | `claudashBin` | `$CLAUDASH_BIN`, else `claudash` | For `relay project` |
 | `sessionUrlBase` | none | Origin of the Control UI; with it each run gets a `session_url` (`buildControlUiSessionPath`). claudash links https only. Also turns on "Open in OpenClaw" (below) |
 | `controlUiBasePath` | `gateway.controlUi.basePath` | Control UI base path |
-| `surface` | `openclaw` | Badge for interactive sessions (cron runs: `cron`, subagents: `subagent`) |
+| `surface` | `openclaw` | Badge for interactive sessions (subagents: `subagent`) |
 | `goalGate` | `true` | Hold the first exec/edit/write/apply_patch of a session once until a goal is set |
 | `approvalStreams` | `["enclave-exec"]` | Agent-event streams of plugins that raise approvals (below) |
 
@@ -88,15 +88,15 @@ an OpenClaw upgrade.
 
 | claudash | OpenClaw |
 |---|---|
-| run created, idle | `session_start`, or lazily on the first hook for a key: `session_start` doesn't fire again for sessions that existed before a gateway restart |
-| title from the first prompt | `before_prompt_build`; cron prompts are titled `cron: <job name>`. The plugin keeps the keys of titled sessions in `<state dir>/claudash/titled.json`, so a session it first sees mid-life (after a gateway restart) is named by its next prompt, while one that has a title (first prompt, subagent label, `claudash relay describe --title`) is never renamed. Without a state dir, only a prompt with no assistant message in the history names a session |
-| not reported | OpenClaw's housekeeping sessions: `internal-session-effects:…`, `dreaming-narrative-…`, the active-memory recall before each reply (`<key>:active-memory:<hex>`), GitHub publication (`dashboard:github-…`) |
+| run created | the first prompt (`before_prompt_build`, or any later hook for a key not seen since a gateway restart), not `session_start`: a chat nobody has typed into isn't shown |
+| title from the first prompt | `before_prompt_build`; a cron job that prompts inside a chat titles it `cron: <job name>`. The plugin keeps the keys of titled sessions in `<state dir>/claudash/titled.json`, so a session it first sees mid-life (after a gateway restart) is named by its next prompt, while one that has a title (first prompt, subagent label, `claudash relay describe --title`) is never renamed. Without a state dir, only a prompt with no assistant message in the history names a session |
+| not reported | cron sessions, both runs (`cron:<job>:run:<id>`) and trigger checks (`cron:<job>:trigger`): OpenClaw reports their failures itself. A job they start with `claudash relay run`, and a subagent, is its own top-level run. OpenClaw's housekeeping sessions: `internal-session-effects:…`, `dreaming-narrative-…`, the active-memory recall before each reply (`<key>:active-memory:<hex>`), GitHub publication (`dashboard:github-…`) |
 | running, `turn_ended:false`, model | `before_prompt_build` (once per OpenClaw run id) |
 | tool call event | `before_tool_call` |
 | needs input / back to running | agent events: `lifecycle` `waiting-approval`/`approval-resolved` and `approval`/`execution` (OpenClaw's own exec approvals); for plugin approvals, the asking plugin's stream (below) |
 | idle, error, `turn_ended:true` | `agent_end`; a provider failure is an assistant message with `stopReason: "error"`, not `success: false` |
-| "stopped by you" | `run_stopped` (before or after `agent_end`), and only that: an abort without it reads "aborted" (a main session), or ends as `error` (a cron run, or any run whose error says timeout); a subagent's timeout is left to `subagent_ended` |
-| done | `session_end` with reason `deleted`; cron runs and one-shot subagents at the end of their turn; `subagent_ended` |
+| "stopped by you" | `run_stopped` (before or after `agent_end`), and only that: an abort without it reads "aborted" (a main session), or ends as `error` (the error says timeout); a subagent's timeout is left to `subagent_ended` |
+| done | `session_end` with reason `deleted`; one-shot subagents at the end of their turn; `subagent_ended` |
 | model / effort changes | `model_call_started`, `llm_output.reasoningEffort` |
 | subagents | `subagent_spawned`: the child is a run owned by the parent session |
 | `CLAUDASH_OWNER` per exec | `resolve_exec_env`: `CLAUDASH_OWNER=<run>` and `""` for `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `CLAUDECODE` (claudash treats `""` as unset) |
@@ -150,7 +150,7 @@ one if that is taken; opened at `gateway_start`, not before: until then no liste
 `<gateway state dir>/claudash/inbox-token`, and registers each run with the daemon:
 `POST /inbox {run, adapter: "http-inbox", address: {url: "http://127.0.0.1:<port>/nudge/<urlencoded sessionKey>", token}}`,
 again after every turn (the daemon drops an inbox after 3 failed deliveries), and
-`address: null` when the run is done (cron runs, deleted sessions, ended
+`address: null` when the run is done (deleted sessions, ended
 subagents). One run's calls go out in order. A nudge (`{"text": "..."}`)
 steers a running turn (`steerActiveRun`) or, when the session is idle, starts
 one (`enqueueSessionEvent`; just after a gateway start it retries while the agent

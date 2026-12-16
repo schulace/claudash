@@ -295,10 +295,30 @@ pub fn events() -> Vec<EventView> {
   ]
 }
 
+/// A failed job in claudash that is in "needs you", `since_min` minutes ago.
+pub fn failed_run(name: &str, since_min: f64) -> RunSummary {
+  let mut r = run(RunSpec {
+    run: name,
+    project: DASH,
+    status: RunStatus::Error,
+    since_min,
+    started_min: since_min + 1.0,
+    owner: None,
+    reason: Some("exit 1"),
+    title: None,
+    latest: &[],
+    attrs: serde_json::json!({}),
+  });
+  r.needs_you = true;
+  r
+}
+
 #[derive(Default)]
 pub struct Fake {
   pub requests: Mutex<Vec<Request>>,
   pub public: Option<String>,
+  /// Added to [`runs`] for this fake only.
+  pub extra_runs: Vec<RunSummary>,
 }
 
 impl Fake {
@@ -342,6 +362,7 @@ impl Fake {
         Query::Runs(f) => {
           let mut rs: Vec<RunSummary> = runs()
             .into_iter()
+            .chain(self.extra_runs.iter().cloned())
             .filter(|r| f.project.as_ref().is_none_or(|p| r.project.as_ref() == Some(p)))
             .filter(|r| f.status.is_empty() || f.status.contains(&r.status))
             .filter(|r| !f.active || !r.status.is_final())

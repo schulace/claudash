@@ -21,12 +21,12 @@ There are two parts:
 
    ```json
    {
-     "extensions": ["~/prog/claudash/adapters/pi/extension"],
-     "skills": ["~/prog/claudash/adapters/pi/skills"]
+     "extensions": ["~/prog/personal/claudash/adapters/pi/extension"],
+     "skills": ["~/prog/personal/claudash/adapters/pi/skills"]
    }
    ```
 
-   Or for one run: `pi -e ~/prog/claudash/adapters/pi/extension/index.ts`.
+   Or for one run: `pi -e ~/prog/personal/claudash/adapters/pi/extension/index.ts`.
 3. For the claudash MCP tools, add the server to `~/.pi/agent/mcp.json`:
 
    ```json
