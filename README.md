@@ -107,6 +107,7 @@ compiled from C, so a C compiler has to be there too.
   Then open a new shell (or `. "$HOME/.cargo/env"`). A C compiler: on
   macOS `xcode-select --install`; on Debian/Ubuntu
   `sudo apt install build-essential`.
+
 - **Windows:** `winget install Rustlang.Rustup`, or run `rustup-init.exe`
   from [rustup.rs](https://rustup.rs). It offers to install the Visual
   Studio C++ build tools it needs; say yes. Then open a new terminal.
@@ -144,11 +145,11 @@ sets up the boot task (see below).
 
 ### Where the files live
 
-| | Windows | macOS | Linux / WSL |
-|---|---|---|---|
-| relay config `relay.toml` | `%APPDATA%\claudash\relay.toml` | `~/Library/Application Support/claudash/relay.toml` | `~/.config/claudash/relay.toml` |
-| relay state (queue, spools) | `%LOCALAPPDATA%\claudash\relay` | `~/Library/Application Support/claudash/relay` | `~/.local/share/claudash/relay` |
-| Claude Code hooks (`install-hooks --user`) | `%USERPROFILE%\.claude\settings.json` | `~/.claude/settings.json` | `~/.claude/settings.json` |
+|                                            | Windows                               | macOS                                               | Linux / WSL                     |
+| ------------------------------------------ | ------------------------------------- | --------------------------------------------------- | ------------------------------- |
+| relay config `relay.toml`                  | `%APPDATA%\claudash\relay.toml`       | `~/Library/Application Support/claudash/relay.toml` | `~/.config/claudash/relay.toml` |
+| relay state (queue, spools)                | `%LOCALAPPDATA%\claudash\relay`       | `~/Library/Application Support/claudash/relay`      | `~/.local/share/claudash/relay` |
+| Claude Code hooks (`install-hooks --user`) | `%USERPROFILE%\.claude\settings.json` | `~/.claude/settings.json`                           | `~/.claude/settings.json`       |
 
 - `claudash configure relay` / `claudash configure server` opens the file
   in `$VISUAL` or `$EDITOR` (else notepad on Windows, vi elsewhere),
@@ -201,13 +202,13 @@ scripts/windows-service.sh uninstall        # remove the task (keeps data, confi
 at boot and at logon. It also writes this machine's `relay.toml` with the
 ingest token, and turns on the repo's git hooks (see Development).
 
-| | |
-|---|---|
-| binary | `%USERPROFILE%\.cargo\bin\claudash.exe` |
-| config | `%APPDATA%\claudash\claudash.toml` (written once, then yours) |
-| relay config | `%APPDATA%\claudash\relay.toml` |
-| data | `%LOCALAPPDATA%\claudash\data` (database, `tokens.toml`) |
-| log | `%LOCALAPPDATA%\claudash\server.log` (previous run: `server.log.1`) |
+|              |                                                                     |
+| ------------ | ------------------------------------------------------------------- |
+| binary       | `%USERPROFILE%\.cargo\bin\claudash.exe`                             |
+| config       | `%APPDATA%\claudash\claudash.toml` (written once, then yours)       |
+| relay config | `%APPDATA%\claudash\relay.toml`                                     |
+| data         | `%LOCALAPPDATA%\claudash\data` (database, `tokens.toml`)            |
+| log          | `%LOCALAPPDATA%\claudash\server.log` (previous run: `server.log.1`) |
 
 Other machines reach it at `http://<this PC>:7700` once Windows Firewall
 allows `claudash.exe` inbound on port 7700.
@@ -217,11 +218,11 @@ allows `claudash.exe` inbound on port 7700.
 On first start the server generates `<data_dir>/tokens.toml` and prints it.
 It holds three kinds of token:
 
-| line in `tokens.toml` | prefix | used by |
-|---|---|---|
-| `ui = …` | `claudash_ui_` | logging in to the web UI |
-| `token = …` under `[[ingest]]` | `claudash_in_` | the relay (`token` in `relay.toml`) |
-| `token = …` under `[[agent]]` | `claudash_ag_` | the MCP server (`CLAUDASH_AGENT_TOKEN`) |
+| line in `tokens.toml`          | prefix         | used by                                 |
+| ------------------------------ | -------------- | --------------------------------------- |
+| `ui = …`                       | `claudash_ui_` | logging in to the web UI                |
+| `token = …` under `[[ingest]]` | `claudash_in_` | the relay (`token` in `relay.toml`)     |
+| `token = …` under `[[agent]]`  | `claudash_ag_` | the MCP server (`CLAUDASH_AGENT_TOKEN`) |
 
 They are not interchangeable. Keep `tokens.toml` and `relay.toml` readable
 only by you.
@@ -382,19 +383,19 @@ session, not a boot task: the session inboxes are pipes in that session.
 
 ## 5. Everyday commands
 
-| Command | What it does |
-|---|---|
-| `claudash relay run --title "Train v2" --goal "Reach 0.9 val acc" -- python train.py` | Run a command, pass its output through, report status, logs, progress and process stats (CPU, memory, GPU) |
-| `claudash relay describe --title "Fix login" --goal "Make SSO logins survive a restart"` | Set the current agent session's title and goal (also `--agent <model>`, `--effort <level>`) |
-| `claudash relay adopt claude-code/<old id>` | Take over another session's running jobs (e.g. after forking it): they move under the current session, and so do jobs it starts later |
-| `claudash relay dismiss [<run>…] --note "fixed, re-ran as …"` | An agent takes jobs it dealt with out of your "needs you" (no runs: all of its session's silent, lost or failed jobs), with the note shown on the run page as a `dismissed` event. `--archive` hides them entirely. They come back if their status changes. Also the `dismiss_run` MCP tool. A re-run with the same title under the same owner clears older attempts by itself: once it runs, lost and stuck ones; once it succeeds, failed ones too |
-| `claudash relay send step=10 loss=0.3 msg="saved ckpt"` | Send one record (`--run source/run`, default `$CLAUDASH_RUN`) |
-| `claudash relay lock gpu0 --exclusive -- python bench.py` | Wait for an exclusive lease on `gpu0`, run, release. Scoped to this machine; `--lock-global` takes the separate global lock of that name instead, shared by all machines (it doesn't block, or wait for, a machine's own `gpu0`). `--timeout` (default 30m), `--fail-open` to run anyway if the server is unreachable |
-| `claudash relay acquire` / `renew` / `release` | The same lease as separate steps |
-| `claudash relay watch 'logs/*.log'` | Follow files in the foreground (globs pick up new files) |
-| `claudash relay project [dir]` | Show the project detected for a directory |
-| `claudash health --url http://host:7700` | Check a server answers |
-| `claudash backup <dest>` | Consistent snapshot of the database |
+| Command                                                                                  | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claudash relay run --title "Train v2" --goal "Reach 0.9 val acc" -- python train.py`    | Run a command, pass its output through, report status, logs, progress and process stats (CPU, memory, GPU)                                                                                                                                                                                                                                                                                                                                           |
+| `claudash relay describe --title "Fix login" --goal "Make SSO logins survive a restart"` | Set the current agent session's title and goal (also `--agent <model>`, `--effort <level>`)                                                                                                                                                                                                                                                                                                                                                          |
+| `claudash relay adopt claude-code/<old id>`                                              | Take over another session's running jobs (e.g. after forking it): they move under the current session, and so do jobs it starts later                                                                                                                                                                                                                                                                                                                |
+| `claudash relay dismiss [<run>…] --note "fixed, re-ran as …"`                            | An agent takes jobs it dealt with out of your "needs you" (no runs: all of its session's silent, lost or failed jobs), with the note shown on the run page as a `dismissed` event. `--archive` hides them entirely. They come back if their status changes. Also the `dismiss_run` MCP tool. A re-run with the same title under the same owner clears older attempts by itself: once it runs, lost and stuck ones; once it succeeds, failed ones too |
+| `claudash relay send step=10 loss=0.3 msg="saved ckpt"`                                  | Send one record (`--run source/run`, default `$CLAUDASH_RUN`)                                                                                                                                                                                                                                                                                                                                                                                        |
+| `claudash relay lock gpu0 --exclusive -- python bench.py`                                | Wait for an exclusive lease on `gpu0`, run, release. Scoped to this machine; `--lock-global` takes the separate global lock of that name instead, shared by all machines (it doesn't block, or wait for, a machine's own `gpu0`). `--timeout` (default 30m), `--fail-open` to run anyway if the server is unreachable                                                                                                                                |
+| `claudash relay acquire` / `renew` / `release`                                           | The same lease as separate steps                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `claudash relay watch 'logs/*.log'`                                                      | Follow files in the foreground (globs pick up new files)                                                                                                                                                                                                                                                                                                                                                                                             |
+| `claudash relay project [dir]`                                                           | Show the project detected for a directory                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `claudash health --url http://host:7700`                                                 | Check a server answers                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `claudash backup <dest>`                                                                 | Consistent snapshot of the database                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
 Useful `relay run` flags: `--service` for long-lived things (dev servers,
 watchers), `--awaited` when a detached job blocks the agent that started
@@ -430,23 +431,23 @@ report.
 
 The diagram shows the main arrows; the table has them all.
 
-| From | Happens | To |
-|---|---|---|
-| (new) | first message, with or without a state | `running`, or the reported state |
-| `running` / `idle` / `needs_input` | reports `running`, `idle` or `needs_input` | that state |
-| any open status | reports `done` or `error` | `done` / `error` |
-| `done` / `error` | reports `running`, `idle` or `needs_input` | that state: reopened, and unarchived if you'd archived it |
-| `done` / `error` | reports `done` or `error` again | that one; it stays finished and keeps its archive |
-| `running` | alive (heartbeats), but no record, metric or event for `silent_after` (default 5 min) | `silent` |
-| `silent` | any activity | `running` |
-| `idle` | a child it waits on (e.g. a `relay run` it started) is still running | `waiting` |
-| `waiting` | that child finishes | `idle` |
-| any open status | one of its leases is queued behind another holder | `queued` |
-| `queued` | the lease is granted | what it reported |
-| any open status, liveness watched | no message of any kind for 3× `expect` (default 2 min, so 6 min) | `lost` |
-| `lost` | any message | what it reported |
-| lock-only run (only ever held leases) | its last lease is released | `done` |
-| lock-only run, finished | asks for a new lease | `running` |
+| From                                  | Happens                                                                               | To                                                        |
+| ------------------------------------- | ------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| (new)                                 | first message, with or without a state                                                | `running`, or the reported state                          |
+| `running` / `idle` / `needs_input`    | reports `running`, `idle` or `needs_input`                                            | that state                                                |
+| any open status                       | reports `done` or `error`                                                             | `done` / `error`                                          |
+| `done` / `error`                      | reports `running`, `idle` or `needs_input`                                            | that state: reopened, and unarchived if you'd archived it |
+| `done` / `error`                      | reports `done` or `error` again                                                       | that one; it stays finished and keeps its archive         |
+| `running`                             | alive (heartbeats), but no record, metric or event for `silent_after` (default 5 min) | `silent`                                                  |
+| `silent`                              | any activity                                                                          | `running`                                                 |
+| `idle`                                | a child it waits on (e.g. a `relay run` it started) is still running                  | `waiting`                                                 |
+| `waiting`                             | that child finishes                                                                   | `idle`                                                    |
+| any open status                       | one of its leases is queued behind another holder                                     | `queued`                                                  |
+| `queued`                              | the lease is granted                                                                  | what it reported                                          |
+| any open status, liveness watched     | no message of any kind for 3× `expect` (default 2 min, so 6 min)                      | `lost`                                                    |
+| `lost`                                | any message                                                                           | what it reported                                          |
+| lock-only run (only ever held leases) | its last lease is released                                                            | `done`                                                    |
+| lock-only run, finished               | asks for a new lease                                                                  | `running`                                                 |
 
 When more than one applies, the first match wins: `done`/`error` ›
 `waiting` › `lost` › `queued` › `silent` › the reported state. Liveness is
@@ -492,6 +493,14 @@ Tests and checks:
 ```bash
 cargo test
 cd core/web && bun test && bun run typecheck && bun run fmt:check
+```
+
+Every commit runs `scripts/check.sh` through a pre-commit hook: typecheck,
+lint (`oxlint --type-aware --deny-warnings`) and formatting for every language
+in the repo. Git doesn't clone hooks, so turn it on per clone:
+
+```bash
+git config core.hooksPath .githooks
 ```
 
 `cargo test -p claudash-proto --features ts` regenerates the TypeScript

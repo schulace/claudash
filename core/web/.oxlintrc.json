@@ -1,0 +1,10 @@
+{
+  "categories": { "correctness": "error" },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "eslint/no-await-in-loop": "error"
+  },
+  "ignorePatterns": ["**/node_modules/**", "**/dist/**", "**/gen/**"]
+}
