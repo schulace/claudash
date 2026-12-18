@@ -10,7 +10,10 @@ export type Json = Record<string, unknown>;
 
 export type QueueOptions = {
   url: string;
-  fetch?: (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number }>;
+  fetch?: (
+    url: string,
+    init: RequestInit,
+  ) => Promise<{ ok: boolean; status: number }>;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => void;
   maxBacklog?: number;
@@ -58,7 +61,8 @@ export class IngestQueue {
   post(msgs: Json[]): void {
     try {
       const ts = new Date(this.opts.now()).toISOString();
-      for (const m of msgs) this.lines.push(JSON.stringify({ id: this.opts.id(), ts, ...m }));
+      for (const m of msgs)
+        this.lines.push(JSON.stringify({ id: this.opts.id(), ts, ...m }));
       if (this.lines.length > this.opts.maxBacklog) {
         const over = this.lines.length - this.opts.maxBacklog;
         this.lines.splice(0, over);
@@ -114,10 +118,14 @@ export class IngestQueue {
   async drain(ms: number): Promise<void> {
     const end = this.opts.now() + ms;
     this.downUntil = 0;
+    // Sequential flush batches: each must finish before the next (the
+    // backoff state changes between them), so awaiting in the loop is right.
+    /* eslint-disable eslint/no-await-in-loop */
     while (this.lines.length > 0 && this.opts.now() < end) {
       await this.flush();
       if (this.lines.length > 0) await new Promise((r) => setTimeout(r, 50));
       if (this.downUntil > this.opts.now()) this.downUntil = 0;
     }
+    /* eslint-enable eslint/no-await-in-loop */
   }
 }

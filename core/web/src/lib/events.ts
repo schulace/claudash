@@ -84,8 +84,8 @@ function isStatus(v: JsonValue | undefined): v is RunStatus {
 function counts(attrs: { [k: string]: JsonValue } | undefined): string {
   if (!attrs) return "";
   return Object.entries(attrs)
-    .filter(([, v]) => typeof v === "number")
-    .map(([k, v]) => `${k} ${String(v)}`)
+    .filter((e): e is [string, number] => typeof e[1] === "number")
+    .map(([k, v]) => `${k} ${v}`)
     .join(", ");
 }
 

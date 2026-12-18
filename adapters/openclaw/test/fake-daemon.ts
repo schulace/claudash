@@ -14,8 +14,10 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   async fetch(req) {
     const url = new URL(req.url);
-    if (req.method === "GET" && url.pathname === "/health") return Response.json({ app: "fake-claudash-relay" });
-    if (req.method === "GET" && url.pathname === "/inboxes") return Response.json(inboxes);
+    if (req.method === "GET" && url.pathname === "/health")
+      return Response.json({ app: "fake-claudash-relay" });
+    if (req.method === "GET" && url.pathname === "/inboxes")
+      return Response.json(inboxes);
     if (req.method === "POST" && url.pathname === "/ingest") {
       const body = await req.text();
       const lines = body.split("\n").filter((l) => l.trim());
@@ -26,7 +28,10 @@ const server = Bun.serve({
     if (req.method === "POST" && url.pathname === "/inbox") {
       const reg = (await req.json()) as { run: string; address: unknown };
       inboxes[reg.run] = reg;
-      appendFileSync(inboxFile, `${JSON.stringify({ ts: new Date().toISOString(), ...reg })}\n`);
+      appendFileSync(
+        inboxFile,
+        `${JSON.stringify({ ts: new Date().toISOString(), ...reg })}\n`,
+      );
       return new Response(null, { status: 204 });
     }
     return new Response("not found", { status: 404 });

@@ -8,7 +8,9 @@
 import { pathToFileURL } from "node:url";
 
 const [pkg, port, token, hold = "6", lifetime = "120"] = process.argv.slice(2);
-const { GatewayClient } = await import(pathToFileURL(`${pkg}/dist/plugin-sdk/gateway-runtime.js`).href);
+const { GatewayClient } = await import(
+  pathToFileURL(`${pkg}/dist/plugin-sdk/gateway-runtime.js`).href
+);
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 23), ...a);
 const client = new GatewayClient({
@@ -22,23 +24,40 @@ const client = new GatewayClient({
   onHelloOk: () => log("approval client connected"),
   onConnectError: (e) => log("connect error:", e?.message ?? e),
   onEvent: (evt) => {
-    if (evt.event !== "plugin.approval.requested" && evt.event !== "exec.approval.requested") return;
+    if (
+      evt.event !== "plugin.approval.requested" &&
+      evt.event !== "exec.approval.requested"
+    )
+      return;
     const p = evt.payload ?? {};
     const id = p.id ?? p.request?.id;
-    log(`${evt.event} id=${id} title=${JSON.stringify(p.request?.title ?? p.title ?? "")}; holding ${hold}s`);
-    setTimeout(async () => {
-      const method = evt.event.startsWith("plugin") ? "plugin.approval.resolve" : "exec.approval.resolve";
+    log(
+      `${evt.event} id=${id} title=${JSON.stringify(p.request?.title ?? p.title ?? "")}; holding ${hold}s`,
+    );
+    const resolveLater = async () => {
+      const method = evt.event.startsWith("plugin")
+        ? "plugin.approval.resolve"
+        : "exec.approval.resolve";
       try {
         await client.request(method, { id, decision: "allow-once" });
         log(`${method} ${id} allow-once: ok`);
       } catch (e) {
         log(`${method} ${id} failed:`, e?.message ?? e);
       }
-    }, Number(hold) * 1000);
+    };
+    setTimeout(
+      () => {
+        void resolveLater();
+      },
+      Number(hold) * 1000,
+    );
   },
 });
 client.start();
-setTimeout(() => {
-  client.stop();
-  process.exit(0);
-}, Number(lifetime) * 1000);
+setTimeout(
+  () => {
+    client.stop();
+    process.exit(0);
+  },
+  Number(lifetime) * 1000,
+);

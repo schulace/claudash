@@ -73,7 +73,9 @@ export function appLink(
   const s = str(attrs.app_url);
   const scheme = s?.match(/^([a-z][a-z0-9+.-]*):/i)?.[1]?.toLowerCase();
   if (!s || !scheme || !schemes.includes(scheme)) return null;
-  return [...s].some((c) => c <= " " || c.charCodeAt(0) === 127) ? null : s;
+  return Array.from(s).some((c) => c <= " " || c.charCodeAt(0) === 127)
+    ? null
+    : s;
 }
 
 /**

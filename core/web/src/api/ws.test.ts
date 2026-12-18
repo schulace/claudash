@@ -219,7 +219,8 @@ describe("WsClient", () => {
     expect(await p1).toEqual({ ok: { reply: "ok" } });
     const p2 = client.call({ command: { cmd: "release", lease: 1 } });
     s.close();
-    await expect(p2).rejects.toMatchObject({ code: "disconnected" });
+    const err = await p2.catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "disconnected" });
   });
 
   test("server-ended watches are watched again", async () => {

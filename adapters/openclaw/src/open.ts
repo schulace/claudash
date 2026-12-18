@@ -27,7 +27,9 @@ export class Opener {
   ) {}
 
   private sign(key: string): string {
-    return createHmac("sha256", this.secret).update(`open:${key}`).digest("hex");
+    return createHmac("sha256", this.secret)
+      .update(`open:${key}`)
+      .digest("hex");
   }
 
   urlFor(key: string, origin: string): string {
@@ -44,8 +46,13 @@ export class Opener {
     const key = q.get("session") ?? "";
     const want = Buffer.from(this.sign(key));
     const got = Buffer.from(q.get("sig") ?? "");
-    if (!key || got.length !== want.length || !timingSafeEqual(got, want)) return 403;
-    this.pending = { sessionKey: key, agentId: parseSessionKey(key).agentId, at: this.now() };
+    if (!key || got.length !== want.length || !timingSafeEqual(got, want))
+      return 403;
+    this.pending = {
+      sessionKey: key,
+      agentId: parseSessionKey(key).agentId,
+      at: this.now(),
+    };
     this.notify();
     return 204;
   }
@@ -54,6 +61,8 @@ export class Opener {
   take(): OpenTarget | null {
     const p = this.pending;
     this.pending = undefined;
-    return p && this.now() - p.at <= OPEN_TTL_MS ? { sessionKey: p.sessionKey, agentId: p.agentId } : null;
+    return p && this.now() - p.at <= OPEN_TTL_MS
+      ? { sessionKey: p.sessionKey, agentId: p.agentId }
+      : null;
   }
 }

@@ -34,7 +34,13 @@ export const DEFAULT_PORT = 18769;
  * before a random one: a plugin replacement closes the old listener a moment
  * after the new one starts.
  */
-export function startInbox(token: string, deliver: Deliver, known: (key: string) => boolean, port = DEFAULT_PORT, retry = { times: 3, ms: 250 }): Inbox {
+export function startInbox(
+  token: string,
+  deliver: Deliver,
+  known: (key: string) => boolean,
+  port = DEFAULT_PORT,
+  retry = { times: 3, ms: 250 },
+): Inbox {
   let server: Server | undefined;
   const make = () =>
     createServer((req, res) => {
@@ -46,7 +52,10 @@ export function startInbox(token: string, deliver: Deliver, known: (key: string)
         }
       };
       try {
-        if (req.method !== "POST" || req.headers.authorization !== `Bearer ${token}`) {
+        if (
+          req.method !== "POST" ||
+          req.headers.authorization !== `Bearer ${token}`
+        ) {
           req.resume();
           return reply(403);
         }
@@ -75,7 +84,8 @@ export function startInbox(token: string, deliver: Deliver, known: (key: string)
           // Nothing here may throw: it runs inside the gateway process.
           let text = "";
           try {
-            text = String((JSON.parse(body) as { text?: unknown }).text ?? "").trim();
+            const parsed = JSON.parse(body) as { text?: unknown };
+            text = typeof parsed.text === "string" ? parsed.text.trim() : "";
           } catch {
             text = "";
           }
@@ -93,17 +103,21 @@ export function startInbox(token: string, deliver: Deliver, known: (key: string)
   // A taken port (EADDRINUSE; EACCES on Windows) falls back to a random one.
   const listen = (p: number) =>
     new Promise<string>((resolve, reject) => {
-      server = make();
-      server.once("error", reject);
-      server.listen(p, "127.0.0.1", () => {
-        server?.removeListener("error", reject);
-        server?.on("error", () => {}); // later errors must not crash the gateway
-        resolve(`http://127.0.0.1:${(server?.address() as AddressInfo).port}`);
+      const srv = make();
+      server = srv;
+      srv.once("error", reject);
+      srv.listen(p, "127.0.0.1", () => {
+        srv.removeListener("error", reject);
+        srv.on("error", () => {}); // later errors must not crash the gateway
+        resolve(`http://127.0.0.1:${(srv.address() as AddressInfo).port}`);
       });
-      server.unref();
+      srv.unref();
     });
-  const taken = (e: { code?: string }) => e?.code === "EADDRINUSE" || e?.code === "EACCES";
+  const taken = (e: { code?: string }) =>
+    e?.code === "EADDRINUSE" || e?.code === "EACCES";
   const fixed = async (): Promise<string> => {
+    // Sequential retry with backoff: the next attempt waits for the sleep.
+    /* eslint-disable eslint/no-await-in-loop */
     for (let i = 0; ; i++) {
       try {
         return await listen(port);
@@ -112,6 +126,7 @@ export function startInbox(token: string, deliver: Deliver, known: (key: string)
         if (i >= retry.times) return listen(0);
         await new Promise((r) => setTimeout(r, retry.ms));
       }
+      /* eslint-enable eslint/no-await-in-loop */
     }
   };
   const base = fixed();

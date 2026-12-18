@@ -5,6 +5,9 @@ import { Store } from "./store";
 import { newWatch, updateFor } from "./watch";
 
 const T0 = Date.parse("2026-11-23T10:00:00Z");
+
+const shown = (v: boolean | string | undefined): string =>
+  v === undefined ? "undefined" : String(v);
 function mk() {
   const s = new Store();
   s.now = () => T0;
@@ -59,9 +62,10 @@ test("archive: hidden by default, include/only, state reopen and new run unarchi
   });
   const by =
     "ok" in ev && ev.ok.reply === "events"
-      ? ev.ok.events.map(
-          (e) => `${e.run} ${String(e.attrs?.archived)}:${String(e.attrs?.by)}`,
-        )
+      ? ev.ok.events.map((e) => {
+          const a = e.attrs as { archived?: boolean; by?: string } | undefined;
+          return `${e.run} ${shown(a?.archived)}:${shown(a?.by)}`;
+        })
       : [];
   expect(by).toEqual([
     "script/new false:new_run",

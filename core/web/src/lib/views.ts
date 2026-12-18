@@ -199,13 +199,13 @@ export function guessDisplay(
  * `*_per_s` → "/s".
  */
 export function defaultDisplay(name: MetricName): SeriesView | null {
-  if (/_bytes_per_s$/.test(name))
+  if (name.endsWith("_bytes_per_s"))
     return { display: { as: "bytes" }, unit: "/s" };
-  if (/_bytes$/.test(name)) return { display: { as: "bytes" } };
+  if (name.endsWith("_bytes")) return { display: { as: "bytes" } };
   if (/_cores(_total)?$/.test(name))
     return { display: { as: "number" }, unit: "cores" };
   if (/(^|\.)util$/.test(name)) return { display: { as: "percent" } };
-  if (/_per_s$/.test(name)) return { display: { as: "number" }, unit: "/s" };
+  if (name.endsWith("_per_s")) return { display: { as: "number" }, unit: "/s" };
   if (/(^|[._])(bytes|mem|memory|rss|vram)($|[._])/.test(name))
     return { display: { as: "bytes" } };
   if (/(^|[._])(lr|learning_rate)$/.test(name))
@@ -224,7 +224,7 @@ export function resolveView(
   const { source } = splitRunRef(run);
   const sv = findView(views, { scope: "source", source });
   const rv = findView(views, { scope: "run", run });
-  const series = { ...(sv?.series ?? {}), ...(rv?.series ?? {}) };
+  const series = { ...sv?.series, ...rv?.series };
   let progress = rv?.progress?.length ? rv.progress : (sv?.progress ?? []);
   let progressGuessed = false;
   const names = Array.from(new Set([...seriesNames, ...Object.keys(latest)]));
@@ -291,7 +291,7 @@ export function withSeriesView(
   sv: SeriesView | null,
 ): View {
   const base: View = view ?? { scope, x_axis: { x: "time" } };
-  const series = { ...(base.series ?? {}) };
+  const series = { ...base.series };
   if (sv) series[name] = sv;
   else delete series[name];
   return { ...base, series };

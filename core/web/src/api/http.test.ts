@@ -9,7 +9,12 @@ afterEach(() => {
 function fakeFetch(routes: { [path: string]: () => Response }) {
   const seen: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const p = String(input);
+    const p =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
     seen.push(p);
     const r = routes[p];
     if (!r) return new Response("not found", { status: 404 });

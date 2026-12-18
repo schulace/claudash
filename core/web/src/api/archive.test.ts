@@ -29,7 +29,9 @@ const run = (id: number, archived = false): RunSummary => ({
 });
 
 const ids = (r: ReturnType<typeof applyUpdate>) =>
-  r !== "resync" && r.reply === "runs" ? r.runs.map((x) => x.id).sort() : null;
+  r !== "resync" && r.reply === "runs"
+    ? r.runs.map((x) => x.id).sort((a, b) => a - b)
+    : null;
 
 describe("archive reducer", () => {
   test("default run queries drop a run when it's archived; include keeps it; only keeps only archived", () => {

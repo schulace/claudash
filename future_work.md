@@ -13,6 +13,7 @@ at the dashboard's sizes.
 `.filter`, `.flatMap`, `.take`, `.drop`, `.reduce`, `.some`, `.find` and
 `.toArray`. These are lazy, like Rust iterators, so no intermediate arrays
 are built. `Map.groupBy` (ES2024) groups in one pass and accepts `null` keys.
+
 - Cost: `"ES2025"` in tsconfig's `lib`, and browsers from early 2025 on
   (Safari 18.4+, Chrome 122+, Firefox 131+). No dependency.
 - Gaps: no `sum`, `zip`, `enumerate` or `unique`; add small helpers
@@ -39,6 +40,7 @@ const byProject = Map.groupBy(runs, (r) => r.project);
 library: `pipe(data, R.filter(…), R.map(…), R.unique(), R.sort(…))`, lazy
 inside `pipe`. It covers the gaps above (`sumBy`, `zip`, `unique`,
 `uniqueBy`, `chunk`, `partition`).
+
 - Cost: a dependency, and a prefix-call style unlike today's dot chains.
 - `R.groupBy` builds a plain object, so `null` keys (runs with no project)
   need a stand-in key.

@@ -44,6 +44,7 @@ High-level decisions for claudash, newest last. Details in `docs/design.md`.
   Python client.**
 
 Revisions (design v0.3):
+
 - **2026-11-23: SQLite with JSONB documents and expression indexes
   replaces fjall** (fjall needed every index hand-written). Only features
   with a Postgres equivalent are used, so a Postgres backend can come later
@@ -76,6 +77,7 @@ Revisions (design v0.3):
   holders are still freed when their run goes `lost`.
 
 After the first build (2026-11-23):
+
 - **Only an explicit `state` message reopens a done/error run.** Other
   messages after the end are stored without reopening.
 - **`Acquire` with a `wait` that runs out returns the queued lease**, not an
@@ -128,7 +130,7 @@ After the first build (2026-11-23):
   for the PC to reach its own LAN address, needed WSL kept alive, and kept
   the data inside the vhdx. Natively it's one binary
   (`~/.cargo/bin/claudash.exe`, shared with the hooks), run by `conhost
-  --headless` with no window, restarted on failure. `update` renames the
+--headless` with no window, restarted on failure. `update` renames the
   running exe to swap it. Docker stays the portable path for other machines.
 - **2026-11-23: Projects continue when their id changes** (the user's
   design): the relay reports a location (`<host>:<root>`) with every
@@ -406,3 +408,9 @@ After the first build (2026-11-23):
     OpenClaw's adapter creates the run at the first prompt.
   - Rejected: hiding empty rows in the UI or on the server. Every client and
     `needs_attention` would need the same filter, and the adapter knows.
+- **2026-12-16: Archiving a chat in OpenClaw archives its run** (one way,
+  like the Claude app's; the user's request). The internal hook `session:patch`
+  says when; the plugin then compares the sessions' `archivedAt` with what it
+  mirrored, and again every 10 min, as auto-archives may not fire it. It archives through `relay dismiss --archive`.
+  Rejected: an archive message on the ingest wire (a protocol change for one
+  caller).

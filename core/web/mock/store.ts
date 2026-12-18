@@ -464,19 +464,13 @@ export class Store {
     }
   }
 
-  private touchField(
-    source: string,
-    field: string,
-    v: Scalar,
-    at: number,
-    ruleUse: FieldUse | null,
-  ) {
+  private touchField(source: string, field: string, v: Scalar, at: number) {
     let m = this.fields.get(source);
     if (!m) this.fields.set(source, (m = new Map()));
     const ts = toRfc3339(at);
     const prev = m.get(field);
     const kind = scalarKind(v);
-    const seen = { ...(prev?.seen ?? {}) };
+    const seen = { ...prev?.seen };
     seen[kind] = (seen[kind] ?? 0) + 1;
     const samples = [...(prev?.samples ?? []), v].slice(-5);
     const rule = this.rules.get(source)?.fields[field] ?? null;
@@ -492,7 +486,6 @@ export class Store {
       suggestion = { as: "level" };
     else if (typeof v === "string" && (field === "msg" || field === "message"))
       suggestion = { as: "message" };
-    void ruleUse;
     const info: FieldInfo = {
       source,
       field,
@@ -623,7 +616,7 @@ export class Store {
         for (const [field, v] of Object.entries(m.fields ?? {})) {
           const rule = rules[field];
           const use: FieldUse = rule?.use ?? { as: "default" };
-          this.touchField(source, field, v, at, use);
+          this.touchField(source, field, v, at);
           const name = rule?.rename ?? cleanFieldName(field);
           switch (use.as) {
             case "default":

@@ -47,7 +47,7 @@ unless the lock is genuinely global (a NAS, a single external service).
   `#[serde(default)]` → global for ended leases from before).
 - **Config declares an instance** (`[resources.X]`): `ResourceConfig` gains
   `scope: LockScope` (default `global`, i.e. exactly what a config entry
-  meant before). A `[resources.gpu0]` entry declares the *global* `gpu0`.
+  meant before). A `[resources.gpu0]` entry declares the _global_ `gpu0`.
 - **Promotion** (approved by the user): a machine-scope acquire of a name
   the config declares global is promoted to global server-side, so old
   clients and plain acquires get the declared nature of the resource.
@@ -84,7 +84,7 @@ unless the lock is genuinely global (a NAS, a single external service).
 ## Surfaces
 
 - **Web**: regenerated `src/gen` types (`cargo test -p claudash-proto
-  --features ts`); the Resources page keys by name+scope and shows the
+--features ts`); the Resources page keys by name+scope and shows the
   scope (`@<host>` badge / "global"); `reducers.ts` upserts by the same key.
 - **MCP** `locks`: names machine-scoped resources `name@host` in its output.
 - **Docs**: `design.md` §8 + glossary, `decisions.md` entry.

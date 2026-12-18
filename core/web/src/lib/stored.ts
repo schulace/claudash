@@ -4,10 +4,10 @@
 import { useSyncExternalStore } from "react";
 
 export interface Stored<T> {
-  get(): T;
-  set(v: T): void;
+  get: () => T;
+  set: (v: T) => void;
   /** The current value; re-renders when it changes. */
-  use(): T;
+  use: () => T;
 }
 
 /** `encode` returning null removes the key (back to the default). */

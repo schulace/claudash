@@ -46,6 +46,7 @@ runs and whether it may die with the gateway:
   is lost (see below), not OpenClaw. Check on it with the claudash MCP tools
   (`progress`, `run_status`, `recent_logs`) or its log, not by polling in a
   loop. Never use `nohup … &`: it dies with the gateway too.
+
 - **Servers and watchers** that never finish (dev servers, file watchers,
   TensorBoard): add `--service`, so they never count as something you wait
   on. Detach them the same way if they must outlive a gateway restart; exec
@@ -159,4 +160,4 @@ status.
 - Never put `running`, `idle` or `needs_input` in `status` unless the user
   named those; idle and waiting agents are the user's conversations.
 - For your own jobs that you dealt with, keep using `claudash relay
-  dismiss` with a note (above); `clear_runs` is for the user's clean-ups.
+dismiss` with a note (above); `clear_runs` is for the user's clean-ups.

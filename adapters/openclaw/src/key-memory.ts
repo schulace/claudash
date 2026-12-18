@@ -30,7 +30,8 @@ export class MemoryKeys implements KeyMemory {
   add(key: string): void {
     if (this.keys.has(key)) return;
     this.keys.add(key);
-    while (this.keys.size > this.max) this.keys.delete(this.keys.values().next().value as string);
+    while (this.keys.size > this.max)
+      this.keys.delete(this.keys.values().next().value as string);
     this.changed();
   }
   delete(key: string): void {
@@ -48,7 +49,9 @@ export class FileKeys extends MemoryKeys {
     super(max);
     try {
       const v = JSON.parse(readFileSync(path, "utf8"));
-      if (Array.isArray(v)) for (const k of v.slice(-max)) if (typeof k === "string") this.keys.add(k);
+      if (Array.isArray(v))
+        for (const k of v.slice(-max))
+          if (typeof k === "string") this.keys.add(k);
     } catch {
       // none yet, or unreadable: start empty
     }

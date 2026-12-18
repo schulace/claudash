@@ -2,9 +2,7 @@
   "id": "claudash",
   "name": "claudash",
   "description": "Reports every OpenClaw session to the claudash dashboard as openclaw/<agentId>/<session>, gives exec calls the session's CLAUDASH_OWNER, and takes the relay daemon's nudges.",
-  "categories": [
-    "developer-tools"
-  ],
+  "categories": ["developer-tools"],
   "activation": {
     "onStartup": true
   },
@@ -12,9 +10,7 @@
     "entry": "dist/control-ui/index.js"
   },
   "contracts": {
-    "conversationAccess": [
-      "read"
-    ]
+    "conversationAccess": ["read"]
   },
   "configSchema": {
     "type": "object",

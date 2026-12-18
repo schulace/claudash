@@ -26,14 +26,18 @@ export type ParsedKey = {
 };
 
 /** Splits `agent:<agentId>:<rest>`; anything else is agent "main" with the whole key as rest. */
-export function parseSessionKey(key: string, fallbackAgentId = "main"): ParsedKey {
+export function parseSessionKey(
+  key: string,
+  fallbackAgentId = "main",
+): ParsedKey {
   const k = key.trim();
   const m = /^agent:([^:]+):([\s\S]+)$/i.exec(k);
   const agentId = (m ? m[1] : fallbackAgentId).toLowerCase() || "main";
   const rest = m ? m[2] : k;
   const lower = rest.toLowerCase();
   let kind: SessionKind = "other";
-  if (lower.startsWith("subagent:") || lower.includes(":subagent:")) kind = "subagent";
+  if (lower.startsWith("subagent:") || lower.includes(":subagent:"))
+    kind = "subagent";
   else if (lower.startsWith("dashboard:")) kind = "dashboard";
   else if (lower === "main" || lower === "global") kind = "main";
   return { key: k, agentId, rest, kind };
@@ -69,7 +73,9 @@ export function isUnreportedKey(key: string): boolean {
     rest.startsWith("dreaming-narrative-") ||
     key.trim().toLowerCase().startsWith("dreaming-narrative-") ||
     /(?:^|:)active-memory:[0-9a-f]+$/.test(rest) ||
-    /^dashboard:(?:github-publication-[0-9a-f]{32}|github-[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.test(rest)
+    /^dashboard:(?:github-publication-[0-9a-f]{32}|github-[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/.test(
+      rest,
+    )
   );
 }
 
@@ -92,8 +98,9 @@ export function truncateBytes(s: string, max: number): string {
 }
 
 function clean(s: string): string {
-  // claudash run names are "any printable text": no control characters.
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
+  // claudash run names are "any printable text": no control characters,
+  // so matching them in the regex is the point.
+  // eslint-disable-next-line eslint/no-control-regex
   return s.replace(/[\u0000-\u001f\u007f-\u009f]/g, "_");
 }
 
@@ -102,7 +109,10 @@ export function runNameFor(key: string, fallbackAgentId?: string): string {
   const p = parseSessionKey(key, fallbackAgentId);
   const name = clean(`${p.agentId}/${p.rest}`);
   if (utf8Bytes(name) <= MAX_RUN_NAME_BYTES) return name;
-  const hash = createHash("sha256").update(p.key).digest("hex").slice(0, HASH_HEX);
+  const hash = createHash("sha256")
+    .update(p.key)
+    .digest("hex")
+    .slice(0, HASH_HEX);
   const suffix = `~${hash}`;
   return truncateBytes(name, MAX_RUN_NAME_BYTES - suffix.length) + suffix;
 }
@@ -118,7 +128,10 @@ export function oneLine(s: string, n: number): string {
 }
 
 /** The first non-empty line of a prompt, as a title. A cron prompt (`[cron:<id> <name>] …`) is named after its job. */
-export function titleFromPrompt(prompt: string | undefined, n: number): string | undefined {
+export function titleFromPrompt(
+  prompt: string | undefined,
+  n: number,
+): string | undefined {
   if (!prompt) return undefined;
   const line = prompt
     .split(/\r?\n/)
@@ -126,6 +139,7 @@ export function titleFromPrompt(prompt: string | undefined, n: number): string |
     .find(Boolean);
   if (!line) return undefined;
   const cron = /^\[cron:[^\s\]]+\s*([^\]]*)\]\s*(.*)$/.exec(line);
-  if (cron) return oneLine(`cron: ${cron[1].trim() || cron[2].trim() || "job"}`, n);
+  if (cron)
+    return oneLine(`cron: ${cron[1].trim() || cron[2].trim() || "job"}`, n);
   return oneLine(line, n);
 }

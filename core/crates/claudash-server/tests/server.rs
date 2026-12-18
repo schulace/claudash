@@ -869,7 +869,10 @@ async fn a_nudge_about_a_lost_run_does_not_revive_it() {
   let c = Client::new(&s);
   let job = || async { c.runs(json!({})).await.into_iter().find(|r| r.run.to_string() == "deploy/j1").unwrap() };
   c.ingest(&line(json!({"kind": "run", "run": "claude-code/s1", "level": "info", "attrs": {"agent": true}}))).await;
-  c.ingest(&line(json!({"kind": "heartbeat", "run": "deploy/j1", "owner": "claude-code/s1", "level": "trace", "expect": "10s", "alive": true}))).await;
+  c.ingest(&line(
+    json!({"kind": "heartbeat", "run": "deploy/j1", "owner": "claude-code/s1", "level": "trace", "expect": "10s", "alive": true}),
+  ))
+  .await;
   c.ingest(&line(json!({"kind": "state", "run": "deploy/j1", "level": "info", "state": "running"}))).await;
   clock.advance(Duration::from_secs(31));
   s.engine.tick().await;
@@ -885,7 +888,9 @@ async fn a_nudge_about_a_lost_run_does_not_revive_it() {
   let j = job().await;
   assert_eq!((j.status, j.dismissed), (RunStatus::Lost, true), "still lost, still dismissed");
   assert_eq!(j.last_seen, seen, "a note about the run is no sign of life");
-  let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "deploy/j1", "name": "nudged_agent"}})).await else { panic!() };
+  let Reply::Events { events } = c.rpc(json!({"query": {"q": "events", "run": "deploy/j1", "name": "nudged_agent"}})).await else {
+    panic!()
+  };
   assert_eq!(events.len(), 1, "but it is on the job's timeline");
   clock.advance(Duration::from_secs(120));
   s.engine.tick().await;

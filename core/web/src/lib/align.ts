@@ -84,7 +84,7 @@ export function align(
     if (!Number.isFinite(x)) return;
     let row = rows.get(x);
     if (!row) {
-      row = new Array<number | null>(ys.length).fill(null);
+      row = Array.from({ length: ys.length }, () => null);
       rows.set(x, row);
     }
     row[col] = Number.isFinite(y) ? y : null;
@@ -112,7 +112,7 @@ export function align(
   );
   const x = [...rows.keys()].sort((a, b) => a - b);
   const out: (number | null)[][] = ys.map(() =>
-    new Array<number | null>(x.length).fill(null),
+    Array.from({ length: x.length }, () => null),
   );
   x.forEach((xv, i) => {
     const row = rows.get(xv)!;

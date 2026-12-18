@@ -5,7 +5,15 @@
 // after each session's next re-registration).
 
 import { randomBytes } from "node:crypto";
-import { chmodSync, linkSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 const BYTES = 24;
@@ -41,7 +49,8 @@ export function loadToken(stateDir: string | undefined): string {
       // The first process to publish wins; the others read its token.
       linkSync(tmp, file);
     } catch (e) {
-      const other = (e as { code?: string })?.code === "EEXIST" ? read(file) : undefined;
+      const other =
+        (e as { code?: string })?.code === "EEXIST" ? read(file) : undefined;
       if (other) return other;
       renameSync(tmp, file); // a corrupt file, or no hard links here
     }

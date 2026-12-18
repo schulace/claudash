@@ -22,7 +22,12 @@ type Msg = { role: string; content?: unknown; tool_calls?: unknown };
 
 function text(c: unknown): string {
   if (typeof c === "string") return c;
-  if (Array.isArray(c)) return c.map((p) => (typeof p === "string" ? p : (p as { text?: string })?.text ?? "")).join("\n");
+  if (Array.isArray(c))
+    return c
+      .map((p) =>
+        typeof p === "string" ? p : ((p as { text?: string })?.text ?? ""),
+      )
+      .join("\n");
   return "";
 }
 
@@ -38,27 +43,70 @@ function userTurn(messages: Msg[]): string {
 }
 
 let callN = 0;
-function decide(messages: Msg[]): { text?: string; tool?: string; name?: string; args?: Record<string, unknown>; fail?: boolean } {
+function decide(messages: Msg[]): {
+  text?: string;
+  tool?: string;
+  name?: string;
+  args?: Record<string, unknown>;
+  fail?: boolean;
+} {
   const last = messages.at(-1);
   const u = userTurn(messages);
   // OpenClaw compaction (sessions.compact, /compact): a checkpoint with every heading, nothing to record
-  if (last?.role === "user" && u.includes("Write the context checkpoint")) return { text: ["Goal", "Pending asks", "In progress", "Next", "Done", "Decisions", "Constraints", "Exact identifiers", "Unverified"].map((h) => `## ${h}\n(none)`).join("\n\n") };
-  if (last?.role === "user" && u.includes("[claudash")) return { text: "NUDGE RECEIVED" };
-  if (last?.role === "tool" || last?.role === "toolResult") return { text: "tool finished" };
+  if (last?.role === "user" && u.includes("Write the context checkpoint"))
+    return {
+      text: [
+        "Goal",
+        "Pending asks",
+        "In progress",
+        "Next",
+        "Done",
+        "Decisions",
+        "Constraints",
+        "Exact identifiers",
+        "Unverified",
+      ]
+        .map((h) => `## ${h}\n(none)`)
+        .join("\n\n"),
+    };
+  if (last?.role === "user" && u.includes("[claudash"))
+    return { text: "NUDGE RECEIVED" };
+  if (last?.role === "tool" || last?.role === "toolResult")
+    return { text: "tool finished" };
   if (u.includes("DO_FAIL")) return { fail: true };
   const json = /DO_EXEC_JSON (\{.*?\})(?:\s|$)/.exec(u);
-  if (json) return { tool: "", args: JSON.parse(json[1]) as Record<string, unknown> };
-  if (u.includes("DO_SPAWN")) return { tool: "", name: "sessions_spawn", args: { task: "DO_SLOW run the slow thing", label: "w3 slow child", runTimeoutSeconds: 3, mode: "run" } };
-  if (u.includes("DO_TOOL")) return { tool: 'Write-Output "OWNER=$env:CLAUDASH_OWNER CC=[$env:CLAUDE_CODE_SESSION_ID] PI=[$env:PI_SESSION_ID] CLAUDECODE=[$env:CLAUDECODE]"' };
-  if (u.includes("DO_GOAL")) return { tool: 'echo claudash relay describe --title "live test" --goal "check the openclaw adapter"' };
-  if (u.includes("DO_SLOW")) return { tool: "Start-Sleep -Seconds 25; Write-Output slept" };
+  if (json)
+    return { tool: "", args: JSON.parse(json[1]) as Record<string, unknown> };
+  if (u.includes("DO_SPAWN"))
+    return {
+      tool: "",
+      name: "sessions_spawn",
+      args: {
+        task: "DO_SLOW run the slow thing",
+        label: "w3 slow child",
+        runTimeoutSeconds: 3,
+        mode: "run",
+      },
+    };
+  if (u.includes("DO_TOOL"))
+    return {
+      tool: 'Write-Output "OWNER=$env:CLAUDASH_OWNER CC=[$env:CLAUDE_CODE_SESSION_ID] PI=[$env:PI_SESSION_ID] CLAUDECODE=[$env:CLAUDECODE]"',
+    };
+  if (u.includes("DO_GOAL"))
+    return {
+      tool: 'echo claudash relay describe --title "live test" --goal "check the openclaw adapter"',
+    };
+  if (u.includes("DO_SLOW"))
+    return { tool: "Start-Sleep -Seconds 25; Write-Output slept" };
   if (u.includes("DO_APPROVE")) return { tool: "Write-Output NEEDS_APPROVAL" };
   return { text: "ok" };
 }
 
 function sse(res: object[]): Response {
   const body = `${res.map((r) => `data: ${JSON.stringify(r)}\n\n`).join("")}data: [DONE]\n\n`;
-  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+  return new Response(body, {
+    headers: { "content-type": "text/event-stream" },
+  });
 }
 
 const server = Bun.serve({
@@ -66,11 +114,24 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   async fetch(req) {
     const url = new URL(req.url);
-    if (url.pathname.endsWith("/models")) return Response.json({ object: "list", data: [{ id: "mock-1", object: "model" }] });
-    if (!url.pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
-    const body = (await req.json()) as { model: string; stream?: boolean; messages: Msg[]; tools?: Array<{ function?: { name?: string } }> };
+    if (url.pathname.endsWith("/models"))
+      return Response.json({
+        object: "list",
+        data: [{ id: "mock-1", object: "model" }],
+      });
+    if (!url.pathname.endsWith("/chat/completions"))
+      return new Response("not found", { status: 404 });
+    const body = (await req.json()) as {
+      model: string;
+      stream?: boolean;
+      messages: Msg[];
+      tools?: Array<{ function?: { name?: string } }>;
+    };
     const d = decide(body.messages ?? []);
-    const sys = text(body.messages?.find((m) => m.role === "system" || m.role === "developer")?.content);
+    const sys = text(
+      body.messages?.find((m) => m.role === "system" || m.role === "developer")
+        ?.content,
+    );
     const lastUser = userTurn(body.messages ?? []).replace(/\s+/g, " ");
     appendFileSync(
       logFile,
@@ -79,30 +140,113 @@ const server = Bun.serve({
         n: body.messages?.length,
         last: body.messages?.at(-1)?.role,
         lastUser: lastUser.slice(0, 200),
-        lastTool: body.messages?.at(-1)?.role === "tool" ? text(body.messages.at(-1)?.content).slice(0, 240) : undefined,
-        tools: (body.tools ?? []).map((t) => t.function?.name).filter(Boolean).slice(0, 40),
+        lastTool:
+          body.messages?.at(-1)?.role === "tool"
+            ? text(body.messages.at(-1)?.content).slice(0, 240)
+            : undefined,
+        tools: (body.tools ?? [])
+          .map((t) => t.function?.name)
+          .filter(Boolean)
+          .slice(0, 40),
         sysClaudash: /claudash dashboard as the run (\S+)/.exec(sys)?.[1],
         goalLine: sys.includes("Give this session a dashboard goal"),
         decision: d,
       })}\n`,
     );
-    if (d.fail) return Response.json({ error: { message: "mock: DO_FAIL asked for a failure", type: "invalid_request_error" } }, { status: 400 });
+    if (d.fail)
+      return Response.json(
+        {
+          error: {
+            message: "mock: DO_FAIL asked for a failure",
+            type: "invalid_request_error",
+          },
+        },
+        { status: 400 },
+      );
     const id = `chatcmpl-${++callN}`;
-    const base = { id, object: "chat.completion.chunk", created: Math.floor(Date.now() / 1000), model: body.model };
+    const base = {
+      id,
+      object: "chat.completion.chunk",
+      created: Math.floor(Date.now() / 1000),
+      model: body.model,
+    };
     const usage = { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 };
     if (d.tool !== undefined) {
-      const call = { index: 0, id: `call_${callN}`, type: "function", function: { name: d.name ?? "exec", arguments: JSON.stringify(d.args ?? { command: d.tool }) } };
+      const call = {
+        index: 0,
+        id: `call_${callN}`,
+        type: "function",
+        function: {
+          name: d.name ?? "exec",
+          arguments: JSON.stringify(d.args ?? { command: d.tool }),
+        },
+      };
       if (!body.stream)
-        return Response.json({ ...base, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: null, tool_calls: [{ id: call.id, type: "function", function: call.function }] }, finish_reason: "tool_calls" }], usage });
+        return Response.json({
+          ...base,
+          object: "chat.completion",
+          choices: [
+            {
+              index: 0,
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  { id: call.id, type: "function", function: call.function },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+          usage,
+        });
       return sse([
-        { ...base, choices: [{ index: 0, delta: { role: "assistant", tool_calls: [call] }, finish_reason: null }] },
-        { ...base, choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }], usage },
+        {
+          ...base,
+          choices: [
+            {
+              index: 0,
+              delta: { role: "assistant", tool_calls: [call] },
+              finish_reason: null,
+            },
+          ],
+        },
+        {
+          ...base,
+          choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+          usage,
+        },
       ]);
     }
-    if (!body.stream) return Response.json({ ...base, object: "chat.completion", choices: [{ index: 0, message: { role: "assistant", content: d.text }, finish_reason: "stop" }], usage });
+    if (!body.stream)
+      return Response.json({
+        ...base,
+        object: "chat.completion",
+        choices: [
+          {
+            index: 0,
+            message: { role: "assistant", content: d.text },
+            finish_reason: "stop",
+          },
+        ],
+        usage,
+      });
     return sse([
-      { ...base, choices: [{ index: 0, delta: { role: "assistant", content: d.text }, finish_reason: null }] },
-      { ...base, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage },
+      {
+        ...base,
+        choices: [
+          {
+            index: 0,
+            delta: { role: "assistant", content: d.text },
+            finish_reason: null,
+          },
+        ],
+      },
+      {
+        ...base,
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage,
+      },
     ]);
   },
 });
