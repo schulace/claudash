@@ -16,6 +16,7 @@ summarizes them and must follow the code.
 ## 1. Goals and non-goals
 
 **Goals**
+
 - One binary, one Docker image, runnable anywhere. No OS-specific APIs. The
   same binary runs natively on Windows, macOS and Linux.
 - **Scripts don't need JSON.** The relay reads logfmt (`step=3 loss=0.2`),
@@ -40,6 +41,7 @@ summarizes them and must follow the code.
 - OTLP as an optional input (milestone M5).
 
 **Non-goals (v1)**
+
 - Controlling agents (answering prompts). Room is left for it (§14).
 - Re-interpreting data already stored at the server (a "migrate" feature
   may come later; views cover display).
@@ -50,16 +52,16 @@ summarizes them and must follow the code.
 
 ## 2. Concepts
 
-| Term | Meaning |
-|---|---|
-| **source** | A stable name for a kind of producer: `claude-code`, `train-seg`. |
-| **run** | One instance of a source, identified by `source/run`: an agent session, a training run, a process invocation. Has a status, schemaless `attrs`, an optional **owner** (the run that launched it), timestamps, and a **message counter `n`**. |
-| **record** | A bag of raw fields from one line the relay read. Interpreted by ingest rules, then discarded. |
-| **series** | One metric in one run: `(run, name)`. Points are `(ts, n, step?, value)`. All points from one message share `n`, which lets views plot any series against any other. |
-| **event** | A timestamped JSON document on a run: a log line, a tool call, a state change. |
-| **ingest rule** | Server-side, per source and field: how incoming fields are stored. Applies to new data only. |
-| **view** | Client-side, per source or run: how stored series are displayed (time formats, x-axis, units, progress bars). Applies to all data. |
-| **resource / lease** | A named lockable thing (`gpu0`) and one run's hold on it or place in its queue. Scoped to one machine by default; `--lock-global` uses the global scope, a separate lock shared by all machines. |
+| Term                 | Meaning                                                                                                                                                                                                                                      |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **source**           | A stable name for a kind of producer: `claude-code`, `train-seg`.                                                                                                                                                                            |
+| **run**              | One instance of a source, identified by `source/run`: an agent session, a training run, a process invocation. Has a status, schemaless `attrs`, an optional **owner** (the run that launched it), timestamps, and a **message counter `n`**. |
+| **record**           | A bag of raw fields from one line the relay read. Interpreted by ingest rules, then discarded.                                                                                                                                               |
+| **series**           | One metric in one run: `(run, name)`. Points are `(ts, n, step?, value)`. All points from one message share `n`, which lets views plot any series against any other.                                                                         |
+| **event**            | A timestamped JSON document on a run: a log line, a tool call, a state change.                                                                                                                                                               |
+| **ingest rule**      | Server-side, per source and field: how incoming fields are stored. Applies to new data only.                                                                                                                                                 |
+| **view**             | Client-side, per source or run: how stored series are displayed (time formats, x-axis, units, progress bars). Applies to all data.                                                                                                           |
+| **resource / lease** | A named lockable thing (`gpu0`) and one run's hold on it or place in its queue. Scoped to one machine by default; `--lock-global` uses the global scope, a separate lock shared by all machines.                                             |
 
 **Attrs attach to runs and events, not to series.** No per-point labels,
 so no cardinality blow-up.
@@ -74,7 +76,7 @@ duration type either and almost nothing outside Rust can write it.
 
 - **Timestamps are RFC 3339 strings with an offset** (`"2026-11-23T10:00:00.123Z"`).
   Numbers and strings without an offset are rejected. Raw unix numbers can
-  still arrive as *record fields* (§5), where an ingest rule says how to read
+  still arrive as _record fields_ (§5), where an ingest rule says how to read
   them.
 - **Durations are strings with units** (`"30s"`, `"1h 30m"`).
 - Unknown fields and unknown `kind`s are rejected. NaN and infinities are
@@ -84,12 +86,12 @@ duration type either and almost nothing outside Rust can write it.
 
 ```jsonc
 {
-  "kind": "record",                    // record | metric | state | event | heartbeat | run
-  "run": "train-seg/seg-2026-11-23a",  // "source/run"
-  "level": "info",                     // required: trace | debug | info | warn | error
-  "owner": "claude-code/8c1e…",        // the run that launched this producer; missing = a person
-  "ts": "2026-11-23T10:00:00.123Z",    // optional; missing = time received
-  "seq": 1042,                         // optional; set by the relay, used to drop duplicates
+  "kind": "record", // record | metric | state | event | heartbeat | run
+  "run": "train-seg/seg-2026-11-23a", // "source/run"
+  "level": "info", // required: trace | debug | info | warn | error
+  "owner": "claude-code/8c1e…", // the run that launched this producer; missing = a person
+  "ts": "2026-11-23T10:00:00.123Z", // optional; missing = time received
+  "seq": 1042, // optional; set by the relay, used to drop duplicates
   // ...fields for the kind
 }
 ```
@@ -100,14 +102,14 @@ to `POST /api/v1/ingest`, which only decodes into the same command.
 
 ### 3.2 Kinds
 
-| kind | fields | for |
-|---|---|---|
-| `record` | `stream?` (stdout, stderr, file, cli, …), `msg?`, `fields: {name: number \| bool \| string \| "NaN"}` | what the relay sends for lines it reads; interpreted by ingest rules (§5) |
-| `metric` | `step?`, `values: {name: number \| bool \| "NaN"}` | producers that want exact control |
-| `state` | `state: running \| idle \| needs_input \| error \| done`, `reason?` | lifecycle |
-| `event` | `name?`, `msg?`, `attrs?` | structured events (tool calls, …) |
-| `heartbeat` | `expect?: duration`, `alive?: bool` | liveness |
-| `run` | `title?`, `attrs?` (JSON Merge Patch), `expect?`, `silent_after?` | metadata |
+| kind        | fields                                                                                                | for                                                                       |
+| ----------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `record`    | `stream?` (stdout, stderr, file, cli, …), `msg?`, `fields: {name: number \| bool \| string \| "NaN"}` | what the relay sends for lines it reads; interpreted by ingest rules (§5) |
+| `metric`    | `step?`, `values: {name: number \| bool \| "NaN"}`                                                    | producers that want exact control                                         |
+| `state`     | `state: running \| idle \| needs_input \| error \| done`, `reason?`                                   | lifecycle                                                                 |
+| `event`     | `name?`, `msg?`, `attrs?`                                                                             | structured events (tool calls, …)                                         |
+| `heartbeat` | `expect?: duration`, `alive?: bool`                                                                   | liveness                                                                  |
+| `run`       | `title?`, `attrs?` (JSON Merge Patch), `expect?`, `silent_after?`                                     | metadata                                                                  |
 
 There is no progress kind: progress bars are views over ordinary series (§7).
 
@@ -115,14 +117,14 @@ There is no progress kind: progress bars are views over ordinary series (§7).
 
 Every message has a level. The relay always sets one:
 
-| Input | Level |
-|---|---|
-| plain text, stdout, no prefix | `trace` |
-| plain text, stderr, no prefix | `info` (Python logging, warnings and progress bars all use stderr) |
-| text with a level prefix (`ERROR …`, `[warn] …`, any case) | the prefix |
-| structured line (logfmt or JSON) with a `level` field | that field; aliases `warning`, `err`, `critical`, `fatal` are normalized |
-| structured line without `level` | `info` |
-| relay lifecycle: heartbeat / state / `needs_input`, `error` state | `trace` / `info` / `warn`, `error` |
+| Input                                                             | Level                                                                    |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| plain text, stdout, no prefix                                     | `trace`                                                                  |
+| plain text, stderr, no prefix                                     | `info` (Python logging, warnings and progress bars all use stderr)       |
+| text with a level prefix (`ERROR …`, `[warn] …`, any case)        | the prefix                                                               |
+| structured line (logfmt or JSON) with a `level` field             | that field; aliases `warning`, `err`, `critical`, `fatal` are normalized |
+| structured line without `level`                                   | `info`                                                                   |
+| relay lifecycle: heartbeat / state / `needs_input`, `error` state | `trace` / `info` / `warn`, `error`                                       |
 
 These defaults can be set per input in the relay config, and an ingest rule
 can make any field the level (`FieldUse::Level`).
@@ -131,6 +133,7 @@ can make any field the level (`FieldUse::Level`).
 
 Every message carries `owner`. **The relay decides it once, when it starts**
 and stamps it on everything it sends. In priority order:
+
 1. `--owner source/run`;
 2. the `CLAUDASH_OWNER` environment variable, inherited;
 3. `owner` in the relay config, or for a watched path, in that path's config;
@@ -194,13 +197,13 @@ enum Request { Query(Query), Command(Command) }
 from the same point in the data as the `run` result, so nothing is missed in
 between. The transports have no data logic:
 
-| Transport | Use |
-|---|---|
-| `POST /api/v1/rpc` | body `Request`, answer `Response`. Curl-friendly. |
-| `GET /api/v1/ws` | frames per `ws.rs`: `call` (a `Request` → `reply`), `watch` (a `Query` → `reply`, then `update`s), `cancel` (→ `ended`), `ping`. |
-| `POST /api/v1/ingest` | NDJSON of messages, decoded into `Command::Ingest`. |
-| `GET /api/health` | `{app, version, instance_id, data_dir}`. No auth; for Docker, the single-instance check and the relay. `data_dir` only for direct loopback callers (not through a proxy). |
-| `POST /v1/metrics`, `/v1/logs` | OTLP/HTTP (M5), decoded into `Command::Ingest`. |
+| Transport                      | Use                                                                                                                                                                       |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/v1/rpc`             | body `Request`, answer `Response`. Curl-friendly.                                                                                                                         |
+| `GET /api/v1/ws`               | frames per `ws.rs`: `call` (a `Request` → `reply`), `watch` (a `Query` → `reply`, then `update`s), `cancel` (→ `ended`), `ping`.                                          |
+| `POST /api/v1/ingest`          | NDJSON of messages, decoded into `Command::Ingest`.                                                                                                                       |
+| `GET /api/health`              | `{app, version, instance_id, data_dir}`. No auth; for Docker, the single-instance check and the relay. `data_dir` only for direct loopback callers (not through a proxy). |
+| `POST /v1/metrics`, `/v1/logs` | OTLP/HTTP (M5), decoded into `Command::Ingest`.                                                                                                                           |
 
 ```text
 → {"op":"watch","id":1,"query":{"q":"runs","descendants_of":"claude-code/8c1e","active":true}}
@@ -234,15 +237,15 @@ built into GraphQL. jsonrpsee was the runner-up.
 Types: [`claudash-proto/src/rules.rs`](../core/crates/claudash-proto/src/rules.rs) (`IngestRules`).
 One document per source maps field names to a use:
 
-| use | effect |
-|---|---|
-| `default` | numbers and bools → metric; strings → attr; a `ts`/`time`/`timestamp` string that parses as RFC 3339 → the timestamp |
-| `metric` | numeric series (numeric strings accepted; other strings dropped and counted) |
-| `attr` | latest value merged into run attrs; changes recorded as `attr_changed` events |
-| `timestamp {unit}` | the message time: `rfc3339`, `unix_s`, `unix_ms`, `unix_us`, `unix_ns` |
-| `step` | the message step |
-| `level`, `message`, `state` | the message's level, text, or reported state |
-| `ignore` | dropped |
+| use                         | effect                                                                                                               |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `default`                   | numbers and bools → metric; strings → attr; a `ts`/`time`/`timestamp` string that parses as RFC 3339 → the timestamp |
+| `metric`                    | numeric series (numeric strings accepted; other strings dropped and counted)                                         |
+| `attr`                      | latest value merged into run attrs; changes recorded as `attr_changed` events                                        |
+| `timestamp {unit}`          | the message time: `rfc3339`, `unix_s`, `unix_ms`, `unix_us`, `unix_ns`                                               |
+| `step`                      | the message step                                                                                                     |
+| `level`, `message`, `state` | the message's level, text, or reported state                                                                         |
+| `ignore`                    | dropped                                                                                                              |
 
 Plus an optional `rename` to a metric name. Field names are cleaned into
 metric names by default: `/` → `.`, other invalid characters → `_`.
@@ -264,6 +267,7 @@ and shows defaults as guesses.
 `View` documents per source (or per run, overriding its source) are stored
 on the server so they follow you between devices, but they are applied in
 the browser and change nothing stored:
+
 - **display** per series: number, timestamp (with unit), duration (with
   unit), bytes, percent; plus unit label, scale, label, hidden, log scale;
 - **x-axis**: time, `n`, step, or any series, matched up by `n`;
@@ -287,16 +291,16 @@ owner, batching, retries and the on-disk queue.
 
 ### 6.1 Modes
 
-| Command | What it does |
-|---|---|
-| `claudash relay daemon` | One per machine (own lock). Watches configured paths, listens on UDP `127.0.0.1:7701` and HTTP `127.0.0.1:7702`, drains queued hook messages, sends everything to the server. |
-| `claudash relay run [--source S] [--run R] [--owner O] [--expect 30s] -- <cmd…>` | Wraps a process: sends `run` (command line, cwd, host, git commit if present), `state: running`, heartbeats with `alive`; on exit `done` or `error` with the exit code and the last ~50 lines of stderr. Reads stdout and stderr through loose parsing (§6.5) while passing them through to the terminal unchanged. Exports `CLAUDASH_OWNER=<this run>`, `CLAUDASH_RUN`, `CLAUDASH_RELAY` and a capture token `CLAUDASH_CAPTURE` to the child. **Nesting works without the job knowing:** a `relay run` started under another one becomes its child run and puts an invisible mark at the start of every line of its command's output (`ESC ]7700;claudash:<token>:line BEL`). The outer relay strips the marks and passes marked lines through without parsing them, so each line is recorded once, on the innermost run. Marks are per line, not a begin/end pair around the whole output, so filters (`| grep`, a buffering `tr`) and the job's own lines written in between can't leave the outer relay skipping everything after a lost `end`. A step given the job's own run name reports as `<job>/step` instead (with a warning), so its exit can't end the job. Works with or without a daemon. |
-| `claudash relay watch <path…>` | Watch files in the foreground, without a daemon. |
-| `claudash relay send [--run S/R] key=value… [words…]` | One record from a shell, in logfmt: `claudash relay send step=10 loss=0.3 msg="saved ckpt"`. Bare words become the message. Picks up `CLAUDASH_OWNER`, and `CLAUDASH_RUN` as the default run. |
-| `claudash relay lock <resource> [--exclusive] [--timeout 30m] [--fail-open] -- <cmd…>` | Acquire a lease, run the command, release (§8). |
-| `claudash relay acquire` / `release` | The same, as separate steps, for agents. |
-| `claudash relay hook <EventName>` | Claude Code hook entry point (§6.4). Returns in under 50 ms and never fails the hook. |
-| `claudash relay install-hooks [--project DIR \| --user]` | Adds the hook entries to `settings.json`, showing a diff first. |
+| Command                                                                                | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claudash relay daemon`                                                                | One per machine (own lock). Watches configured paths, listens on UDP `127.0.0.1:7701` and HTTP `127.0.0.1:7702`, drains queued hook messages, sends everything to the server.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `claudash relay run [--source S] [--run R] [--owner O] [--expect 30s] -- <cmd…>`       | Wraps a process: sends `run` (command line, cwd, host, git commit if present), `state: running`, heartbeats with `alive`; on exit `done` or `error` with the exit code and the last ~50 lines of stderr. Reads stdout and stderr through loose parsing (§6.5) while passing them through to the terminal unchanged. Exports `CLAUDASH_OWNER=<this run>`, `CLAUDASH_RUN`, `CLAUDASH_RELAY` and a capture token `CLAUDASH_CAPTURE` to the child. **Nesting works without the job knowing:** a `relay run` started under another one becomes its child run and puts an invisible mark at the start of every line of its command's output (`ESC ]7700;claudash:<token>:line BEL`). The outer relay strips the marks and passes marked lines through without parsing them, so each line is recorded once, on the innermost run. Marks are per line, not a begin/end pair around the whole output, so filters (` | grep`, a buffering `tr`) and the job's own lines written in between can't leave the outer relay skipping everything after a lost `end`. A step given the job's own run name reports as `<job>/step` instead (with a warning), so its exit can't end the job. Works with or without a daemon. |
+| `claudash relay watch <path…>`                                                         | Watch files in the foreground, without a daemon.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `claudash relay send [--run S/R] key=value… [words…]`                                  | One record from a shell, in logfmt: `claudash relay send step=10 loss=0.3 msg="saved ckpt"`. Bare words become the message. Picks up `CLAUDASH_OWNER`, and `CLAUDASH_RUN` as the default run.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `claudash relay lock <resource> [--exclusive] [--timeout 30m] [--fail-open] -- <cmd…>` | Acquire a lease, run the command, release (§8).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `claudash relay acquire` / `release`                                                   | The same, as separate steps, for agents.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `claudash relay hook <EventName>`                                                      | Claude Code hook entry point (§6.4). Returns in under 50 ms and never fails the hook.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `claudash relay install-hooks [--project DIR \| --user]`                               | Adds the hook entries to `settings.json`, showing a diff first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 ### 6.2 File watching
 
@@ -318,21 +322,22 @@ Drops are reported later. The relay reports its own stats as the run
 
 ### 6.4 Claude Code hooks
 
-| Hook event | Messages |
-|---|---|
-| `SessionStart` | `run` (source `claude-code`, run = `session_id`, attrs: `agent` = the model (else `true`), cwd, transcript path), `state: idle`; for a new session both are kept in the hook's state file and sent with its first prompt, so one nobody used never shows. Writes `CLAUDASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `CLAUDASH_OWNER` if Claude Code was started under another run. |
-| `UserPromptSubmit` | `state: running` |
-| `PreToolUse` / `PostToolUse` | `event` `tool_use` (tool name, a short input summary, duration); a record with `tools.calls`; `state: running` |
-| **Task list updates** (`PostToolUse` for the todo or task tool) | record with `todo.total`, `todo.done`, `todo.in_progress`, and `todo.current` (the active item's text → attr). The default `claude-code` view turns this into a progress bar: "step 3 of 7: Write the migration" (§7) |
-| `PermissionRequest`, `Elicitation` | `state: needs_input`, reason = the tool or message, level `warn` (the permission `Notification` is only an event: it names no subagent and can arrive after the answer) |
-| `Notification` (idle), `Stop` | `state: idle` |
-| `SubagentStart` / `SubagentStop` | a child run (owner = the session; no project of its own, so the session's), `running` → `done` |
-| `SessionEnd` | `state: done` |
+| Hook event                                                      | Messages                                                                                                                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SessionStart`                                                  | `run` (source `claude-code`, run = `session_id`, attrs: `agent` = the model (else `true`), cwd, transcript path), `state: idle`; for a new session both are kept in the hook's state file and sent with its first prompt, so one nobody used never shows. Writes `CLAUDASH_OWNER` to `$CLAUDE_ENV_FILE`. The session's own owner is `CLAUDASH_OWNER` if Claude Code was started under another run. |
+| `UserPromptSubmit`                                              | `state: running`                                                                                                                                                                                                                                                                                                                                                                                   |
+| `PreToolUse` / `PostToolUse`                                    | `event` `tool_use` (tool name, a short input summary, duration); a record with `tools.calls`; `state: running`                                                                                                                                                                                                                                                                                     |
+| **Task list updates** (`PostToolUse` for the todo or task tool) | record with `todo.total`, `todo.done`, `todo.in_progress`, and `todo.current` (the active item's text → attr). The default `claude-code` view turns this into a progress bar: "step 3 of 7: Write the migration" (§7)                                                                                                                                                                              |
+| `PermissionRequest`, `Elicitation`                              | `state: needs_input`, reason = the tool or message, level `warn` (the permission `Notification` is only an event: it names no subagent and can arrive after the answer)                                                                                                                                                                                                                            |
+| `Notification` (idle), `Stop`                                   | `state: idle`                                                                                                                                                                                                                                                                                                                                                                                      |
+| `SubagentStart` / `SubagentStop`                                | a child run (owner = the session; no project of its own, so the session's), `running` → `done`                                                                                                                                                                                                                                                                                                     |
+| `SessionEnd`                                                    | `state: done`                                                                                                                                                                                                                                                                                                                                                                                      |
 
 **Links back to the session** (`api::attrs::CLAUDE_*`). On every hook the
 relay reads an **allowlist** of environment variables and never anything
 else (the environment also holds the user's email, account ids and
 tokens):
+
 - `CLAUDE_CODE_REMOTE_SESSION_ID` (cloud; `cse_` becomes `session_`) and
   `CLAUDE_CODE_BRIDGE_SESSION_ID` (Remote Control, only while connected)
   give `session_url = https://claude.ai/code/session_…`. Both are documented.
@@ -372,6 +377,9 @@ open (idle or needing input) is unarchived when it reports `running` again
 (a resumed session's next prompt), so the jobs it starts nest under it
 instead of showing up as orphans. Archives made while no session
 runs are picked up by the next hook of any session.
+
+OpenClaw's adapter does the same, one way too, for chats archived there,
+on its `session:patch` hook (`adapters/openclaw/src/archive-sync.ts`).
 
 **Subagents.** Claude Code doesn't send SubagentStart/SubagentStop for an
 agent spawned by another agent. The relay reads each agent's
@@ -438,15 +446,15 @@ allow_override = false        # let lines set "source"/"run" themselves (one fil
 regex = 'Epoch (?P<epoch>\d+)/(?P<epoch_total>\d+)'
 ```
 
-| format | a line looks like | parsed into |
-|---|---|---|
-| `logfmt` (**the format to write by hand**) | `step=10 loss=0.31 phase=warmup msg="saved ckpt"` | fields; values that parse as numbers or `true`/`false` become numbers or bools; `msg` and `level` taken out |
-| `json` | `{"step":10,"loss":{"train":0.31}}` | fields with JSON types kept; nesting flattened with `.`; arrays of up to 16 numbers → `name.0`…; `null` ignored |
-| `text` | `ERROR cuda out of memory` | `msg` = the line, level from a prefix (§3.3); `extract` regexes add fields |
-| `tqdm` | `train:  45%\|████▌ \| 450/1000 [00:10<00:12, 42.1it/s]` | fields `train.n = 450`, `train.total = 1000`, `train.rate = 42.1`; level `trace` |
-| `pydict` | `{'loss': 0.42, 'epoch': 1.0}` (Hugging Face Trainer) | like `json`, with single quotes, `True`/`False`/`None`, `nan`/`inf`, and `np.float64(0.42)`-style calls read as their number |
-| `colon` | `Epoch 3/30 - 313/313 [====] - 2s 5ms/step - loss: 0.21 - accuracy: 0.91` (Keras, PyTorch tutorials) | `key: <number>` pairs; `epoch`/`step`/`iter`/`batch N/M` → `epoch = 3`, `epoch_total = 30`; bars, counts and timings skipped. Conservative: any piece it can't read (`Error: file not found`, `cuda:0`, a URL, a time) leaves the whole line as text |
-| `auto` (default) | any | per line: `{` → json, else pydict; tqdm shape → tqdm; all `key=value` pairs → logfmt; colon; otherwise text |
+| format                                     | a line looks like                                                                                    | parsed into                                                                                                                                                                                                                                          |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `logfmt` (**the format to write by hand**) | `step=10 loss=0.31 phase=warmup msg="saved ckpt"`                                                    | fields; values that parse as numbers or `true`/`false` become numbers or bools; `msg` and `level` taken out                                                                                                                                          |
+| `json`                                     | `{"step":10,"loss":{"train":0.31}}`                                                                  | fields with JSON types kept; nesting flattened with `.`; arrays of up to 16 numbers → `name.0`…; `null` ignored                                                                                                                                      |
+| `text`                                     | `ERROR cuda out of memory`                                                                           | `msg` = the line, level from a prefix (§3.3); `extract` regexes add fields                                                                                                                                                                           |
+| `tqdm`                                     | `train:  45%\|████▌ \| 450/1000 [00:10<00:12, 42.1it/s]`                                             | fields `train.n = 450`, `train.total = 1000`, `train.rate = 42.1`; level `trace`                                                                                                                                                                     |
+| `pydict`                                   | `{'loss': 0.42, 'epoch': 1.0}` (Hugging Face Trainer)                                                | like `json`, with single quotes, `True`/`False`/`None`, `nan`/`inf`, and `np.float64(0.42)`-style calls read as their number                                                                                                                         |
+| `colon`                                    | `Epoch 3/30 - 313/313 [====] - 2s 5ms/step - loss: 0.21 - accuracy: 0.91` (Keras, PyTorch tutorials) | `key: <number>` pairs; `epoch`/`step`/`iter`/`batch N/M` → `epoch = 3`, `epoch_total = 30`; bars, counts and timings skipped. Conservative: any piece it can't read (`Error: file not found`, `cuda:0`, a URL, a time) leaves the whole line as text |
+| `auto` (default)                           | any                                                                                                  | per line: `{` → json, else pydict; tqdm shape → tqdm; all `key=value` pairs → logfmt; colon; otherwise text                                                                                                                                          |
 
 - On stderr, `\r` also ends a line (progress bars that redraw in place). For
   those, only the last update in each 250 ms window is sent.
@@ -457,6 +465,7 @@ regex = 'Epoch (?P<epoch>\d+)/(?P<epoch_total>\d+)'
   on `claudash-relay/<host>`. A bad line never stops the input.
 
 Writing from bash:
+
 ```bash
 echo "step=$i loss=$loss phase=warmup"           # stdout under `claudash relay run`, or a watched file
 claudash relay send epoch=$e epoch_total=30          # or one record at a time
@@ -473,6 +482,7 @@ A progress bar is a `ProgressDef` in a view: `current` (a series), `total`
 `todo.total` for Claude Code.
 
 The browser computes everything from series it already has:
+
 - **fraction** = current / total, with nested bars refining their outer
   bar: `(epoch − 1 + batch / batches) / epochs` (1-based) or
   `(epoch + batch / batches) / epochs` (0-based);
@@ -493,7 +503,7 @@ latest value of every series, so overview bars need no extra query.
 
 ## 7a. Projects, drill-down and priorities
 
-The user unblocks work in the order *they* care about, so the dashboard
+The user unblocks work in the order _they_ care about, so the dashboard
 can be narrowed and sorted by project and by owner.
 
 **Project identity** ([`claudash-proto/src/project.rs`](../core/crates/claudash-proto/src/project.rs)):
@@ -536,12 +546,13 @@ shares the Windows host name). Display name = the repo or folder name.
   decides what they mean, so there's no "moved" message to lose. Known
   limit: a different repo cloned into a folder that held another one is
   merged into it.
+
 - **The server inherits it.** A run without its own `attrs.project` gets the
   nearest owner's project. Its own attr always wins. If an owner's project
   changes, children that inherited it follow. `RunSummary.project` carries
   the result, and `runs.project` is an indexed column.
 - **Settings** (`Command::PutProject`: priority `pinned | high | normal |
-  low | hidden`, optional label) are stored on the server, so every device
+low | hidden`, optional label) are stored on the server, so every device
   sees the same order. `Query::Projects` lists projects with `runs`,
   `active` (not archived, not final) and `needs_you` (runs with the
   `needs_you` flag, §10) counts, in display order, and is watched live.
@@ -550,6 +561,7 @@ shares the Windows host name). Display name = the repo or folder name.
 
 **Drill-down** in the UI, all reflected in the URL so views can be
 bookmarked (`/?project=github.com/you/claudash&under=claude-code/8c1e…`):
+
 - project chips across the top of the overview with "needs you" counts;
   selecting one filters everything (`RunFilter.project`);
 - **focus** on any run: only its subtree (`RunFilter.descendants_of`), with
@@ -601,6 +613,7 @@ run, name, message) that follows new events until you scroll up.
 **Process metrics** (relay `run`/`lock`, via `sysinfo`): every `--sample`
 (default 10 s; `--no-stats` turns it off) the relay sends a heartbeat whose
 `stats` carry the `ingest::stats` series:
+
 - memory (RSS and its peak so far);
 - CPU in cores;
 - disk read and write bytes per second;
@@ -676,6 +689,7 @@ example, a benchmark gets the GPU to itself.
 
 Reported: `running`, `idle`, `needs_input`, `error`, `done`. Worked out by
 the server:
+
 - `queued`: waiting in a lock's queue (one of its leases is queued). It
   replaces `running`, `silent` and `idle`: a job stuck behind the GPU is
   neither quiet nor finished, so it isn't flagged as either and isn't in
@@ -805,16 +819,16 @@ dismiss in the UI:
 inside the store module. **Only features with a Postgres equivalent are
 used**, so a Postgres backend is a second `Dialect` plus the same tests:
 
-| Allowed | Notes |
-|---|---|
-| `doc -> 'a' ->> 'b'` | Single key names, chained. SQLite made these operators Postgres-compatible on purpose. No `'$.a.b'` paths. |
-| `doc -> 'k' IS NOT NULL` | Checking that a field exists. |
-| Expression indexes on `doc ->> 'k'` | The dialect adds the double parentheses Postgres needs. |
-| `CAST(x AS <float>)` | The dialect picks `REAL` (SQLite) or `double precision` (Postgres's `REAL` is 32-bit). |
-| `INSERT … ON CONFLICT … DO UPDATE`, `RETURNING` | Never `INSERT OR REPLACE`. |
-| `WITH RECURSIVE` | Owner subtrees. |
-| Documents: SQLite `jsonb(?)` into a BLOB / Postgres `jsonb` | DDL and binding only. |
-| Integers and timestamps as i64 microseconds | No native date types. |
+| Allowed                                                     | Notes                                                                                                      |
+| ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `doc -> 'a' ->> 'b'`                                        | Single key names, chained. SQLite made these operators Postgres-compatible on purpose. No `'$.a.b'` paths. |
+| `doc -> 'k' IS NOT NULL`                                    | Checking that a field exists.                                                                              |
+| Expression indexes on `doc ->> 'k'`                         | The dialect adds the double parentheses Postgres needs.                                                    |
+| `CAST(x AS <float>)`                                        | The dialect picks `REAL` (SQLite) or `double precision` (Postgres's `REAL` is 32-bit).                     |
+| `INSERT … ON CONFLICT … DO UPDATE`, `RETURNING`             | Never `INSERT OR REPLACE`.                                                                                 |
+| `WITH RECURSIVE`                                            | Owner subtrees.                                                                                            |
+| Documents: SQLite `jsonb(?)` into a BLOB / Postgres `jsonb` | DDL and binding only.                                                                                      |
+| Integers and timestamps as i64 microseconds                 | No native date types.                                                                                      |
 
 **Not allowed:** `json_set`, `json_remove`, `json_patch`, `json_each` /
 `json_tree`, containment operators such as `@>`, `INSERT OR REPLACE`, and
@@ -827,19 +841,19 @@ and indexes.
 
 ### 11.2 Tables
 
-| Table | Key / columns | Notes |
-|---|---|---|
-| `meta` | `key` → `doc` | schema version, instance_id, created attr indexes |
-| `runs` | `id`, `source`, `name`, `owner_id`, `status`, `first_seen_us`, `last_seen_us`, `project`, `archived`, `needs_you`, `doc` | unique `(source, name)`; indexes on `owner_id`, `(source, first_seen_us)`, `status`, `project`, `archived`, `needs_you`; **attr indexes added on request** (`Command::CreateAttrIndex` → an expression index on `doc -> 'attrs' ->> …`) |
-| `series` | `id`, `run_id`, `name`, `doc` | unique `(run_id, name)` |
-| `points` | PK `(series_id, ts_us, n)`, `step`, `value`, `kind` | `WITHOUT ROWID` on SQLite (DDL only) |
-| `buckets` | PK `(series_id, width_s, start_us)`, `count`, `sum`, `min`, `max`, `last`, `last_n`, `nonfinite` | pre-computed 10 s, 1 min and 1 h buckets |
-| `events` | `id`, `run_id`, `ts_us`, `level`, `name`, `doc` | indexes `(run_id, ts_us)`, `(level, ts_us)` |
-| `fields` | PK `(source, field)`, `doc` | field catalog (§5.2) |
-| `rules` | PK `(kind, scope)`, `doc` | ingest rules and views |
-| `resources` | PK `name`, `doc` | |
-| `leases` | `id`, `resource`, `holder_run_id`, `state`, `fence`, `requested_us`, `expires_us`, `doc` | index `(resource, state, priority, requested_us)` |
-| `relay_hwm` | PK `relay`, `seq` | |
+| Table       | Key / columns                                                                                                            | Notes                                                                                                                                                                                                                                   |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `meta`      | `key` → `doc`                                                                                                            | schema version, instance_id, created attr indexes                                                                                                                                                                                       |
+| `runs`      | `id`, `source`, `name`, `owner_id`, `status`, `first_seen_us`, `last_seen_us`, `project`, `archived`, `needs_you`, `doc` | unique `(source, name)`; indexes on `owner_id`, `(source, first_seen_us)`, `status`, `project`, `archived`, `needs_you`; **attr indexes added on request** (`Command::CreateAttrIndex` → an expression index on `doc -> 'attrs' ->> …`) |
+| `series`    | `id`, `run_id`, `name`, `doc`                                                                                            | unique `(run_id, name)`                                                                                                                                                                                                                 |
+| `points`    | PK `(series_id, ts_us, n)`, `step`, `value`, `kind`                                                                      | `WITHOUT ROWID` on SQLite (DDL only)                                                                                                                                                                                                    |
+| `buckets`   | PK `(series_id, width_s, start_us)`, `count`, `sum`, `min`, `max`, `last`, `last_n`, `nonfinite`                         | pre-computed 10 s, 1 min and 1 h buckets                                                                                                                                                                                                |
+| `events`    | `id`, `run_id`, `ts_us`, `level`, `name`, `doc`                                                                          | indexes `(run_id, ts_us)`, `(level, ts_us)`                                                                                                                                                                                             |
+| `fields`    | PK `(source, field)`, `doc`                                                                                              | field catalog (§5.2)                                                                                                                                                                                                                    |
+| `rules`     | PK `(kind, scope)`, `doc`                                                                                                | ingest rules and views                                                                                                                                                                                                                  |
+| `resources` | PK `name`, `doc`                                                                                                         |                                                                                                                                                                                                                                         |
+| `leases`    | `id`, `resource`, `holder_run_id`, `state`, `fence`, `requested_us`, `expires_us`, `doc`                                 | index `(resource, state, priority, requested_us)`                                                                                                                                                                                       |
+| `relay_hwm` | PK `relay`, `seq`                                                                                                        |                                                                                                                                                                                                                                         |
 
 "All runs spawned by X" uses `owner_id`, and the subtree under X is a
 **recursive CTE** (`WITH RECURSIVE`, the same in both databases). Attr
@@ -870,7 +884,7 @@ memory (state machine, timers), so the overview never waits on disk.
 
 - **Single instance:** `claudash serve` takes an exclusive OS lock (`fs4`) on
   `<data_dir>/claudash.lock` and writes `{pid, port, started, version,
-  instance_id}` into it. If the lock is held, it exits with
+instance_id}` into it. If the lock is held, it exits with
   `claudash is already running on this data dir (pid 1234, port 7700, since …)`.
   Before binding the port it checks `/api/health` there, to catch a claudash
   using a different data directory on the same port. The relay daemon does
@@ -879,7 +893,7 @@ memory (state machine, timers), so the overview never waits on disk.
   variables (figment). Secrets as `env:` or `file:`.
 - **Auth:** ingest tokens (can be limited to source globs) and a UI token
   that a login page swaps for an HttpOnly cookie. With `auth.disabled =
-  true`, no auth on loopback only; on any other bind, including Docker,
+true`, no auth on loopback only; on any other bind, including Docker,
   auth is mandatory, and tokens are generated and printed on first start if
   missing. No built-in TLS: use a reverse proxy or Tailscale. The session
   cookie gets `Secure` when the proxy sends `X-Forwarded-Proto: https` (or
@@ -926,7 +940,7 @@ an agent session when one of its jobs goes `silent`, `lost` or `error`
 
 - **Inbox registry, per machine.** An adapter's hooks register the
   session's inbox in `<state>/inbox/<session>.json`: `{run, adapter,
-  address, since}`, the address being the adapter's own (Claude Code:
+address, since}`, the address being the adapter's own (Claude Code:
   `$CLAUDE_CODE_MESSAGING_SOCKET` and its token). SessionEnd removes it;
   three failed deliveries in a row drop it too. Addresses and tokens stay
   on the machine.
@@ -978,7 +992,7 @@ structured content, not raw data.
 
 - **Transport:** MCP Streamable HTTP at `/mcp` on the claudash server. To add
   it: `claude mcp add --transport http claudash http://<host>:7700/mcp --header
-  "Authorization: Bearer <agent token>"`.
+"Authorization: Bearer <agent token>"`.
 - **Code:** the `claudash-mcp` crate. Its `router()` is mounted by claudash-server.
   Tools go through the same `Request` dispatcher as `/rpc` (behind a small
   `ApiHandle` trait), so there is no second data path.
@@ -1001,17 +1015,17 @@ structured content, not raw data.
   of its own.
 - **Links** use `public_url` from config, else the request's `Host`.
 
-| Tool | Answers |
-|---|---|
-| `dashboard_url {cwd?, project?, run?, page?}` | a link to the project overview, a run, logs, or resources |
-| `needs_attention {cwd?, project?}` | everything waiting on the user, grouped by status (needs input, idle, error, lost, silent), each group oldest first: why, for how long, the oldest failure called out; links and chats for agents waiting on the user |
-| `project_status {cwd?, project?}` | counts, then one line per active run: status, progress, ETA |
-| `progress {cwd?, project?, run?}` | progress bars with ETA across active runs ("how far along is training") |
-| `run_status {run? or search?, cwd?, project?}` | a run (fuzzy match on title or ref): status, owners, progress, key metrics with trend, resources, leases, recent warnings, a link |
-| `recent_logs {run?, cwd?, project?, min_level?, text?, limit?}` | the last N log lines |
-| `metric_history {run, names, window?}` | first/last/min/max/trend, optionally ≤ 50 downsampled points |
-| `locks {}` | resources, holders, queues |
-| `archive_run {run, archived}`, `dismiss_run {run, note?, dismissed?}` | the safe actions (dismiss: an agent clears a job it dealt with from "needs you") |
+| Tool                                                                                     | Answers                                                                                                                                                                                                                                                   |
+| ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `dashboard_url {cwd?, project?, run?, page?}`                                            | a link to the project overview, a run, logs, or resources                                                                                                                                                                                                 |
+| `needs_attention {cwd?, project?}`                                                       | everything waiting on the user, grouped by status (needs input, idle, error, lost, silent), each group oldest first: why, for how long, the oldest failure called out; links and chats for agents waiting on the user                                     |
+| `project_status {cwd?, project?}`                                                        | counts, then one line per active run: status, progress, ETA                                                                                                                                                                                               |
+| `progress {cwd?, project?, run?}`                                                        | progress bars with ETA across active runs ("how far along is training")                                                                                                                                                                                   |
+| `run_status {run? or search?, cwd?, project?}`                                           | a run (fuzzy match on title or ref): status, owners, progress, key metrics with trend, resources, leases, recent warnings, a link                                                                                                                         |
+| `recent_logs {run?, cwd?, project?, min_level?, text?, limit?}`                          | the last N log lines                                                                                                                                                                                                                                      |
+| `metric_history {run, names, window?}`                                                   | first/last/min/max/trend, optionally ≤ 50 downsampled points                                                                                                                                                                                              |
+| `locks {}`                                                                               | resources, holders, queues                                                                                                                                                                                                                                |
+| `archive_run {run, archived}`, `dismiss_run {run, note?, dismissed?}`                    | the safe actions (dismiss: an agent clears a job it dealt with from "needs you")                                                                                                                                                                          |
 | `clear_runs {status, older_than?, only_needs_you?, dry_run?, archived?, cwd?, project?}` | archive every run with those statuses in one go ("clear the error and lost jobs"), by default only what's in "needs you"; `dry_run` lists them, `archived: false` undoes. One `archive_run` command per run, so it needs nothing new from the agent token |
 
 ---
@@ -1022,8 +1036,8 @@ structured content, not raw data.
    Bash command (subagents, resumed sessions)? Also the Notification type
    values and the todo/task tool's name and input shape. Fallback: the hook
    writes `cwd → session` to a file the relay looks up.
-Settled: no Python client; our own API enums; two-layer interpretation; `n` counted per run;
-lease ttl 5 min by default, renewed every ttl/3.
+   Settled: no Python client; our own API enums; two-layer interpretation; `n` counted per run;
+   lease ttl 5 min by default, renewed every ttl/3.
 
 ---
 
@@ -1062,12 +1076,12 @@ amd64 and arm64.
 
 ## 17. Milestones
 
-| # | Scope | Done when |
-|---|---|---|
-| **M0** | Workspace, `claudash serve` with the lock and health check, config and auth skeleton, placeholder UI built in, Dockerfile and compose, CI | `docker compose up` serves the page; a second `claudash serve` refuses with a clear message |
-| **M1** | Store (SQLite with the portable subset, all tables), ingest with default interpretation, run state (silent/lost), the request API over `/rpc` and `/ws` with watch, ts-rs types, UI overview and run page with live charts, views (x-axis, display, progress bars with ETA) | `curl` records in; a chart updates live; a numeric `time` field displayed as a time via a view; a progress bar with ETA; a killed producer goes `lost` |
-| **M2** | Relay: send, run, watch, daemon, parsers (logfmt, json, text, tqdm), level rules, owner propagation, spool, cursors, dedupe; Claude Code hooks (including the todo list) + install-hooks; field catalog, suggestions, ingest rules editable in the UI | A bash script writing logfmt and a Claude Code session both show up, the script nested under the session; the agent's task list is a progress bar; a server restart loses nothing |
-| **M3** | Locks: resources, leases, queue, fencing, expiry, `relay lock`; (alerting, built here, was later removed) | Two agents run `relay lock gpu0 --exclusive` and take turns |
-| **M4** | Buckets, retention, compare view, smoothing, attr indexes from the UI, criterion benchmarks | A month-long chart loads in < 200 ms; an attr filter uses its index |
-| **M5** | OTLP/HTTP ingest | Claude Code's native token and cost metrics appear on its run |
-| Later | Postgres dialect, migrate (reinterpret stored data), rules editable in the UI, Web Push, control channel, OTLP export | — |
+| #      | Scope                                                                                                                                                                                                                                                                       | Done when                                                                                                                                                                         |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **M0** | Workspace, `claudash serve` with the lock and health check, config and auth skeleton, placeholder UI built in, Dockerfile and compose, CI                                                                                                                                   | `docker compose up` serves the page; a second `claudash serve` refuses with a clear message                                                                                       |
+| **M1** | Store (SQLite with the portable subset, all tables), ingest with default interpretation, run state (silent/lost), the request API over `/rpc` and `/ws` with watch, ts-rs types, UI overview and run page with live charts, views (x-axis, display, progress bars with ETA) | `curl` records in; a chart updates live; a numeric `time` field displayed as a time via a view; a progress bar with ETA; a killed producer goes `lost`                            |
+| **M2** | Relay: send, run, watch, daemon, parsers (logfmt, json, text, tqdm), level rules, owner propagation, spool, cursors, dedupe; Claude Code hooks (including the todo list) + install-hooks; field catalog, suggestions, ingest rules editable in the UI                       | A bash script writing logfmt and a Claude Code session both show up, the script nested under the session; the agent's task list is a progress bar; a server restart loses nothing |
+| **M3** | Locks: resources, leases, queue, fencing, expiry, `relay lock`; (alerting, built here, was later removed)                                                                                                                                                                   | Two agents run `relay lock gpu0 --exclusive` and take turns                                                                                                                       |
+| **M4** | Buckets, retention, compare view, smoothing, attr indexes from the UI, criterion benchmarks                                                                                                                                                                                 | A month-long chart loads in < 200 ms; an attr filter uses its index                                                                                                               |
+| **M5** | OTLP/HTTP ingest                                                                                                                                                                                                                                                            | Claude Code's native token and cost metrics appear on its run                                                                                                                     |
+| Later  | Postgres dialect, migrate (reinterpret stored data), rules editable in the UI, Web Push, control channel, OTLP export                                                                                                                                                       | —                                                                                                                                                                                 |

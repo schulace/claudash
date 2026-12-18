@@ -13,15 +13,15 @@ plugin. It needs no claudash binary of its own: it speaks the relay
 daemon's NDJSON ingest, and nudges come through the daemon's generic
 `http-inbox` adapter.
 
-| | What |
-|---|---|
-| `index.ts` | Plugin entry: maps OpenClaw hooks onto the adapter, runs the nudge inbox |
-| `src/adapter.ts` | Per-session state machine (hook events in, ingest messages out); no OpenClaw imports |
-| `src/naming.ts` | Session key → run name, hashed past claudash's 128-byte limit |
-| `src/queue.ts` | Ordered NDJSON queue to `/ingest` with backoff; never throws |
-| `src/inbox.ts` | The nudge listener |
-| `skills/claudash/SKILL.md` | The claudash skill for OpenClaw (bash via enclave-exec, `detach` for long jobs) |
-| `test/` | Unit tests and the live test (see below) |
+|                            | What                                                                                 |
+| -------------------------- | ------------------------------------------------------------------------------------ |
+| `index.ts`                 | Plugin entry: maps OpenClaw hooks onto the adapter, runs the nudge inbox             |
+| `src/adapter.ts`           | Per-session state machine (hook events in, ingest messages out); no OpenClaw imports |
+| `src/naming.ts`            | Session key → run name, hashed past claudash's 128-byte limit                        |
+| `src/queue.ts`             | Ordered NDJSON queue to `/ingest` with backoff; never throws                         |
+| `src/inbox.ts`             | The nudge listener                                                                   |
+| `skills/claudash/SKILL.md` | The claudash skill for OpenClaw (bash via enclave-exec, `detach` for long jobs)      |
+| `test/`                    | Unit tests and the live test (see below)                                             |
 
 Pinned to OpenClaw **2026.12.10** (`peerDependencies`): every plugin API it
 uses is `@experimental`. Re-run the tests before bumping it.
@@ -41,15 +41,29 @@ uses is `@experimental`. Re-run the tests before bumping it.
          claudash: {
            enabled: true,
            // set explicitly so `openclaw doctor` can't drop them
-           hooks: { allowConversationAccess: true, allowPromptModification: true },
+           hooks: {
+             allowConversationAccess: true,
+             allowPromptModification: true,
+           },
            config: {
              sessionUrlBase: "https://enclave.mahi-morpho.ts.net", // where the Control UI is reached
            },
          },
        },
      },
-     skills: { load: { extraDirs: ["C:/Users/<you>/prog/claudash/adapters/openclaw/skills"] } },
-     mcp: { servers: { claudash: { url: "http://<server>:7700/mcp", headers: { Authorization: "Bearer ${CLAUDASH_AGENT_TOKEN}" } } } },
+     skills: {
+       load: {
+         extraDirs: ["C:/Users/<you>/prog/claudash/adapters/openclaw/skills"],
+       },
+     },
+     mcp: {
+       servers: {
+         claudash: {
+           url: "http://<server>:7700/mcp",
+           headers: { Authorization: "Bearer ${CLAUDASH_AGENT_TOKEN}" },
+         },
+       },
+     },
    }
    ```
 
@@ -61,24 +75,24 @@ uses is `@experimental`. Re-run the tests before bumping it.
 
 ### Gates
 
-| Gate (`plugins.entries.claudash.hooks`) | Needed for |
-|---|---|
-| `allowConversationAccess: true` | `before_prompt_build` (turn start, title, the prompt line), `agent_end` (turn end, errors), `llm_output` (effort) |
-| `allowPromptModification` not `false` (default on) | the prompt line (`appendSystemContext`) and steering a running turn with a nudge (`steerActiveRun`) |
+| Gate (`plugins.entries.claudash.hooks`)            | Needed for                                                                                                        |
+| -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `allowConversationAccess: true`                    | `before_prompt_build` (turn start, title, the prompt line), `agent_end` (turn end, errors), `llm_output` (effort) |
+| `allowPromptModification` not `false` (default on) | the prompt line (`appendSystemContext`) and steering a running turn with a nudge (`steerActiveRun`)               |
 
 ### Plugin config (`plugins.entries.claudash.config`)
 
-| Key | Default | Meaning |
-|---|---|---|
-| `ingestUrl` | `$CLAUDASH_RELAY_INGEST`, else `http://127.0.0.1:7702/ingest` | Where to post |
-| `inboxUrl` | `ingestUrl` with `/inbox` | Where to register the nudge inbox |
-| `inboxPort` | `18769` | Loopback port of the nudge inbox; a random one if it is taken (after a few retries), `0` = always random. The default is for **the real gateway only**: any other gateway (a test one, another state dir, hence another token) must set its own `inboxPort`, or it takes 18769 while the real one is down and the daemon's addresses for the real runs answer 403 (3 strikes and the daemon forgets them). `test/stack.sh` uses 18779. |
-| `claudashBin` | `$CLAUDASH_BIN`, else `claudash` | For `relay project` |
-| `sessionUrlBase` | none | Origin of the Control UI; with it each run gets a `session_url` (`buildControlUiSessionPath`). claudash links https only. Also turns on "Open in OpenClaw" (below) |
-| `controlUiBasePath` | `gateway.controlUi.basePath` | Control UI base path |
-| `surface` | `openclaw` | Badge for interactive sessions (subagents: `subagent`) |
-| `goalGate` | `true` | Hold the first exec/edit/write/apply_patch of a session once until a goal is set |
-| `approvalStreams` | `["enclave-exec"]` | Agent-event streams of plugins that raise approvals (below) |
+| Key                 | Default                                                       | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------- | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ingestUrl`         | `$CLAUDASH_RELAY_INGEST`, else `http://127.0.0.1:7702/ingest` | Where to post                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `inboxUrl`          | `ingestUrl` with `/inbox`                                     | Where to register the nudge inbox                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `inboxPort`         | `18769`                                                       | Loopback port of the nudge inbox; a random one if it is taken (after a few retries), `0` = always random. The default is for **the real gateway only**: any other gateway (a test one, another state dir, hence another token) must set its own `inboxPort`, or it takes 18769 while the real one is down and the daemon's addresses for the real runs answer 403 (3 strikes and the daemon forgets them). `test/stack.sh` uses 18779. |
+| `claudashBin`       | `$CLAUDASH_BIN`, else `claudash`                              | For `relay project`                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `sessionUrlBase`    | none                                                          | Origin of the Control UI; with it each run gets a `session_url` (`buildControlUiSessionPath`). claudash links https only. Also turns on "Open in OpenClaw" (below)                                                                                                                                                                                                                                                                     |
+| `controlUiBasePath` | `gateway.controlUi.basePath`                                  | Control UI base path                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `surface`           | `openclaw`                                                    | Badge for interactive sessions (subagents: `subagent`)                                                                                                                                                                                                                                                                                                                                                                                 |
+| `goalGate`          | `true`                                                        | Hold the first exec/edit/write/apply_patch of a session once until a goal is set                                                                                                                                                                                                                                                                                                                                                       |
+| `approvalStreams`   | `["enclave-exec"]`                                            | Agent-event streams of plugins that raise approvals (below)                                                                                                                                                                                                                                                                                                                                                                            |
 
 `CLAUDASH_OPENCLAW_DEBUG=1` in the gateway's environment logs every
 approval-related agent event the plugin sees: the first thing to check after
@@ -86,21 +100,22 @@ an OpenClaw upgrade.
 
 ## What it reports, and from which hook
 
-| claudash | OpenClaw |
-|---|---|
-| run created | the first prompt (`before_prompt_build`, or any later hook for a key not seen since a gateway restart), not `session_start`: a chat nobody has typed into isn't shown |
-| title from the first prompt | `before_prompt_build`; a cron job that prompts inside a chat titles it `cron: <job name>`. The plugin keeps the keys of titled sessions in `<state dir>/claudash/titled.json`, so a session it first sees mid-life (after a gateway restart) is named by its next prompt, while one that has a title (first prompt, subagent label, `claudash relay describe --title`) is never renamed. Without a state dir, only a prompt with no assistant message in the history names a session |
-| not reported | cron sessions, both runs (`cron:<job>:run:<id>`) and trigger checks (`cron:<job>:trigger`): OpenClaw reports their failures itself. A job they start with `claudash relay run`, and a subagent, is its own top-level run. OpenClaw's housekeeping sessions: `internal-session-effects:…`, `dreaming-narrative-…`, the active-memory recall before each reply (`<key>:active-memory:<hex>`), GitHub publication (`dashboard:github-…`) |
-| running, `turn_ended:false`, model | `before_prompt_build` (once per OpenClaw run id) |
-| tool call event | `before_tool_call` |
-| needs input / back to running | agent events: `lifecycle` `waiting-approval`/`approval-resolved` and `approval`/`execution` (OpenClaw's own exec approvals); for plugin approvals, the asking plugin's stream (below) |
-| idle, error, `turn_ended:true` | `agent_end`; a provider failure is an assistant message with `stopReason: "error"`, not `success: false` |
-| "stopped by you" | `run_stopped` (before or after `agent_end`), and only that: an abort without it reads "aborted" (a main session), or ends as `error` (the error says timeout); a subagent's timeout is left to `subagent_ended` |
-| done | `session_end` with reason `deleted`; one-shot subagents at the end of their turn; `subagent_ended` |
-| model / effort changes | `model_call_started`, `llm_output.reasoningEffort` |
-| subagents | `subagent_spawned`: the child is a run owned by the parent session |
-| `CLAUDASH_OWNER` per exec | `resolve_exec_env`: `CLAUDASH_OWNER=<run>` and `""` for `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `CLAUDECODE` (claudash treats `""` as unset) |
-| goal | the agent runs `claudash relay describe`; the plugin sees it in `before_tool_call`, and keeps the keys of sessions with a goal in `<state dir>/claudash/goals.json`, so a reload or restart doesn't make the gate ask them again |
+| claudash                           | OpenClaw                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| run created                        | the first prompt (`before_prompt_build`, or any later hook for a key not seen since a gateway restart), not `session_start`: a chat nobody has typed into isn't shown                                                                                                                                                                                                                                                                                                                                                             |
+| title from the first prompt        | `before_prompt_build`; a cron job that prompts inside a chat titles it `cron: <job name>`. The plugin keeps the keys of titled sessions in `<state dir>/claudash/titled.json`, so a session it first sees mid-life (after a gateway restart) is named by its next prompt, while one that has a title (first prompt, subagent label, `claudash relay describe --title`) is never renamed. Without a state dir, only a prompt with no assistant message in the history names a session                                              |
+| not reported                       | cron sessions, both runs (`cron:<job>:run:<id>`) and trigger checks (`cron:<job>:trigger`): OpenClaw reports their failures itself. A job they start with `claudash relay run`, and a subagent, is its own top-level run. OpenClaw's housekeeping sessions: `internal-session-effects:…`, `dreaming-narrative-…`, the active-memory recall before each reply (`<key>:active-memory:<hex>`), GitHub publication (`dashboard:github-…`)                                                                                             |
+| running, `turn_ended:false`, model | `before_prompt_build` (once per OpenClaw run id)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| tool call event                    | `before_tool_call`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| needs input / back to running      | agent events: `lifecycle` `waiting-approval`/`approval-resolved` and `approval`/`execution` (OpenClaw's own exec approvals); for plugin approvals, the asking plugin's stream (below)                                                                                                                                                                                                                                                                                                                                             |
+| idle, error, `turn_ended:true`     | `agent_end`; a provider failure is an assistant message with `stopReason: "error"`, not `success: false`                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| "stopped by you"                   | `run_stopped` (before or after `agent_end`), and only that: an abort without it reads "aborted" (a main session), or ends as `error` (the error says timeout); a subagent's timeout is left to `subagent_ended`                                                                                                                                                                                                                                                                                                                   |
+| done                               | `session_end` with reason `deleted`; one-shot subagents at the end of their turn; `subagent_ended`                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| model / effort changes             | `model_call_started`, `llm_output.reasoningEffort`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| subagents                          | `subagent_spawned`: the child is a run owned by the parent session                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `CLAUDASH_OWNER` per exec          | `resolve_exec_env`: `CLAUDASH_OWNER=<run>` and `""` for `CLAUDE_CODE_SESSION_ID`, `PI_SESSION_ID`, `CLAUDECODE` (claudash treats `""` as unset)                                                                                                                                                                                                                                                                                                                                                                                   |
+| archived                           | the internal hook `session:patch` (`api.registerHook`) when you archive a chat; also at the gateway's start and every 10 min, for OpenClaw's 7-day auto-archive. The plugin archives the runs of sessions with an `archivedAt` with `claudash relay dismiss --archive`. One way, once per archive (`<state dir>/claudash/archived.json`): restoring a chat doesn't restore its run, but its next prompt does, and a run you unarchive on the dashboard stays. Archives made while the gateway or dashboard was down are caught up |
+| goal                               | the agent runs `claudash relay describe`; the plugin sees it in `before_tool_call`, and keeps the keys of sessions with a goal in `<state dir>/claudash/goals.json`, so a reload or restart doesn't make the gate ask them again                                                                                                                                                                                                                                                                                                  |
 
 The goal gate in `before_tool_call` only ever blocks (`{block, blockReason}`);
 it never returns `params`, since rewriting exec belongs to enclave-exec. It
@@ -133,11 +148,19 @@ own stream (non-bundled plugins may emit only on streams named after their
 id):
 
 ```ts
-api.agent.events.emitAgentEvent({ runId, sessionKey, stream: "enclave-exec",
-  data: { phase: "approval-requested", toolCallId, command } });
+api.agent.events.emitAgentEvent({
+  runId,
+  sessionKey,
+  stream: "enclave-exec",
+  data: { phase: "approval-requested", toolCallId, command },
+});
 // and from requireApproval.onResolution(decision):
-api.agent.events.emitAgentEvent({ runId, sessionKey, stream: "enclave-exec",
-  data: { phase: "approval-resolved", toolCallId, decision } });
+api.agent.events.emitAgentEvent({
+  runId,
+  sessionKey,
+  stream: "enclave-exec",
+  data: { phase: "approval-resolved", toolCallId, decision },
+});
 ```
 
 `test/approval-helper/` does exactly this. List the stream in
@@ -180,6 +203,8 @@ its next turn. Idle sessions are dropped from memory after 6 h (a sweep every
 ## Testing
 
 ```bash
+npm install --prefix adapters/openclaw         # once: types for the editor and the typecheck
+npm run --prefix adapters/openclaw typecheck
 bun test adapters/openclaw/test/unit.test.ts
 ```
 
