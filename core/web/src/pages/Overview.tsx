@@ -56,6 +56,7 @@ import {
   StatusBadge,
 } from "../components/bits";
 import { ProgressBar } from "../components/ProgressBar";
+import { Button } from "../components/ui/button";
 import { RunMenu, type Undoable } from "../components/RunMenu";
 import { Sparkline } from "../components/Sparkline";
 import { ChartPicker } from "../components/ChartPicker";
@@ -122,7 +123,7 @@ function NeedsYouCard({
               <StatusBadge status={r.status} />
               <ProjectTag id={r.project} projects={projects} />
             </span>
-            <span className="flex shrink-0 items-center text-xs text-muted">
+            <span className="flex shrink-0 items-center text-xs text-muted-foreground">
               for <Since ts={r.status_since} />
               {menuButton}
             </span>
@@ -130,7 +131,7 @@ function NeedsYouCard({
           <RunLink run={r.run} title={r.title} className="truncate" />
           <LockNote lock={r.lock} />
           <Goal attrs={r.attrs} />
-          <div className="truncate text-xs text-muted">
+          <div className="truncate text-xs text-muted-foreground">
             {r.title ? r.run : ""}
           </div>
           {r.reason && (
@@ -164,7 +165,9 @@ function NeedsGroup({
     <details className="mb-6" open={open}>
       <summary className="mb-2 cursor-pointer text-[15px] font-semibold">
         {title}{" "}
-        {runs.length > 0 && <span className="text-muted">({runs.length})</span>}
+        {runs.length > 0 && (
+          <span className="text-muted-foreground">({runs.length})</span>
+        )}
       </summary>
       {runs.length === 0 ? (
         children
@@ -192,20 +195,22 @@ function UndoLine({ u, onClear }: { u: Undoable; onClear: () => void }) {
       <span className="min-w-0 truncate">
         {u.done} {u.r.title ?? u.r.run}
       </span>
-      <button
-        className="btn px-2 text-xs"
+      <Button
+        size="sm"
         disabled={cmd.pending}
         onClick={() => void cmd.run(u.undo).then(onClear)}
       >
         undo
-      </button>
-      <button
-        className="cursor-pointer border-0 bg-transparent text-xs text-muted"
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-muted-foreground"
         aria-label="close"
         onClick={onClear}
       >
         ✕
-      </button>
+      </Button>
       <ErrorNote error={cmd.error} />
     </div>
   );
@@ -216,7 +221,10 @@ function Goal({ attrs }: { attrs: RunSummary["attrs"] }) {
   const goal = runGoal(attrs);
   if (!goal) return null;
   return (
-    <div className="truncate text-xs text-muted select-text" data-tip={goal}>
+    <div
+      className="truncate text-xs text-muted-foreground select-text"
+      data-tip={goal}
+    >
       {goal}
     </div>
   );
@@ -276,42 +284,53 @@ function RunRow({
       style={{ paddingLeft: Math.min(depth, 4) * 14 }}
     >
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <div className="flex min-w-0 items-center gap-x-2">
           {depth > 0 && (
             <span className="text-overlay0" aria-hidden>
               └
             </span>
           )}
           <StatusBadge status={r.status} launched={isLaunched(n)} />
-          <RunLink run={r.run} title={r.title} className="truncate" />
-          {repeats}
-          <HostTag host={n.host} />
-          <AgentTag label={n.agent} />
-          <span className="text-xs text-muted">
-            <Since ts={r.status_since} />
-          </span>
-          <LockNote lock={r.lock} />
-          {n.orphanOf && (
-            <span className="truncate text-xs text-muted">
-              · owner {n.orphanOf}
+          <RunLink
+            run={r.run}
+            title={r.title}
+            className="min-w-0 flex-1 truncate"
+          />
+          {/* Fixed action column: right-aligned, so it doesn't shift with the title's length. */}
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-x-2">
+            {repeats}
+            <HostTag host={n.host} />
+            <AgentTag label={n.agent} />
+            <span className="text-xs text-muted-foreground">
+              <Since ts={r.status_since} />
             </span>
-          )}
-          {r.archived && <ArchivedBadge />}
-          <ArchiveRunButton r={r} />
-          <SessionActions attrs={r.attrs} compact />
-          {n.children.length > 0 && (
-            <button
-              className="cursor-pointer border-0 bg-transparent p-0 text-xs text-blue underline"
-              onClick={() => focus(r.run)}
-              data-tip="show only this run and what it started"
-            >
-              focus ({countTree(n.children)})
-            </button>
-          )}
+            <LockNote lock={r.lock} />
+            {n.orphanOf && (
+              <span className="truncate text-xs text-muted-foreground">
+                · owner {n.orphanOf}
+              </span>
+            )}
+            {r.archived && <ArchivedBadge />}
+            <ArchiveRunButton r={r} />
+            <SessionActions attrs={r.attrs} compact />
+            {n.children.length > 0 && (
+              <Button
+                variant="link"
+                size="sm"
+                className="p-0 text-xs text-blue"
+                onClick={() => focus(r.run)}
+                data-tip="show only this run and what it started"
+              >
+                focus ({countTree(n.children)})
+              </Button>
+            )}
+          </div>
         </div>
         <Goal attrs={r.attrs} />
         {r.title && (
-          <div className="truncate text-xs text-muted select-text">{r.run}</div>
+          <div className="truncate text-xs text-muted-foreground select-text">
+            {r.run}
+          </div>
         )}
         <WaitingOn r={r} />
         {r.reason && !isFinal(r.status) && (
@@ -319,7 +338,7 @@ function RunRow({
         )}
         {usage && (
           <div
-            className="text-xs tabular-nums text-muted"
+            className="text-xs tabular-nums text-muted-foreground"
             data-tip="process memory (RSS) · CPU, from the relay"
           >
             {usage}
@@ -420,7 +439,7 @@ function FinishedGroup({ nodes, depth }: { nodes: RunNode[]; depth: number }) {
   return (
     <div style={{ paddingLeft: Math.min(depth, 4) * 14 }}>
       <button
-        className="my-1 cursor-pointer border-0 bg-transparent p-1 text-xs text-muted hover:text-text"
+        className="my-1 cursor-pointer border-0 bg-transparent p-1 text-xs text-muted-foreground hover:text-text"
         onClick={() => setOpen(!open)}
       >
         {open ? "▾" : "▸"} {countTree(nodes)} finished
@@ -442,11 +461,13 @@ function FinishedRow({ n, depth }: { n: RunNode; depth: number }) {
         <RunLink run={r.run} title={r.title} className="truncate" />
         <HostTag host={n.host} />
         {r.archived && <ArchivedBadge />}
-        <span className="text-xs text-muted">
+        <span className="text-xs text-muted-foreground">
           <Since ts={r.status_since} suffix=" ago" />
         </span>
         {r.reason && (
-          <span className="truncate text-xs text-muted">· {r.reason}</span>
+          <span className="truncate text-xs text-muted-foreground">
+            · {r.reason}
+          </span>
         )}
       </div>
       {n.children.map((c) => (
@@ -518,21 +539,25 @@ function GroupHeader({
         {name}
       </h3>
       {project?.archived && <ArchivedBadge />}
-      <span className="text-xs text-muted">
+      <span className="text-xs text-muted-foreground">
         {active} active · {total} runs
         {needs ? ` · ${needs} need you` : ""}
       </span>
       {onOpen && (
-        <button
-          className="cursor-pointer border-0 bg-transparent p-0 text-xs text-blue underline"
+        <Button
+          variant="link"
+          size="sm"
+          className="p-0 text-xs text-blue"
           onClick={onOpen}
         >
           only this
-        </button>
+        </Button>
       )}
       {project && (
         <details className="ml-auto text-xs">
-          <summary className="cursor-pointer text-muted">⋯ project</summary>
+          <summary className="cursor-pointer text-muted-foreground">
+            ⋯ project
+          </summary>
           <div className="mt-1">
             <ProjectActions p={project} />
           </div>
@@ -582,7 +607,7 @@ function Grouped({
 function HiddenRuns({ runs, label }: { runs: RunSummary[]; label: string }) {
   return (
     <details className="mb-5 opacity-80">
-      <summary className="cursor-pointer text-sm text-muted">
+      <summary className="cursor-pointer text-sm text-muted-foreground">
         {label} ({runs.length} runs, not notified)
       </summary>
       <div className="mt-2">
@@ -610,28 +635,32 @@ function FocusBar({
       className="mb-3 flex min-w-0 flex-wrap items-center gap-1 rounded-lg border border-blue/50 bg-blue/10 px-3 py-2 text-sm"
       aria-label="focus"
     >
-      <span className="text-muted">Focus:</span>
-      <button
-        className="cursor-pointer border-0 bg-transparent p-0 text-blue underline"
+      <span className="text-muted-foreground">Focus:</span>
+      <Button
+        variant="link"
+        size="sm"
+        className="p-0 text-blue"
         onClick={() => set({ under: null })}
       >
         all runs
-      </button>
+      </Button>
       {chain.map((a) => (
         <span key={a} className="flex min-w-0 items-center gap-1">
-          <span aria-hidden className="text-muted">
+          <span aria-hidden className="text-muted-foreground">
             ›
           </span>
-          <button
-            className="max-w-[12rem] cursor-pointer truncate border-0 bg-transparent p-0 text-blue underline"
+          <Button
+            variant="link"
+            size="sm"
+            className="max-w-[12rem] p-0 text-blue"
             onClick={() => set({ under: a })}
             data-tip={a}
           >
             {a}
-          </button>
+          </Button>
         </span>
       ))}
-      <span aria-hidden className="text-muted">
+      <span aria-hidden className="text-muted-foreground">
         ›
       </span>
       <span
@@ -640,13 +669,14 @@ function FocusBar({
       >
         {root?.title ?? state.under}
       </span>
-      <button
-        className="btn ml-auto px-2 text-xs"
+      <Button
+        size="sm"
+        className="ml-auto"
         onClick={() => set({ under: null })}
         aria-label="leave focus"
       >
         ✕ leave focus
-      </button>
+      </Button>
     </nav>
   );
 }
@@ -666,22 +696,19 @@ function ProjectHeader({ p }: { p: ProjectInfo }) {
           {p.name}
         </h1>
         {p.archived && <ArchivedBadge />}
-        <span className="text-xs text-muted">
+        <span className="text-xs text-muted-foreground">
           {p.priority} · {p.active} active · {p.runs} runs · {p.needs_you} need
           you
         </span>
         <Link to={logsHref({ project: p.id })} className="text-xs">
           logs
         </Link>
-        <button
-          className="btn ml-auto px-2 text-xs"
-          onClick={() => setEdit(!edit)}
-        >
+        <Button size="sm" className="ml-auto" onClick={() => setEdit(!edit)}>
           {edit ? "close" : "priority / label"}
-        </button>
+        </Button>
       </div>
       <div
-        className="mt-1 truncate text-xs text-muted"
+        className="mt-1 truncate text-xs text-muted-foreground"
         data-tip={[p.id, ...p.roots].join("\n")}
       >
         {p.id}
@@ -879,7 +906,9 @@ export function Overview() {
                   />{" "}
                   hide inactive projects
                   {state.hideInactive && inactiveShown > 0 && (
-                    <span className="text-muted">({inactiveShown})</span>
+                    <span className="text-muted-foreground">
+                      ({inactiveShown})
+                    </span>
                   )}
                 </label>
               )}
@@ -906,7 +935,7 @@ export function Overview() {
               </label>
               <Link
                 to="/archived"
-                className="text-muted"
+                className="text-muted-foreground"
                 data-tip="archived runs, most recently archived first (to undo one)"
               >
                 recently archived
@@ -930,7 +959,7 @@ export function Overview() {
           )}
         </Section>
         {state.project && (
-          <p className="text-xs text-muted">
+          <p className="text-xs text-muted-foreground">
             <Link to={`/?${overviewSearch({ ...state, project: null })}`}>
               Show all projects
             </Link>

@@ -4,6 +4,8 @@ import type { ProjectPriority } from "../gen/ProjectPriority";
 import type { Command } from "../gen/Command";
 import { useCommand } from "../api/hooks";
 import { NO_PROJECT, PRIORITIES, PRIORITY_MARK } from "../lib/projects";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { ErrorNote } from "./bits";
 import { ProjectActions } from "./actions";
 
@@ -61,23 +63,26 @@ export function ProjectSettingsForm({ p }: { p: ProjectInfo }) {
         aria-label="priority"
       >
         {PRIORITIES.map((x) => (
-          <button
+          <Button
             key={x}
             role="radio"
             aria-checked={priority === x}
-            className={`btn px-2 text-xs ${priority === x ? "btn-primary" : ""}`}
+            size="sm"
+            variant={priority === x ? "default" : "outline"}
             onClick={() => pick(x)}
           >
             {PRIORITY_MARK[x]} {x}
-          </button>
+          </Button>
         ))}
       </div>
       {priority === "hidden" && (
-        <div className="text-xs text-muted">Hidden: folded away.</div>
+        <div className="text-xs text-muted-foreground">
+          Hidden: folded away.
+        </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <input
-          className="field min-w-0 flex-1"
+        <Input
+          className="min-w-0 flex-1"
           placeholder={`label (default: ${p.label ? p.id.split("/").pop() : p.name})`}
           value={label}
           onChange={(e) => setLabel(e.target.value)}
@@ -85,13 +90,13 @@ export function ProjectSettingsForm({ p }: { p: ProjectInfo }) {
           onBlur={saveLabel}
           aria-label="label"
         />
-        <button
-          className="btn btn-primary text-xs"
+        <Button
+          size="sm"
           disabled={!labelDirty || cmd.pending}
           onClick={saveLabel}
         >
           save label
-        </button>
+        </Button>
       </div>
       <ErrorNote error={cmd.error} />
     </div>
@@ -188,7 +193,7 @@ function Chip({
       </button>
       {onMenu && (
         <button
-          className="cursor-pointer border-0 border-l border-surface1 bg-transparent px-2 text-muted hover:text-text"
+          className="cursor-pointer border-0 border-l border-surface1 bg-transparent px-2 text-muted-foreground hover:text-text"
           onClick={onMenu}
           aria-label="project settings"
           data-tip="priority and label"
@@ -260,7 +265,9 @@ export function ProjectBar({
             )}
             <span className="max-w-[14rem] truncate">{p.name}</span>
             {p.archived && (
-              <span className="text-[10px] uppercase text-muted">archived</span>
+              <span className="text-[10px] uppercase text-muted-foreground">
+                archived
+              </span>
             )}
             <NeedsBadge n={needsBy.get(p.id) ?? 0} />
           </Chip>
@@ -270,7 +277,7 @@ export function ProjectBar({
           onSelect={() => onSelect(NO_PROJECT)}
           title="runs without a project"
         >
-          <span className="text-muted">No project</span>{" "}
+          <span className="text-muted-foreground">No project</span>{" "}
           <NeedsBadge n={needsBy.get(null) ?? 0} />
         </Chip>
       </div>
@@ -280,16 +287,12 @@ export function ProjectBar({
             <span className="truncate font-semibold" data-tip={menuProject.id}>
               {menuProject.name}
             </span>
-            <button
-              className="btn px-2 text-xs"
-              onClick={() => setMenu(null)}
-              aria-label="close"
-            >
+            <Button size="sm" onClick={() => setMenu(null)} aria-label="close">
               ✕
-            </button>
+            </Button>
           </div>
           <div
-            className="mb-2 truncate text-xs text-muted"
+            className="mb-2 truncate text-xs text-muted-foreground"
             data-tip={menuProject.id}
           >
             {menuProject.id}

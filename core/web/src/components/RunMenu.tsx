@@ -57,7 +57,7 @@ export function RunMenu({
   const menu = useContextMenu(MENU_W);
   const button = (
     <button
-      className="cursor-pointer border-0 bg-transparent px-1 text-muted hover:text-text"
+      className="cursor-pointer border-0 bg-transparent px-1 text-muted-foreground hover:text-text"
       aria-label="run actions"
       data-tip="dismiss, archive… (or right-click the card)"
       onClick={(e) => {
@@ -107,7 +107,7 @@ function MenuPanel({
           onClick={() => pick(item)}
         >
           <span>{item.label}</span>
-          <span className="text-xs text-muted">{item.hint}</span>
+          <span className="text-xs text-muted-foreground">{item.hint}</span>
         </button>
       ))}
       <Link

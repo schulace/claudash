@@ -119,7 +119,7 @@ export function ProgressChart({
 
   if (history.length < 2)
     return (
-      <div className="py-6 text-center text-xs text-muted">
+      <div className="py-6 text-center text-xs text-muted-foreground">
         Not enough recent points for a chart yet.
       </div>
     );

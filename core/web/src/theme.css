@@ -1,6 +1,10 @@
 /* Catppuccin Latte (light) and Frappé (dark), values copied from @catppuccin/palette
    (src/theme.test.ts checks they match). Channels are "r g b" so Tailwind can add alpha. */
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:where([data-theme="frappe"], [data-theme="frappe"] *));
 
 :root {
   --ctp-rosewater: 220 138 120;
@@ -31,7 +35,6 @@
   --ctp-crust: 220 224 232;
   /* Latte accents are mid-tones: light text on dark accents, Frappé crust (35 38 52) on light ones. */
   /* Latte subtext0 is only 4.1:1 on mantle; secondary text uses subtext1 instead. */
-  --muted: var(--ctp-subtext1);
   --on-red: var(--ctp-base);
   --on-mauve: var(--ctp-base);
   --on-blue: var(--ctp-base);
@@ -40,6 +43,35 @@
   --on-peach: 35 38 52;
   --on-green: 35 38 52;
   color-scheme: light;
+  /* shadcn semantic tokens, mapped onto the Catppuccin variables. Defined once:
+     the theme blocks below redefine --ctp-* and --on-* on the same element, and
+     var() substitution picks up whichever is in effect, so Latte and Frappé need
+     no separate definitions here. */
+  --background: rgb(var(--ctp-base));
+  --foreground: rgb(var(--ctp-text));
+  --card: rgb(var(--ctp-mantle));
+  --card-foreground: rgb(var(--ctp-text));
+  --popover: rgb(var(--ctp-mantle));
+  --popover-foreground: rgb(var(--ctp-text));
+  --primary: rgb(var(--ctp-mauve));
+  --primary-foreground: rgb(var(--on-mauve));
+  --secondary: rgb(var(--ctp-surface1));
+  --secondary-foreground: rgb(var(--ctp-text));
+  --muted: rgb(var(--ctp-surface1));
+  --muted-foreground: rgb(var(--ctp-subtext1));
+  --accent: rgb(var(--ctp-surface1));
+  --accent-foreground: rgb(var(--ctp-text));
+  --destructive: rgb(var(--ctp-red));
+  --destructive-foreground: rgb(var(--on-red));
+  --border: rgb(var(--ctp-surface0));
+  --input: rgb(var(--ctp-surface0));
+  --ring: rgb(var(--ctp-lavender));
+  --chart-1: rgb(var(--ctp-blue));
+  --chart-2: rgb(var(--ctp-green));
+  --chart-3: rgb(var(--ctp-peach));
+  --chart-4: rgb(var(--ctp-mauve));
+  --chart-5: rgb(var(--ctp-teal));
+  --radius: 0.5rem;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="latte"]) {
@@ -107,7 +139,6 @@
   --ctp-base: 48 52 70;
   --ctp-mantle: 41 44 60;
   --ctp-crust: 35 38 52;
-  --muted: var(--ctp-subtext0);
   --on-red: var(--ctp-crust);
   --on-mauve: var(--ctp-crust);
   --on-sky: var(--ctp-crust);
@@ -146,7 +177,6 @@
   --ctp-crust: 220 224 232;
   /* Latte accents are mid-tones: light text on dark accents, Frappé crust (35 38 52) on light ones. */
   /* Latte subtext0 is only 4.1:1 on mantle; secondary text uses subtext1 instead. */
-  --muted: var(--ctp-subtext1);
   --on-red: var(--ctp-base);
   --on-mauve: var(--ctp-base);
   --on-blue: var(--ctp-base);
@@ -185,8 +215,51 @@
   --color-mantle: rgb(var(--ctp-mantle));
   --color-crust: rgb(var(--ctp-crust));
   --color-muted: rgb(var(--muted));
+  --color-muted-foreground: rgb(var(--muted-foreground));
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-mono:
     ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
+  --font-heading: var(--font-sans);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
 }

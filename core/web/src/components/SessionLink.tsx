@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { cn } from "cn";
 import type { JsonValue } from "../gen/serde_json/JsonValue";
+import { Button, buttonVariants } from "./ui/button";
 import { useLinkHosts, useSetLinkHost } from "../api/links";
 import {
   browserPlatform,
@@ -54,17 +56,17 @@ function CopyResume({ cmd }: { cmd: string }) {
     setTimeout(() => setState("idle"), 1800);
   };
   return (
-    <button
-      className="btn px-2 text-xs"
-      onClick={() => void copy()}
-      data-tip={cmd}
-    >
+    <Button size="sm" onClick={() => void copy()} data-tip={cmd}>
       {COPY_LABEL[state]}
-    </button>
+    </Button>
   );
 }
 
-const LINK_CLASS = "btn inline-flex items-center px-2 text-xs no-underline";
+// Links that look like buttons: same component, rendered as anchors.
+const LINK_CLASS = cn(
+  buttonVariants({ variant: "outline", size: "sm" }),
+  "no-underline",
+);
 
 const openTab = (url: string) =>
   window.open(url, "_blank", "noopener,noreferrer");
@@ -97,8 +99,10 @@ function AskFirst({ url, host }: { url: string; host: string }) {
   };
   return (
     <span ref={ref} className="relative inline-flex">
-      <button
-        className={`${LINK_CLASS} border-yellow`}
+      <Button
+        variant="outline"
+        size="sm"
+        className="border-yellow"
         data-tip={`${host} isn't on the link allowlist`}
         onClick={(e) => {
           e.stopPropagation();
@@ -106,7 +110,7 @@ function AskFirst({ url, host }: { url: string; host: string }) {
         }}
       >
         Open on {host} ?
-      </button>
+      </Button>
       {open && (
         <div
           role="dialog"
@@ -117,19 +121,19 @@ function AskFirst({ url, host }: { url: string; host: string }) {
             This session's link goes to <b className="select-text">{host}</b>,
             which isn't on your link allowlist.
           </p>
-          <p className="mb-2 break-all font-mono text-muted select-text">
+          <p className="mb-2 break-all font-mono text-muted-foreground select-text">
             {url}
           </p>
           <div className="flex flex-wrap gap-2">
-            <button className="btn btn-primary px-2" onClick={() => go(true)}>
+            <Button size="sm" onClick={() => go(true)}>
               Allow {host} and open
-            </button>
-            <button className="btn px-2" onClick={() => go(false)}>
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => go(false)}>
               Open once
-            </button>
-            <button className="btn px-2" onClick={() => setOpen(false)}>
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setOpen(false)}>
               Cancel
-            </button>
+            </Button>
           </div>
           <ErrorNote error={allow.error} />
         </div>
@@ -210,7 +214,9 @@ function NoLinkHint({ l, desktop }: { l: SessionLink; desktop: boolean }) {
       <div className="flex flex-wrap items-center gap-2">
         {l.resume && <CopyResume cmd={l.resume} />}
         {l.resume && (
-          <code className="min-w-0 truncate text-muted">{l.resume}</code>
+          <code className="min-w-0 truncate text-muted-foreground">
+            {l.resume}
+          </code>
         )}
       </div>
       {desktop && l.title && (
@@ -218,7 +224,7 @@ function NoLinkHint({ l, desktop }: { l: SessionLink; desktop: boolean }) {
           Find <b className="select-text">‘{l.title}’</b> in the agent's app.
         </div>
       )}
-      {l.hint && <div className="text-muted">{l.hint}</div>}
+      {l.hint && <div className="text-muted-foreground">{l.hint}</div>}
     </div>
   );
 }

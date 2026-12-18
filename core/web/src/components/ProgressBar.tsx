@@ -79,7 +79,7 @@ export function ProgressBar({
         <span className="tabular-nums">{t.head}</span>
         {t.eta && <span className="tabular-nums">· {t.eta}</span>}
         {inner && !compact && (
-          <span className="tabular-nums text-muted">
+          <span className="tabular-nums text-muted-foreground">
             · {inner.def.name} {formatNumber(inner.current)}/
             {formatNumber(inner.total)}
           </span>
@@ -88,7 +88,11 @@ export function ProgressBar({
           <Guess title="progress bar guessed from series names; save one on the Fields page" />
         )}
       </div>
-      {item && <div className="mt-0.5 truncate text-xs text-muted">{item}</div>}
+      {item && (
+        <div className="mt-0.5 truncate text-xs text-muted-foreground">
+          {item}
+        </div>
+      )}
     </div>
   );
 }

@@ -31,7 +31,7 @@ function Row({ r }: { r: RunSummary }) {
         title={r.title}
         className="min-w-0 flex-1 truncate"
       />
-      <span className="text-xs text-muted">
+      <span className="text-xs text-muted-foreground">
         {r.archived_at ? (
           <>
             archived <Since ts={r.archived_at} suffix=" ago" />
@@ -41,7 +41,7 @@ function Row({ r }: { r: RunSummary }) {
         )}
       </span>
       {r.project && (
-        <span className="truncate text-xs text-muted select-text">
+        <span className="truncate text-xs text-muted-foreground select-text">
           {r.project}
         </span>
       )}

@@ -16,6 +16,8 @@ import {
   type ResolvedView,
 } from "../lib/views";
 import { ErrorNote } from "./bits";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { Floating, useContextMenu, type Pos } from "./Floating";
 
 const MENU_W = 300;
@@ -66,15 +68,17 @@ export function ChartPicker({
       className="flex items-center"
     >
       {children ?? (
-        <button
-          className="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text"
+        <Button
+          variant="link"
+          size="sm"
+          className="p-0 text-xs text-muted-foreground hover:text-text"
           onClick={(e) => {
             const b = e.currentTarget.getBoundingClientRect();
             menu.openAt(b.left, b.bottom + 4);
           }}
         >
           chart…
-        </button>
+        </Button>
       )}
       {menu.pos && view && (
         <PickerPanel
@@ -123,22 +127,24 @@ function PickerPanel({
   return (
     <Floating pos={pos} width={MENU_W} onClose={onClose} label="chart series">
       <div className="flex items-center gap-1 px-3 pb-1.5 pt-1 text-xs">
-        <span className="text-muted">show for</span>
+        <span className="text-muted-foreground">show for</span>
         {(["run", "source"] as const).map((t) => (
-          <button
+          <Button
             key={t}
-            className={`btn px-2 py-0.5 text-xs ${target === t ? "btn-primary" : ""}`}
+            size="sm"
+            variant={target === t ? "default" : "outline"}
+            className="px-2 py-0.5 text-xs"
             aria-pressed={target === t}
             onClick={() => setTarget(t)}
           >
             {TARGET_LABEL[t](source)}
-          </button>
+          </Button>
         ))}
       </div>
       {choices.length > SEARCH_FROM && (
-        <input
+        <Input
           autoFocus
-          className="field mx-3 mb-1 text-sm"
+          className="mx-3 mb-1 w-auto text-sm"
           placeholder={`search ${choices.length} series`}
           aria-label="search series"
           value={q}
@@ -162,18 +168,20 @@ function PickerPanel({
               </span>
               {name}
             </span>
-            <span className="shrink-0 text-xs tabular-nums text-muted">
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
               {formatValue(r.latest[name], seriesViewOf(view, name))}
             </span>
           </button>
         ))}
         {shown.length === 0 && (
-          <div className="px-3 py-1 text-xs text-muted">no series match</div>
+          <div className="px-3 py-1 text-xs text-muted-foreground">
+            no series match
+          </div>
         )}
       </div>
       {current && (
         <button
-          className="mt-1 cursor-pointer border-0 border-t border-surface1 bg-transparent px-3 pt-1.5 text-left text-xs text-muted hover:text-text"
+          className="mt-1 cursor-pointer border-0 border-t border-surface1 bg-transparent px-3 pt-1.5 text-left text-xs text-muted-foreground hover:text-text"
           disabled={cmd.pending}
           onClick={() => pick(null)}
           data-tip={CLEAR_HINT[target](source)}

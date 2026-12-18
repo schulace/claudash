@@ -1,6 +1,8 @@
 // Small shared UI pieces.
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { cn } from "cn";
+import { Card as CardRoot } from "./ui/card";
 import type { RunStatus } from "../gen/RunStatus";
 import type { Level } from "../gen/Level";
 import type { RunRef } from "../gen/RunRef";
@@ -118,7 +120,7 @@ export function RunLink({
         <span className="font-medium">{title}</span>
       ) : (
         <>
-          <span className="text-muted">{source}/</span>
+          <span className="text-muted-foreground">{source}/</span>
           <span className="font-medium">{name}</span>
         </>
       )}
@@ -159,12 +161,9 @@ export function Card({
   children: ReactNode;
   className?: string;
 }) {
+  // shadcn Card: block layout with the old padding, on the catppuccin tokens.
   return (
-    <div
-      className={`rounded-lg border border-surface0 bg-mantle p-3 ${className}`}
-    >
-      {children}
-    </div>
+    <CardRoot className={cn("gap-0 py-0 p-3", className)}>{children}</CardRoot>
   );
 }
 
@@ -190,7 +189,7 @@ export function Section({
 
 export function Empty({ children }: { children: ReactNode }) {
   return (
-    <div className="rounded-lg border border-dashed border-surface1 p-4 text-center text-muted">
+    <div className="rounded-lg border border-dashed border-surface1 p-4 text-center text-muted-foreground">
       {children}
     </div>
   );
@@ -209,7 +208,7 @@ export function ErrorNote({ error }: { error: Error | null | undefined }) {
 }
 
 export function Loading() {
-  return <div className="p-4 text-muted">Loading…</div>;
+  return <div className="p-4 text-muted-foreground">Loading…</div>;
 }
 
 /** A "guess" marker for defaults that aren't saved. */
@@ -220,7 +219,7 @@ export function Guess({
 }) {
   return (
     <span
-      className="ml-1 rounded border border-dashed border-overlay0 px-1 text-[10px] uppercase text-muted"
+      className="ml-1 rounded border border-dashed border-overlay0 px-1 text-[10px] uppercase text-muted-foreground"
       data-tip={title}
     >
       guess

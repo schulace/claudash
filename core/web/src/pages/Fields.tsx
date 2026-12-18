@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Textarea } from "../components/ui/textarea";
 import type { FieldInfo } from "../gen/FieldInfo";
 import type { FieldUse } from "../gen/FieldUse";
 import type { FieldRule } from "../gen/FieldRule";
@@ -144,7 +147,7 @@ export function FieldsPage() {
       <h1 className="m-0 mb-1 text-lg font-semibold">
         Fields of <span className="font-mono">{source}</span>
       </h1>
-      <p className="mt-0 text-sm text-muted">
+      <p className="mt-0 text-sm text-muted-foreground">
         Every field this source has sent. Fields without a rule are listed
         first. <Link to="/">Back to overview</Link>
       </p>
@@ -167,8 +170,8 @@ export function FieldsPage() {
           </div>
         </Card>
       </div>
-      <input
-        className="field mb-3 w-full max-w-sm"
+      <Input
+        className="mb-3 max-w-sm"
         placeholder="Filter fields…"
         value={filter}
         onChange={(e) => setFilter(e.target.value)}
@@ -315,10 +318,12 @@ function FieldRow({
         <div className="min-w-0">
           <span className="break-all font-mono font-semibold">{f.field}</span>
           {metric !== f.field && (
-            <span className="ml-2 text-xs text-muted">→ series {metric}</span>
+            <span className="ml-2 text-xs text-muted-foreground">
+              → series {metric}
+            </span>
           )}
         </div>
-        <div className="text-xs text-muted">
+        <div className="text-xs text-muted-foreground">
           {Object.entries(f.seen)
             .map(([k, n]) => `${k} ×${n.toLocaleString()}`)
             .join(", ")}{" "}
@@ -331,7 +336,7 @@ function FieldRow({
       >
         samples: {f.samples.map(scalarToString).join(", ")}
         {effective && typeof latest === "number" && (
-          <span className="ml-2 font-sans text-muted">
+          <span className="ml-2 font-sans text-muted-foreground">
             (shown as {formatValue(latest, effective)})
           </span>
         )}
@@ -342,17 +347,17 @@ function FieldRow({
             suggested: {describeUse(f.suggestion)}
           </span>
           {(rule?.use.as ?? "default") !== f.suggestion.as && (
-            <button
-              className="btn text-xs"
+            <Button
+              size="sm"
               disabled={cmd.pending}
               onClick={() => saveRule(f.suggestion, rename)}
             >
               store as {describeUse(f.suggestion)}
-            </button>
+            </Button>
           )}
           {f.suggestion.as === "timestamp" && !saved && (
-            <button
-              className="btn text-xs"
+            <Button
+              size="sm"
               disabled={cmd.pending}
               onClick={() =>
                 saveView({
@@ -367,7 +372,7 @@ function FieldRow({
               }
             >
               display as time
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -378,7 +383,7 @@ function FieldRow({
           </legend>
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <select
-              className="field"
+              className="select-field"
               value={use}
               onChange={(e) => setUse(e.target.value as FieldUse["as"])}
               aria-label="store as"
@@ -391,7 +396,7 @@ function FieldRow({
             </select>
             {use === "timestamp" && (
               <select
-                className="field"
+                className="select-field"
                 value={tsUnit}
                 onChange={(e) => setTsUnit(e.target.value as TsUnit)}
                 aria-label="timestamp unit"
@@ -402,8 +407,8 @@ function FieldRow({
               </select>
             )}
             {(use === "metric" || use === "attr" || use === "default") && (
-              <input
-                className="field w-36"
+              <Input
+                className="w-36"
                 placeholder="rename (optional)"
                 value={rename}
                 onChange={(e) => setRename(e.target.value)}
@@ -412,21 +417,22 @@ function FieldRow({
             {!rule && (
               <Guess title="no rule saved: the default interpretation applies" />
             )}
-            <button
-              className="btn btn-primary text-xs"
+            <Button
+              size="sm"
               disabled={!ruleDirty || cmd.pending}
               onClick={() => saveRule(makeUse(use, tsUnit), rename)}
             >
               save rule
-            </button>
+            </Button>
             {rule && (
-              <button
-                className="btn text-xs"
+              <Button
+                variant="outline"
+                size="sm"
                 disabled={cmd.pending}
                 onClick={() => saveRule(null, "")}
               >
                 remove
-              </button>
+              </Button>
             )}
           </div>
         </fieldset>
@@ -438,13 +444,13 @@ function FieldRow({
             Display as (all data)
           </legend>
           {!numeric ? (
-            <div className="text-xs text-muted">
+            <div className="text-xs text-muted-foreground">
               Only numeric series have a display. This field is stored as text.
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <select
-                className="field"
+                className="select-field"
                 value={disp}
                 onChange={(e) => setDisp(e.target.value as Display["as"])}
                 aria-label="display as"
@@ -455,7 +461,7 @@ function FieldRow({
               </select>
               {disp === "timestamp" && (
                 <select
-                  className="field"
+                  className="select-field"
                   value={dTs}
                   onChange={(e) => setDTs(e.target.value as TsUnit)}
                   aria-label="timestamp unit"
@@ -467,7 +473,7 @@ function FieldRow({
               )}
               {disp === "duration" && (
                 <select
-                  className="field"
+                  className="select-field"
                   value={dDur}
                   onChange={(e) => setDDur(e.target.value as DurUnit)}
                   aria-label="duration unit"
@@ -477,23 +483,23 @@ function FieldRow({
                   ))}
                 </select>
               )}
-              <input
-                className="field w-20"
+              <Input
+                className="w-20"
                 placeholder="unit"
                 value={unit}
                 onChange={(e) => setUnit(e.target.value)}
                 data-tip="unit label, e.g. GB, img/s"
               />
-              <input
-                className="field w-20"
+              <Input
+                className="w-20"
                 placeholder="scale"
                 value={scale}
                 onChange={(e) => setScale(e.target.value)}
                 data-tip="multiply before display"
                 inputMode="decimal"
               />
-              <input
-                className="field w-28"
+              <Input
+                className="w-28"
                 placeholder="label"
                 value={label}
                 onChange={(e) => setLabel(e.target.value)}
@@ -517,33 +523,36 @@ function FieldRow({
               {!saved && guess && (
                 <Guess title="display guessed from the name and values, not saved" />
               )}
-              <button
-                className="btn btn-primary text-xs"
+              <Button
+                size="sm"
                 disabled={!viewDirty || cmd.pending}
                 onClick={() => saveView(draft)}
               >
                 save display
-              </button>
+              </Button>
               {saved && (
-                <button
-                  className="btn text-xs"
+                <Button
+                  variant="outline"
+                  size="sm"
                   disabled={cmd.pending}
                   onClick={() => saveView(null)}
                 >
                   reset
-                </button>
+                </Button>
               )}
               <span className="flex gap-1">
-                <button
-                  className="btn text-xs"
+                <Button
+                  variant="outline"
+                  size="sm"
                   disabled={cmd.pending || view?.pinned === metric}
                   onClick={setPinned}
                   data-tip="show in the overview sparkline"
                 >
                   {view?.pinned === metric ? "pinned" : "pin"}
-                </button>
-                <button
-                  className="btn text-xs"
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
                   disabled={
                     cmd.pending ||
                     (view?.x_axis.x === "series" && view.x_axis.name === metric)
@@ -552,10 +561,10 @@ function FieldRow({
                   data-tip="use as the default x-axis for this source's charts"
                 >
                   x-axis
-                </button>
+                </Button>
               </span>
               {disp === "percent" && (
-                <span className="w-full text-xs text-muted">
+                <span className="w-full text-xs text-muted-foreground">
                   percent: 0.42 → 42%. For 0–100 values set scale 0.01.
                 </span>
               )}
@@ -612,19 +621,23 @@ function ViewExtras({
         </b>
         {!view && <Guess />} · pinned: <b>{view?.pinned ?? "none"}</b>
         {view?.x_axis.x !== "time" && view && (
-          <button
-            className="btn ml-2 text-xs"
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-2"
             disabled={cmd.pending}
             onClick={() =>
               void cmd.run({ cmd: "put_view", ...view, x_axis: { x: "time" } })
             }
           >
             x-axis: time
-          </button>
+          </Button>
         )}
         {view && (
-          <button
-            className="btn ml-2 text-xs"
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-2"
             disabled={cmd.pending}
             onClick={() =>
               confirm(`Delete the ${source} view?`) &&
@@ -632,31 +645,32 @@ function ViewExtras({
             }
           >
             delete view
-          </button>
+          </Button>
         )}
       </div>
       <details>
         <summary className="cursor-pointer text-sm">
           Progress bars (JSON, `ProgressDef[]`)
         </summary>
-        <p className="text-xs text-muted">
+        <p className="text-xs text-muted-foreground">
           {
             'Each: {name, current, total: {from: "series", name} | {from: "const", value}, within?, zero_based?}. Empty = guessed from series names.'
           }
         </p>
-        <textarea
-          className="field h-48 w-full font-mono text-xs"
+        <Textarea
+          className="h-48 w-full font-mono text-xs"
           value={json}
           onChange={(e) => setJson(e.target.value)}
           spellCheck={false}
         />
-        <button
-          className="btn btn-primary mt-1 text-xs"
+        <Button
+          size="sm"
+          className="mt-1"
           disabled={cmd.pending}
           onClick={save}
         >
           save progress bars
-        </button>
+        </Button>
         {parseErr && <div className="text-xs text-red">{parseErr}</div>}
       </details>
       <ErrorNote error={cmd.error} />

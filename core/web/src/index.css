@@ -51,35 +51,10 @@
 }
 
 @layer components {
-  .field {
-    background: rgb(var(--ctp-mantle));
-    border: 1px solid rgb(var(--ctp-surface1));
-    border-radius: 6px;
-    padding: 4px 8px;
-    min-height: 32px;
-  }
-  .btn {
-    background: rgb(var(--ctp-surface0));
-    border: 1px solid rgb(var(--ctp-surface1));
-    border-radius: 6px;
-    padding: 4px 10px;
-    min-height: 32px;
-    cursor: pointer;
-  }
-  .btn:hover {
-    background: rgb(var(--ctp-surface1));
-  }
-  .btn:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  .btn-primary {
-    background: rgb(var(--ctp-blue));
-    color: rgb(var(--on-blue));
-    border-color: transparent;
-  }
-  .btn-primary:hover {
-    background: rgb(var(--ctp-blue) / 0.85);
+  /* Native selects keep the input look: shadcn's Select is a custom listbox,
+     and the native picker is worth more than the styling on a dashboard. */
+  .select-field {
+    @apply h-8 min-w-0 rounded-lg border border-input bg-card px-2 text-sm;
   }
   .tooltip {
     background: rgb(var(--ctp-crust));

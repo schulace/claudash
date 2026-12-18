@@ -1,4 +1,5 @@
 import { NavLink, Route, Routes } from "react-router-dom";
+import { Button } from "./components/ui/button";
 import { useClient, useConnState } from "./api/hooks";
 import { useNeedsYou } from "./api/needs";
 import { THEME_ICON, nextTheme, setTheme, useThemeChoice } from "./lib/theme";
@@ -33,7 +34,7 @@ function ConnDot() {
   const [color, label] = [CONN_COLOR[s], CONN_LABEL[s]];
   return (
     <span
-      className="flex items-center gap-1 text-xs text-muted"
+      className="flex items-center gap-1 text-xs text-muted-foreground"
       data-tip={`live connection: ${s}`}
     >
       <span
@@ -50,14 +51,15 @@ function ThemeButton() {
   const next = nextTheme(t);
   const icon = THEME_ICON[t];
   return (
-    <button
-      className="btn px-2 text-sm"
+    <Button
+      variant="outline"
+      size="sm"
       onClick={() => setTheme(next)}
       data-tip={`theme: ${t} (click for ${next})`}
       aria-label={`theme ${t}, switch to ${next}`}
     >
       {icon}
-    </button>
+    </Button>
   );
 }
 

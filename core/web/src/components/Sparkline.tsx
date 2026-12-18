@@ -73,7 +73,7 @@ export function Sparkline({
         )}
       </svg>
       <div className="w-20 truncate text-right text-xs tabular-nums text-subtext1">
-        <div className="truncate text-[10px] text-muted">
+        <div className="truncate text-[10px] text-muted-foreground">
           {sv?.label || name}
         </div>
         {formatValue(last, sv)}

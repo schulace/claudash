@@ -4,6 +4,7 @@ import { useCommand, useWatch } from "../api/hooks";
 import { resourceKey, scopeText } from "../lib/locks";
 import { useNow } from "../lib/hooks";
 import { formatDuration, parseTs } from "../lib/time";
+import { Button } from "../components/ui/button";
 import {
   Card,
   Empty,
@@ -28,14 +29,14 @@ function LeaseRow({
   return (
     <li className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-surface0 py-1.5 text-sm">
       {l.state.state === "queued" && (
-        <span className="w-6 text-right tabular-nums text-muted">
+        <span className="w-6 text-right tabular-nums text-muted-foreground">
           #{l.state.position}
         </span>
       )}
       <RunLink run={l.holder} className="truncate" />
       <span className="rounded bg-surface0 px-1 text-xs">{l.mode}</span>
       {l.priority !== 0 && (
-        <span className="text-xs text-muted">prio {l.priority}</span>
+        <span className="text-xs text-muted-foreground">prio {l.priority}</span>
       )}
       {granted ? (
         <span className="text-xs tabular-nums">
@@ -51,18 +52,19 @@ function LeaseRow({
         </span>
       )}
       {l.note && (
-        <span className="min-w-0 truncate font-mono text-xs text-muted">
+        <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
           {l.note}
         </span>
       )}
-      <button
-        className="btn ml-auto px-2 text-xs"
+      <Button
+        size="sm"
+        className="ml-auto"
         disabled={busy}
         onClick={onRelease}
         data-tip={granted ? "force-release this lease" : "cancel this request"}
       >
         {granted ? "release" : "cancel"}
-      </button>
+      </Button>
     </li>
   );
 }
@@ -84,11 +86,11 @@ function ResourceCard({ r, now }: { r: ResourceView; now: number }) {
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="m-0 font-mono text-[15px] font-semibold select-text">
           {r.name}{" "}
-          <span className="text-xs font-normal text-muted">
+          <span className="text-xs font-normal text-muted-foreground">
             {scopeText(r.scope)}
           </span>
         </h3>
-        <span className="text-xs text-muted">
+        <span className="text-xs text-muted-foreground">
           {exclusive ? "exclusive" : `${used}/${r.capacity} used`} ·{" "}
           {r.queue.length} waiting
         </span>
@@ -107,11 +109,11 @@ function ResourceCard({ r, now }: { r: ResourceView; now: number }) {
           />
         ))}
       </div>
-      <div className="mt-2 text-xs font-semibold uppercase text-muted">
+      <div className="mt-2 text-xs font-semibold uppercase text-muted-foreground">
         Holders
       </div>
       {r.holders.length === 0 ? (
-        <div className="text-sm text-muted">free</div>
+        <div className="text-sm text-muted-foreground">free</div>
       ) : (
         <ul className="m-0 list-none p-0">
           {r.holders.map((l) => (
@@ -127,7 +129,7 @@ function ResourceCard({ r, now }: { r: ResourceView; now: number }) {
       )}
       {r.queue.length > 0 && (
         <>
-          <div className="mt-2 text-xs font-semibold uppercase text-muted">
+          <div className="mt-2 text-xs font-semibold uppercase text-muted-foreground">
             Queue
           </div>
           <ul className="m-0 list-none p-0">

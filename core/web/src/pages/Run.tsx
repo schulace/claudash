@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Button } from "../components/ui/button";
 import type { RunDetail } from "../gen/RunDetail";
 import type { RunSummary } from "../gen/RunSummary";
 import type { XAxis } from "../gen/XAxis";
@@ -123,7 +124,7 @@ function Header({ d }: { d: RunDetail }) {
     <div className="mb-5">
       {chain.length > 0 && (
         <nav
-          className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted"
+          className="mb-1 flex flex-wrap items-center gap-1 text-xs text-muted-foreground"
           aria-label="owner chain"
         >
           {chain.map((a) => (
@@ -142,11 +143,11 @@ function Header({ d }: { d: RunDetail }) {
         <SurfaceBadge attrs={r.attrs} />
       </div>
       {goal && (
-        <div className="mt-0.5 text-sm break-words text-muted select-text">
+        <div className="mt-0.5 text-sm break-words text-muted-foreground select-text">
           {goal}
         </div>
       )}
-      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted">
+      <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
         {r.title && <span className="break-all select-text">{r.run}</span>}
         <span>
           {STATUS_LABEL[r.status]} for <Since ts={r.status_since} />
@@ -231,7 +232,7 @@ function ProgressBlock({
         </div>
       )}
       {p.estimate && (
-        <div className="mt-1 text-xs text-muted">
+        <div className="mt-1 text-xs text-muted-foreground">
           rate {(p.estimate.rate * 3_600_000 * 100).toFixed(1)}%/h from{" "}
           {p.estimate.used} points
         </div>
@@ -309,7 +310,7 @@ function Charts({
           <label className="flex items-center gap-1">
             x
             <select
-              className="field"
+              className="select-field"
               value={xKey(xAxis)}
               onChange={(e) => setXk(e.target.value)}
             >
@@ -324,14 +325,14 @@ function Charts({
             </select>
           </label>
           {xk && xKey(xAxis) !== xKey(view.x_axis) && (
-            <button
-              className="btn text-xs"
+            <Button
+              size="sm"
               onClick={saveX}
               disabled={cmd.pending}
               data-tip={`Save as the default x-axis in the ${source} view`}
             >
               save for {source}
-            </button>
+            </Button>
           )}
           <label
             className="flex items-center gap-1"
@@ -378,14 +379,17 @@ function Charts({
                 <div className="mb-1 flex items-center justify-between gap-2 text-sm">
                   <span className="truncate font-medium" data-tip={n}>
                     {sv?.label ? `${sv.label} ` : ""}
-                    <span className="text-xs text-muted">
+                    <span className="text-xs text-muted-foreground">
                       {sv?.label ? n : <span className="text-text">{n}</span>}
                     </span>
                     {sv?.unit && (
-                      <span className="text-xs text-muted"> ({sv.unit})</span>
+                      <span className="text-xs text-muted-foreground">
+                        {" "}
+                        ({sv.unit})
+                      </span>
                     )}
                   </span>
-                  <label className="flex shrink-0 items-center gap-1 text-xs text-muted">
+                  <label className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
                     <input
                       type="checkbox"
                       checked={log}
@@ -415,7 +419,7 @@ function Charts({
                   <div className="h-[180px]" />
                 )}
                 {norm?.bucketed && (
-                  <div className="text-[10px] text-muted">
+                  <div className="text-[10px] text-muted-foreground">
                     server-side buckets (avg)
                   </div>
                 )}
@@ -526,12 +530,12 @@ function Timeline({ r }: { r: RunSummary }) {
           />
         ))}
       </div>
-      <div className="mt-1 flex justify-between text-[11px] text-muted">
+      <div className="mt-1 flex justify-between text-[11px] text-muted-foreground">
         <span>{formatClock(t0)}</span>
         <span>{formatClock(t1)}</span>
       </div>
       <details className="mt-1 text-xs">
-        <summary className="cursor-pointer text-muted">
+        <summary className="cursor-pointer text-muted-foreground">
           {segs.length} changes
         </summary>
         <ul className="m-0 mt-1 list-none p-0">
@@ -541,11 +545,11 @@ function Timeline({ r }: { r: RunSummary }) {
             .slice(0, 50)
             .map((s, i) => (
               <li key={i} className="flex flex-wrap items-center gap-2 py-0.5">
-                <span className="w-28 tabular-nums text-muted">
+                <span className="w-28 tabular-nums text-muted-foreground">
                   {formatClock(s.from, now, true)}
                 </span>
                 <StatusBadge status={s.status} />
-                <span className="tabular-nums text-muted">
+                <span className="tabular-nums text-muted-foreground">
                   {formatDuration(s.to - s.from)}
                 </span>
                 {s.reason && (
@@ -576,7 +580,7 @@ function Children({ d }: { d: RunDetail }) {
           >
             <StatusBadge status={c.status} />
             <RunLink run={c.run} title={c.title} className="truncate" />
-            <span className="text-xs text-muted">
+            <span className="text-xs text-muted-foreground">
               <Since ts={c.status_since} />
             </span>
           </li>
@@ -603,7 +607,7 @@ function LeaseState({ l }: { l: LeaseView }) {
       );
     case "released":
     case "expired":
-      return <span className="text-xs text-muted">{st.state}</span>;
+      return <span className="text-xs text-muted-foreground">{st.state}</span>;
     default:
       return assertNever(st);
   }
@@ -626,10 +630,12 @@ function Leases({ run }: { run: string }) {
             <Link to="/resources" className="font-medium">
               {l.resource}
             </Link>
-            <span className="text-xs text-muted">{l.mode}</span>
+            <span className="text-xs text-muted-foreground">{l.mode}</span>
             <LeaseState l={l} />
             {l.note && (
-              <span className="truncate text-xs text-muted">{l.note}</span>
+              <span className="truncate text-xs text-muted-foreground">
+                {l.note}
+              </span>
             )}
           </li>
         ))}
@@ -655,7 +661,7 @@ function Attrs({ attrs }: { attrs: { [k: string]: JsonValue } }) {
       <dl className="m-0 grid grid-cols-[minmax(0,max-content)_minmax(0,1fr)] gap-x-4 gap-y-0.5 text-sm">
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
-            <dt className="truncate text-muted">{k}</dt>
+            <dt className="truncate text-muted-foreground">{k}</dt>
             <dd className="m-0 break-all font-mono text-xs leading-5">{v}</dd>
           </div>
         ))}
@@ -678,7 +684,7 @@ function Events({ run }: { run: string }) {
         <label className="flex items-center gap-1 text-sm">
           level ≥
           <select
-            className="field"
+            className="select-field"
             value={min}
             onChange={(e) => setMin(e.target.value as Level)}
           >
@@ -710,7 +716,7 @@ function EventRow({ e, now }: { e: EventView; now: number }) {
   return (
     <li className="flex min-w-0 flex-wrap items-baseline gap-x-2 border-b border-surface0 py-1">
       <span
-        className="w-[5.5rem] shrink-0 tabular-nums text-xs text-muted"
+        className="w-[5.5rem] shrink-0 tabular-nums text-xs text-muted-foreground"
         data-tip={e.ts}
       >
         {formatClock(parseTs(e.ts), now, true)}
@@ -726,7 +732,9 @@ function EventRow({ e, now }: { e: EventView; now: number }) {
       )}
       {d.rest && (
         <details className="w-full pl-[5.5rem] text-xs">
-          <summary className="cursor-pointer text-muted">attrs</summary>
+          <summary className="cursor-pointer text-muted-foreground">
+            attrs
+          </summary>
           <pre className="m-0 overflow-x-auto whitespace-pre-wrap break-all font-mono">
             {JSON.stringify(d.rest, null, 2)}
           </pre>
@@ -753,7 +761,7 @@ function ProjectLink({ id }: { id: string | null }) {
         {p?.name ?? projectName(id, undefined)}
       </Link>
       {p && p.priority !== "normal" && (
-        <span className="text-muted"> ({p.priority})</span>
+        <span className="text-muted-foreground"> ({p.priority})</span>
       )}
     </span>
   );
@@ -772,7 +780,9 @@ function ResourcesPanel({ r, names }: { r: RunSummary; names: string[] }) {
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
         {tiles.map((t) => (
           <Card key={t.key} className="min-w-0 p-2">
-            <div className="truncate text-xs text-muted">{t.label}</div>
+            <div className="truncate text-xs text-muted-foreground">
+              {t.label}
+            </div>
             <div className="truncate text-[15px] font-semibold tabular-nums">
               {t.value}
             </div>

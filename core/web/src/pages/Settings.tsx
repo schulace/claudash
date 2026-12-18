@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
 import {
   useCall,
   useClient,
@@ -59,7 +61,7 @@ function NeedsYouCard() {
   return (
     <Card>
       <div className="mb-1 font-semibold">Needs you</div>
-      <div className="mb-2 text-xs text-muted">
+      <div className="mb-2 text-xs text-muted-foreground">
         How long a failed or lost run stays in "Needs you" and the counts (e.g.{" "}
         <code>90m</code>, <code>3h</code>, <code>1h 30m</code>; default{" "}
         {toDurationString(NEEDS_YOU_DEFAULT_MS)}, at most 48h). Runs waiting for
@@ -67,8 +69,8 @@ function NeedsYouCard() {
         and agent counts the same runs.
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <input
-          className="field w-32 text-sm"
+        <Input
+          className="w-32 text-sm"
           value={text}
           disabled={!settings}
           onChange={(e) => setText(e.target.value)}
@@ -76,16 +78,17 @@ function NeedsYouCard() {
           onBlur={save}
           aria-label="needs you: how long errors stay"
         />
-        <button
-          className="btn btn-primary text-xs"
+        <Button
+          size="sm"
           disabled={!settings || typeof limit !== "number" || !dirty || pending}
           onClick={save}
         >
           save
-        </button>
+        </Button>
         {settings && ms !== NEEDS_YOU_DEFAULT_MS && (
-          <button
-            className="btn text-xs"
+          <Button
+            variant="outline"
+            size="sm"
             disabled={pending}
             onClick={() =>
               void put({
@@ -95,14 +98,14 @@ function NeedsYouCard() {
             }
           >
             reset
-          </button>
+          </Button>
         )}
       </div>
       {typeof limit === "string" ? (
         <div className="mt-1 text-xs text-red">{limit}</div>
       ) : (
         dirty && (
-          <div className="mt-1 text-xs text-muted">
+          <div className="mt-1 text-xs text-muted-foreground">
             = {toDurationString(limit)}
           </div>
         )
@@ -143,15 +146,15 @@ function ThemeCard() {
       <div className="mb-2 font-semibold">Theme</div>
       <div className="flex flex-wrap gap-2" role="radiogroup">
         {opts.map(([v, label]) => (
-          <button
+          <Button
             key={v}
             role="radio"
             aria-checked={t === v}
-            className={`btn text-sm ${t === v ? "btn-primary" : ""}`}
+            variant={t === v ? "default" : "outline"}
             onClick={() => setTheme(v)}
           >
             {label}
-          </button>
+          </Button>
         ))}
       </div>
     </Card>
@@ -183,14 +186,14 @@ function DeviceCard() {
   return (
     <Card>
       <div className="mb-1 font-semibold">This device</div>
-      <div className="mb-2 text-xs text-muted">
+      <div className="mb-2 text-xs text-muted-foreground">
         "Open in app" (an agent's desktop app, e.g. Claude) only works on the
         machine running the session, so it's shown only for sessions on this
         one. Now: <b>{current ?? "unknown"}</b>
         {saved === null && " (worked out)"}.
       </div>
       <select
-        className="field text-sm"
+        className="select-field"
         value={saved ?? ""}
         onChange={(e) => setThisDevice(e.target.value || null)}
         aria-label="this device"
@@ -217,19 +220,19 @@ function ServerCard() {
       <div className="mb-1 font-semibold">Server</div>
       <ErrorNote error={info.error} />
       <dl className="m-0 grid grid-cols-[max-content_1fr] gap-x-4 text-sm">
-        <dt className="text-muted">version</dt>
+        <dt className="text-muted-foreground">version</dt>
         <dd className="m-0">{info.data?.version ?? "…"}</dd>
-        <dt className="text-muted">protocol</dt>
+        <dt className="text-muted-foreground">protocol</dt>
         <dd className="m-0">{info.data?.protocol ?? "…"}</dd>
-        <dt className="text-muted">instance</dt>
+        <dt className="text-muted-foreground">instance</dt>
         <dd className="m-0 break-all font-mono text-xs leading-5">
           {info.data?.instance_id ?? "…"}
         </dd>
-        <dt className="text-muted">started</dt>
+        <dt className="text-muted-foreground">started</dt>
         <dd className="m-0">
           {info.data ? formatDateTime(parseTs(info.data.started)) : "…"}
         </dd>
-        <dt className="text-muted">live connection</dt>
+        <dt className="text-muted-foreground">live connection</dt>
         <dd className="m-0">
           {state} · {c.watchCount} watches
         </dd>
@@ -256,15 +259,14 @@ function AttrIndexCard() {
         <code>["git","commit"]</code>.
       </p>
       <div className="flex flex-wrap gap-2">
-        <input
-          className="field min-w-0 flex-1"
+        <Input
+          className="min-w-0 flex-1"
           placeholder="attr path"
           value={path}
           onChange={(e) => setPath(e.target.value)}
           aria-label="attr path"
         />
-        <button
-          className="btn btn-primary text-sm"
+        <Button
           disabled={!p || exists || cmd.pending}
           onClick={() =>
             p &&
@@ -274,17 +276,19 @@ function AttrIndexCard() {
           }
         >
           create
-        </button>
+        </Button>
       </div>
       {path && !p && (
         <div className="mt-1 text-xs text-red">Not a valid path.</div>
       )}
       {exists && (
-        <div className="mt-1 text-xs text-muted">Already indexed.</div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          Already indexed.
+        </div>
       )}
       <ErrorNote error={cmd.error ?? list.error} />
       {paths.length === 0 ? (
-        <p className="mb-0 mt-2 text-xs text-muted">
+        <p className="mb-0 mt-2 text-xs text-muted-foreground">
           {list.isLoading ? "Loading…" : "No attr indexes yet."}
         </p>
       ) : (
@@ -295,8 +299,9 @@ function AttrIndexCard() {
               className="flex items-center gap-2 border-b border-surface0 py-1"
             >
               <code className="min-w-0 flex-1 truncate">{show(x)}</code>
-              <button
-                className="btn px-2 text-xs"
+              <Button
+                variant="outline"
+                size="sm"
                 disabled={cmd.pending}
                 onClick={() =>
                   confirm(`Drop the index on ${show(x)}?`) &&
@@ -304,7 +309,7 @@ function AttrIndexCard() {
                 }
               >
                 drop
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
@@ -338,8 +343,8 @@ function LinkHostsCard() {
         <code>[links] allowed_hosts</code>) can only be changed there.
       </p>
       <div className="flex flex-wrap gap-2">
-        <input
-          className="field min-w-0 flex-1"
+        <Input
+          className="min-w-0 flex-1"
           placeholder="host, e.g. agents.example.com"
           value={text}
           onChange={(e) => setText(e.target.value)}
@@ -351,21 +356,22 @@ function LinkHostsCard() {
           }
           aria-label="host to allow"
         />
-        <button
-          className="btn btn-primary text-sm"
+        <Button
           disabled={!host || listed || allow.pending}
           onClick={() =>
             host && void allow.set(host, true).then(() => setText(""))
           }
         >
           allow
-        </button>
+        </Button>
       </div>
       {text.trim() && !host && (
         <div className="mt-1 text-xs text-red">Not a host name.</div>
       )}
       {listed && (
-        <div className="mt-1 text-xs text-muted">Already allowed.</div>
+        <div className="mt-1 text-xs text-muted-foreground">
+          Already allowed.
+        </div>
       )}
       <ErrorNote error={allow.error ?? list.error} />
       <ul className="m-0 mt-2 list-none p-0 text-sm">
@@ -378,15 +384,16 @@ function LinkHostsCard() {
               {h.host}
             </code>
             {h.builtin ? (
-              <span className="text-xs text-muted">config</span>
+              <span className="text-xs text-muted-foreground">config</span>
             ) : (
-              <button
-                className="btn px-2 text-xs"
+              <Button
+                variant="outline"
+                size="sm"
                 disabled={allow.pending}
                 onClick={() => void allow.set(h.host, false).catch(() => {})}
               >
                 remove
-              </button>
+              </Button>
             )}
           </li>
         ))}

@@ -3,16 +3,20 @@ import { useState } from "react";
 import type { ProjectInfo } from "../gen/ProjectInfo";
 import type { RunSummary } from "../gen/RunSummary";
 import { useCommand } from "../api/hooks";
+import { Badge } from "./ui/badge";
+import { Button } from "./ui/button";
+import { Input } from "./ui/input";
 import { ErrorNote } from "./bits";
 
 export function ArchivedBadge() {
   return (
-    <span
-      className="rounded border border-dashed border-overlay1 px-1 text-[11px] text-muted"
+    <Badge
+      variant="outline"
+      className="border-dashed border-overlay1 bg-transparent px-1 text-[11px] text-muted-foreground"
       data-tip="archived: hidden from the overview and default queries; data kept"
     >
       archived
-    </span>
+    </Badge>
   );
 }
 
@@ -26,8 +30,10 @@ export function ArchiveRunButton({
 }) {
   const cmd = useCommand();
   return (
-    <button
-      className={`cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text ${className}`}
+    <Button
+      variant="link"
+      size="sm"
+      className={`p-0 text-xs text-muted-foreground hover:text-text ${className}`}
       disabled={cmd.pending}
       data-tip={
         r.archived
@@ -39,7 +45,7 @@ export function ArchiveRunButton({
       }
     >
       {r.archived ? "unarchive" : "archive"}
-    </button>
+    </Button>
   );
 }
 
@@ -83,9 +89,9 @@ export function RunTitle({
           save(renameValue(draft));
         }}
       >
-        <input
+        <Input
           autoFocus
-          className="field min-w-0 flex-1 text-lg font-semibold"
+          className="min-w-0 flex-1 text-lg font-semibold"
           value={draft}
           maxLength={MAX_TITLE}
           placeholder={r.run}
@@ -93,16 +99,12 @@ export function RunTitle({
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => e.key === "Escape" && setDraft(null)}
         />
-        <button className="btn px-2 text-xs" disabled={cmd.pending}>
+        <Button size="sm" disabled={cmd.pending}>
           save
-        </button>
-        <button
-          type="button"
-          className="btn px-2 text-xs"
-          onClick={() => setDraft(null)}
-        >
+        </Button>
+        <Button type="button" size="sm" onClick={() => setDraft(null)}>
           cancel
-        </button>
+        </Button>
         <ErrorNote error={cmd.error} />
       </form>
     );
@@ -114,22 +116,26 @@ export function RunTitle({
       >
         {r.title ?? r.run}
       </h1>
-      <button
-        className="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text"
+      <Button
+        variant="link"
+        size="sm"
+        className="p-0 text-xs text-muted-foreground hover:text-text"
         data-tip="give it your own title (wins over the agent's)"
         onClick={() => setDraft(renameDraft(r))}
       >
         rename
-      </button>
+      </Button>
       {r.title_by_user && (
-        <button
-          className="cursor-pointer border-0 bg-transparent p-0 text-xs text-muted underline hover:text-text"
+        <Button
+          variant="link"
+          size="sm"
+          className="p-0 text-xs text-muted-foreground hover:text-text"
           disabled={cmd.pending}
           data-tip="drop your title and show the agent's or producer's again"
           onClick={() => save(null)}
         >
           reset
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -155,8 +161,8 @@ export function ProjectActions({
   return (
     <div className="flex flex-col gap-1">
       <div className="flex flex-wrap gap-2">
-        <button
-          className="btn px-2 text-xs"
+        <Button
+          size="sm"
           disabled={cmd.pending}
           data-tip={
             p.archived
@@ -170,9 +176,10 @@ export function ProjectActions({
           }
         >
           {p.archived ? "unarchive project" : "archive project"}
-        </button>
-        <button
-          className="btn px-2 text-xs text-red"
+        </Button>
+        <Button
+          size="sm"
+          variant="destructive"
           disabled={cmd.pending}
           onClick={() => {
             if (!confirm(deleteProjectPrompt(p))) return;
@@ -184,9 +191,9 @@ export function ProjectActions({
           }}
         >
           delete project…
-        </button>
+        </Button>
       </div>
-      {done && <div className="text-xs text-muted">{done}</div>}
+      {done && <div className="text-xs text-muted-foreground">{done}</div>}
       <ErrorNote error={cmd.error} />
     </div>
   );

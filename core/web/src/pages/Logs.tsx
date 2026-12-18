@@ -1,6 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { Button } from "../components/ui/button";
+import { Input } from "../components/ui/input";
 import type { EventView } from "../gen/EventView";
 import type { Level } from "../gen/Level";
 import type { ProjectInfo } from "../gen/ProjectInfo";
@@ -83,9 +85,9 @@ function Filters({
     placeholder: string,
     w: string,
   ) => (
-    <input
+    <Input
       key={`${key}:${st[key] ?? ""}`}
-      className={`field ${w}`}
+      className={w}
       placeholder={placeholder}
       defaultValue={st[key] ?? ""}
       aria-label={placeholder}
@@ -100,15 +102,15 @@ function Filters({
   );
   return (
     <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-      <input
-        className="field min-w-0 flex-1 basis-48"
+      <Input
+        className="min-w-0 flex-1 basis-48"
         placeholder="search messages…"
         value={text}
         onChange={(e) => setText(e.target.value)}
         aria-label="search messages"
       />
       <select
-        className="field"
+        className="select-field"
         value={st.level ?? ""}
         onChange={(e) =>
           set({ level: (e.target.value || null) as Level | null })
@@ -123,7 +125,7 @@ function Filters({
         ))}
       </select>
       <select
-        className="field max-w-[12rem]"
+        className="select-field max-w-[12rem]"
         value={st.project ?? ""}
         onChange={(e) => set({ project: e.target.value || null })}
         aria-label="project"
@@ -174,7 +176,10 @@ const Row = memo(function Row({
         onClick={expandable ? onToggle : undefined}
         aria-expanded={expandable ? open : undefined}
       >
-        <span className="tabular-nums text-xs text-muted" data-tip={e.ts}>
+        <span
+          className="tabular-nums text-xs text-muted-foreground"
+          data-tip={e.ts}
+        >
           {formatClock(parseTs(e.ts), now, true)}
         </span>
         <LevelBadge level={e.level} />
@@ -201,7 +206,7 @@ const Row = memo(function Row({
             {d.text}
           </span>
           {expandable && (
-            <span className="shrink-0 text-xs text-muted">
+            <span className="shrink-0 text-xs text-muted-foreground">
               {open ? "▾" : "▸"}
             </span>
           )}
@@ -326,7 +331,7 @@ export function LogsPage() {
     <div className="flex min-w-0 flex-col">
       <div className="mb-2 flex flex-wrap items-baseline gap-2">
         <h1 className="m-0 text-lg font-semibold">Logs</h1>
-        <span className="text-xs text-muted">
+        <span className="text-xs text-muted-foreground">
           {rows.length.toLocaleString()} events
           {" · " + TAIL_LABEL[tailState(live.stale, frozenKey !== null)]}
         </span>
@@ -335,12 +340,13 @@ export function LogsPage() {
       <ErrorNote error={live.error ?? err} />
       <div className="relative">
         {skip > 0 && (
-          <button
-            className="btn btn-primary absolute left-1/2 top-2 z-10 -translate-x-1/2 text-xs shadow"
+          <Button
+            size="sm"
+            className="absolute left-1/2 top-2 z-10 -translate-x-1/2 text-xs shadow"
             onClick={backToTop}
           >
             ↑ {skip} new
-          </button>
+          </Button>
         )}
         <div
           ref={scrollRef}
@@ -349,7 +355,7 @@ export function LogsPage() {
           role="log"
           aria-live="off"
         >
-          <div className="hidden grid-cols-[6.5rem_3.25rem_7rem_minmax(0,12rem)_7rem_minmax(0,1fr)] gap-x-2 border-b border-surface1 bg-mantle px-1 py-1 text-xs font-semibold text-muted sm:sticky sm:top-0 sm:z-[1] sm:grid">
+          <div className="hidden grid-cols-[6.5rem_3.25rem_7rem_minmax(0,12rem)_7rem_minmax(0,1fr)] gap-x-2 border-b border-surface1 bg-mantle px-1 py-1 text-xs font-semibold text-muted-foreground sm:sticky sm:top-0 sm:z-[1] sm:grid">
             <span>time</span>
             <span>level</span>
             <span>project</span>
@@ -358,7 +364,9 @@ export function LogsPage() {
             <span>message</span>
           </div>
           {rows.length === 0 && !live.loading && (
-            <div className="p-6 text-center text-muted">No events match.</div>
+            <div className="p-6 text-center text-muted-foreground">
+              No events match.
+            </div>
           )}
           <div style={{ height: v.getTotalSize(), position: "relative" }}>
             {v.getVirtualItems().map((it) => {
@@ -387,16 +395,18 @@ export function LogsPage() {
                   ) : (
                     <div className="p-2 text-center">
                       {olderDone ? (
-                        <span className="text-xs text-muted">That's all.</span>
+                        <span className="text-xs text-muted-foreground">
+                          That's all.
+                        </span>
                       ) : (
                         rows.length > 0 && (
-                          <button
-                            className="btn text-xs"
+                          <Button
+                            size="sm"
                             disabled={loadingOlder}
                             onClick={() => void loadOlder()}
                           >
                             {loadingOlder ? "loading…" : "load older"}
-                          </button>
+                          </Button>
                         )
                       )}
                     </div>

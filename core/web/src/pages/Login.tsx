@@ -1,4 +1,8 @@
 import { useState } from "react";
+import { Card } from "../components/ui/card";
+import { Input } from "../components/ui/input";
+import { Label } from "../components/ui/label";
+import { Button } from "../components/ui/button";
 import { login } from "../api/http";
 import { ClaudashError } from "../api/types";
 
@@ -30,39 +34,35 @@ export function Login({ onDone }: { onDone: () => void }) {
   };
   return (
     <div className="flex min-h-dvh items-center justify-center bg-base px-4">
-      <form
-        onSubmit={(e) => void submit(e)}
-        className="w-full max-w-sm rounded-lg border border-surface0 bg-mantle p-5"
-      >
-        <h1 className="m-0 mb-1 text-lg font-semibold">claudash</h1>
-        <p className="mt-0 text-sm text-subtext1">
-          Enter the UI token from the server's config (or the one it printed on
-          first start).
-        </p>
-        <label className="mb-1 block text-sm" htmlFor="token">
-          UI token
-        </label>
-        <input
-          id="token"
-          className="field mb-3 w-full font-mono"
-          type="password"
-          autoComplete="current-password"
-          value={token}
-          onChange={(e) => setToken(e.target.value)}
-          autoFocus
-        />
-        {err && (
-          <div className="mb-2 text-sm text-red" role="alert">
-            {err}
-          </div>
-        )}
-        <button
-          className="btn btn-primary w-full"
-          disabled={busy || !token.trim()}
-        >
-          {busy ? "Logging in…" : "Log in"}
-        </button>
-      </form>
+      <Card className="w-full max-w-sm gap-0 p-5">
+        <form onSubmit={(e) => void submit(e)}>
+          <h1 className="m-0 mb-1 text-lg font-semibold">claudash</h1>
+          <p className="mt-0 text-sm text-subtext1">
+            Enter the UI token from the server's config (or the one it printed
+            on first start).
+          </p>
+          <Label htmlFor="token" className="mb-1 block text-sm">
+            UI token
+          </Label>
+          <Input
+            id="token"
+            className="mb-3 font-mono"
+            type="password"
+            autoComplete="current-password"
+            value={token}
+            onChange={(e) => setToken(e.target.value)}
+            autoFocus
+          />
+          {err && (
+            <div className="mb-2 text-sm text-red" role="alert">
+              {err}
+            </div>
+          )}
+          <Button className="w-full" disabled={busy || !token.trim()}>
+            {busy ? "Logging in…" : "Log in"}
+          </Button>
+        </form>
+      </Card>
     </div>
   );
 }

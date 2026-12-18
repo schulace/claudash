@@ -59,12 +59,12 @@ describe.each(FLAVORS)("%s", (flavor, selector) => {
       });
   });
   test("body text and secondary text are readable on base and mantle", () => {
-    // Secondary text uses --muted (Latte subtext0 is only 4.1:1 on mantle).
+    // Secondary text is --muted-foreground, mapped to subtext1 in theme.css
+    // (Latte subtext0 is only 4.1:1 on mantle).
     const pairs = (
       [
         ["ctp-text", 4.5],
         ["ctp-subtext1", 4.5],
-        ["muted", 4.5],
       ] as const
     ).flatMap(([fg, min]) => ["base", "mantle"].map((bg) => ({ fg, bg, min })));
     pairs.forEach(({ fg, bg, min }) =>
@@ -85,4 +85,13 @@ test("auto (dark media query) uses Frappé, default uses Latte", () => {
     readVars(block(':root:not([data-theme="latte"])')).get("ctp-base"),
   ).toBe("48 52 70");
   expect(readVars(block(":root {")).get("ctp-base")).toBe("239 241 245");
+});
+
+test("shadcn semantic tokens map onto the Catppuccin variables", () => {
+  // Defined once in :root; the flavor blocks redefine --ctp-*, so var()
+  // substitution switches them without a separate definition.
+  const root = readVars(block(":root {"));
+  expect(root.get("muted-foreground")).toBe("rgb(var(--ctp-subtext1))");
+  expect(root.get("primary")).toBe("rgb(var(--ctp-mauve))");
+  expect(root.get("border")).toBe("rgb(var(--ctp-surface0))");
 });
